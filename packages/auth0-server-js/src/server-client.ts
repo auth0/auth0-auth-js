@@ -72,6 +72,8 @@ import {
 } from '@auth0/auth0-auth-js';
 import type { BuildLogoutUrlOptions, RequestOptions } from '@auth0/auth0-auth-js';
 import {
+  cacheKeyScope,
+  compareScopes,
   digestAnonymousSessionToken,
   ensureOpenIdScope,
   isGeneratedState,
@@ -1624,6 +1626,14 @@ export class ServerClient<TStoreOptions = unknown> {
   /**
    * Retrieves the user from the store, or undefined if no user found.
    *
+   * The user is the one from the claims of the ID token at login. When the SDK refreshes the tokens (see
+   * `getAccessToken()`), the user follows the claims of the refreshed ID token, so a change to the profile in Auth0
+   * shows up the next time the tokens are refreshed. The claims about the login that started the session (`sid`,
+   * `auth_time`, `amr`, `acr`, `nonce`, `session_expiry` and `act`) keep their values from that login, because a
+   * refresh is not a new login. `iat` and `exp` belong to the latest ID token, so use `auth_time`, when it is present,
+   * for the time of the login. A refresh for another `audience`, or for a `scope` that leaves out part of the scope of
+   * the login, leaves the user as it is.
+   *
    * This does not accept `RequestOptions`. It is a pure read from the state store and makes no
    * network call, so a per-request `signal`/`headers`/`customFetch` could not take effect. The
    * exclusion is deliberate: a parameter that can never do anything costs the public surface more
@@ -1658,6 +1668,7 @@ export class ServerClient<TStoreOptions = unknown> {
 
   /**
    * Retrieve the user session from the store, or undefined if no session found.
+   * The `user` of the session is kept up to date when the tokens are refreshed, see `getUser()`.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @returns The session or undefined if no session found in the store.
    *
@@ -1754,6 +1765,10 @@ export class ServerClient<TStoreOptions = unknown> {
    * `options.mergeScopes` is `false`. Tokens are cached per audience and the scope asked for, so a token is
    * served again for the same ask even when Auth0 granted fewer scopes; the returned `scope` is always what
    * Auth0 granted.
+   *
+   * When the call refreshes the token set of the login, which is the case when it has no `options.audience` of its own
+   * and no `options.scope` that leaves out part of the scope of the login, the user of the session also follows the
+   * claims of the refreshed ID token. See `getUser()`.
    *
    * When `options.fullResponse` is `true`, the method returns an {@link ApiResponse} envelope containing both
    * the token set and the raw {@link Response} from the token endpoint. The cache is bypassed in this case,
@@ -1886,6 +1901,20 @@ export class ServerClient<TStoreOptions = unknown> {
         await this.#getAuthClient(domainForSession).getTokenByRefreshToken(tokenByRefreshTokenOptions, requestOptions);
     }
 
+    // The user of the session follows the refresh of the token set that the login created. The claims of an ID token
+    // follow the scope of the request, so a refresh for another audience, or for a scope that leaves out part of the
+    // scope of the login, can come with other claims. That must not change who the session says the user is.
+    //
+    // The login is what the session stored: its token set is the first one, under the audience it was issued for, and
+    // keyed on the scope the login asked for, per-login overrides included. A request with no scope gets the grant of
+    // the refresh token, which is the login's.
+    const loginTokenSet = stateData.tokenSets[0];
+    const sentScope = hasTokenOptions ? scope : undefined;
+    const refreshesLoginTokenSet =
+      !!loginTokenSet &&
+      audience === loginTokenSet.audience &&
+      (!sentScope || compareScopes(ensureOpenIdScope(sentScope), ensureOpenIdScope(cacheKeyScope(loginTokenSet))));
+
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, resolvedStoreOptions);
     // No session now means a logout deleted it during the refresh: return the tokens, but do not save
     // a new session, which would undo the logout.
@@ -1893,6 +1922,7 @@ export class ServerClient<TStoreOptions = unknown> {
       let updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
         domain: domainForSession,
         requestedScope: scope,
+        syncUser: refreshesLoginTokenSet,
       });
 
       // Not wrapped: an error thrown by the hook reaches the caller unchanged, and nothing is saved.
@@ -2422,6 +2452,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * If the actor's ID token has expired, an internal refresh is performed before the
    * session transfer token exchange. The refreshed tokens are stored.
    * The refreshed session runs through `options.beforeSessionSaved` before it is saved.
+   * The user of the agent session follows the claims of the refreshed ID token, as it does in `getAccessToken()`.
    * This refresh call is NOT guarded by the caller's
    * requestOptions.signal — if the signal fires during this step, the abort is ignored.
    * Only the final exchangeToken call respects the signal.
@@ -2654,6 +2685,7 @@ export class ServerClient<TStoreOptions = unknown> {
       let updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
         domain: sessionDomain,
         requestedScope: this.#options.authorizationParams?.scope,
+        syncUser: true,
       });
 
       // Not wrapped: an error thrown by the hook reaches the caller unchanged, and nothing is saved.
