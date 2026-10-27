@@ -1,4 +1,5 @@
-import { updateStateData, applySessionExpiryAtLogin } from '../state/utils.js';
+import { updateStateData, applySessionExpiryAtLogin, runBeforeSessionSaved } from '../state/utils.js';
+import type { CompleteLoginOptions } from '../types.js';
 import { mergeScopes } from '../utils.js';
 import type { ServerMfaClientOptions, MfaVerifyResponse, ServerMfaVerifyOptions } from './types.js';
 import type {
@@ -66,13 +67,18 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    *   again for it.
    * @param storeOptions - Optional options forwarded to the session store. Can be omitted when
    *   using the built-in stores; required if your custom store needs extra context (e.g. a request object).
+   * @param requestOptions - Optional per-request options (signal, headers, customFetch).
+   * @param loginOptions - Optional options. `beforeSessionSaved` runs once the session is built, before it is saved;
+   *   see {@link CompleteLoginOptions}.
    * @returns The tokens returned by Auth0 after successful verification
    * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code)
+   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    */
   async verify(
     options: ServerMfaVerifyOptions,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<MfaVerifyResponse> {
     const tokenResponse = await this.#options.authClient.mfa.verify(options, requestOptions);
 
@@ -82,13 +88,17 @@ export class ServerMfaClient<TStoreOptions = unknown> {
       storeOptions
     );
 
-    const updatedStateData = applySessionExpiryAtLogin(
-      updateStateData(audience, existingStateData, tokenResponse, {
-        domain: this.#options.domain,
-        login: true,
-        requestedScope: options.scope ? mergeScopes(this.#options.defaultScope, options.scope) : undefined,
-      }),
-      tokenResponse.claims
+    const updatedStateData = await runBeforeSessionSaved(
+      applySessionExpiryAtLogin(
+        updateStateData(audience, existingStateData, tokenResponse, {
+          domain: this.#options.domain,
+          login: true,
+          requestedScope: options.scope ? mergeScopes(this.#options.defaultScope, options.scope) : undefined,
+        }),
+        tokenResponse.claims
+      ),
+      tokenResponse,
+      loginOptions
     );
 
     await this.#options.stateStore.set(

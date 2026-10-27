@@ -10,6 +10,8 @@ import {
   LoginBackchannelResult,
   LoginWithCustomTokenExchangeOptions,
   LoginWithCustomTokenExchangeResult,
+  CompleteInteractiveLoginOptions,
+  CompleteLoginOptions,
   CompletePasswordlessOptions,
   CompletePasswordlessResult,
   GetAccessTokenOptions,
@@ -50,6 +52,7 @@ import {
   checkSessionExpiryAtLogin,
   createUpdatedTokenSet,
   findTokenSetIndex,
+  runBeforeSessionSaved,
 } from './state/utils.js';
 import {
   TokenForConnectionError,
@@ -830,6 +833,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param url The URl from which the query params should be extracted to exchange for a token.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code-for-token exchange.
+   * @param options Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteInteractiveLoginOptions}.
    *
    * @throws {MissingTransactionError} When no transaction was found. With `enableParallelTransactions`, that
    *   includes a callback whose `state` is missing, malformed or belongs to no stored transaction.
@@ -838,21 +842,25 @@ export class ServerClient<TStoreOptions = unknown> {
    *   transaction is then deleted.
    * @throws {OrganizationValidationError} When an organization was requested at login and the returned ID token's organization claim is missing or does not match; nothing is persisted.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. Also in Enterprise Connect mode.
+   * Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object, containing the original appState (if present) and the authorizationDetails (when RAR was used).
    * In Enterprise Connect mode, also includes `idTokenClaims` and `user`, and, as nothing is stored in that mode, the issued
    * `idToken`, the access token as `tokenSet`, and the `session_expiry` ceiling as `sessionExpiresAt` (if any).
    *
    * @remarks
-   * This method does not support the `fullResponse` opt-in in v1. It accepts
-   * `url` and `storeOptions` with no intermediate options object; adding
-   * `fullResponse` would require a new options parameter and is deferred to
-   * a later revision.
+   * This method does not support the `fullResponse` opt-in in v1. It would be added to the
+   * `options` object in a later revision.
    * TODO(#<issue-number>): add fullResponse overload to completeInteractiveLogin in a future minor.
    *
    * @category Login & Logout
    */
-  public async completeInteractiveLogin<TAppState = unknown>(url: URL, storeOptions?: TStoreOptions, requestOptions?: RequestOptions): Promise<{
+  public async completeInteractiveLogin<TAppState = unknown>(
+    url: URL,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions,
+    options?: CompleteInteractiveLoginOptions<TAppState>
+  ): Promise<{
     appState?: TAppState;
     authorizationDetails?: AuthorizationDetails[];
     idTokenClaims?: Record<string, unknown>;
@@ -936,7 +944,7 @@ export class ServerClient<TStoreOptions = unknown> {
     }
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
-    const stateData = applySessionExpiryAtLogin(
+    let stateData = applySessionExpiryAtLogin(
       updateStateData(transactionData.audience ?? 'default', existingStateData, tokenEndpointResponse, {
         domain,
         login: true,
@@ -944,6 +952,15 @@ export class ServerClient<TStoreOptions = unknown> {
       }),
       tokenEndpointResponse.claims
     );
+
+    // Not wrapped: an error thrown by the hook reaches the caller unchanged, and nothing is saved.
+    if (options?.beforeSessionSaved) {
+      stateData = await options.beforeSessionSaved(stateData, {
+        appState: transactionData.appState as TAppState | undefined,
+        idTokenClaims: tokenEndpointResponse.claims as Record<string, unknown> | undefined,
+        authorizationDetails: tokenEndpointResponse.authorizationDetails,
+      });
+    }
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
     await this.#clearAnonymousSessionAfterLogin(storeOptions);
@@ -1339,10 +1356,12 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param options Discriminated completion options (`connection`, identifier, `verificationCode`).
    * @param storeOptions Optional options passed to the resolver / stores.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the token request.
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
    * @throws {PasswordlessVerifyError} If the code is invalid, expired, or rate-limited. When the
    *   connection requires MFA, the server responds with `mfa_required`; narrow the thrown error
    *   with `isMfaRequiredError(error)` to read `cause.mfa_token`.
+   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -1351,17 +1370,20 @@ export class ServerClient<TStoreOptions = unknown> {
   public async completePasswordless(
     options: CompletePasswordlessOptions & { fullResponse: true },
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<ApiResponse<CompletePasswordlessResult>>;
   public async completePasswordless(
     options: CompletePasswordlessOptions,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<CompletePasswordlessResult>;
   public async completePasswordless(
     options: CompletePasswordlessOptions & FullResponseOption,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<CompletePasswordlessResult | ApiResponse<CompletePasswordlessResult>> {
     const scope = ensureOpenIdScope(options.authorizationParams?.scope ?? this.#options.authorizationParams?.scope);
     const audience = resolveAudience(this.#options.authorizationParams, options.authorizationParams);
@@ -1410,11 +1432,15 @@ export class ServerClient<TStoreOptions = unknown> {
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
     // Stored under the audience that was sent.
-    const stateData = updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, {
-      domain,
-      login: true,
-      requestedScope: scope,
-    });
+    const stateData = await runBeforeSessionSaved(
+      updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, {
+        domain,
+        login: true,
+        requestedScope: scope,
+      }),
+      tokenEndpointResponse,
+      loginOptions
+    );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
     await this.#clearAnonymousSessionAfterLogin(storeOptions);
@@ -1443,6 +1469,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param url The callback URL containing the authorization `code` and `state`.
    * @param storeOptions Optional options passed to the resolver / stores.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code exchange.
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
    * @throws {MissingTransactionError} If no magic-link transaction was found. With `enableParallelTransactions`
    *   on, the transaction is looked up by the callback's `state`, so a callback whose `state` is missing,
@@ -1451,6 +1478,8 @@ export class ServerClient<TStoreOptions = unknown> {
    *   `enableParallelTransactions` on, only when a transaction was found under the fixed identifier.
    * @throws {TokenByCodeError} If the token exchange fails. With `enableParallelTransactions`, the transaction is
    *   then deleted.
+   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted, and the
+   * transaction is not deleted (as for any error before the session is saved; its code is already spent).
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -1462,7 +1491,8 @@ export class ServerClient<TStoreOptions = unknown> {
   public async completePasswordlessMagicLink(
     url: URL,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<CompletePasswordlessResult> {
     // With `enableParallelTransactions` the transaction is kept under its `state`, as for completeInteractiveLogin.
     // Without it (or with no `state` on the callback) it is the fixed identifier, and the check below rejects it.
@@ -1509,11 +1539,15 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
-    const stateData = updateStateData(transactionData.audience ?? 'default', existingStateData, tokenEndpointResponse, {
-      domain,
-      login: true,
-      requestedScope: transactionData.scope,
-    });
+    const stateData = await runBeforeSessionSaved(
+      updateStateData(transactionData.audience ?? 'default', existingStateData, tokenEndpointResponse, {
+        domain,
+        login: true,
+        requestedScope: transactionData.scope,
+      }),
+      tokenEndpointResponse,
+      loginOptions
+    );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
     // Directly after the user session is written, as on every other login path, so a
