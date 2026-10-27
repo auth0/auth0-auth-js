@@ -2360,7 +2360,9 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @remarks
    * If the actor's ID token has expired, an internal refresh is performed before the
-   * session transfer token exchange. This refresh call is NOT guarded by the caller's
+   * session transfer token exchange. The refreshed tokens are stored.
+   * The refreshed session runs through `options.beforeSessionSaved` before it is saved.
+   * This refresh call is NOT guarded by the caller's
    * requestOptions.signal — if the signal fires during this step, the abort is ignored.
    * Only the final exchangeToken call respects the signal.
    * Thread requestOptions into #resolveSessionTransferActor in a future minor if
@@ -2405,7 +2407,12 @@ export class ServerClient<TStoreOptions = unknown> {
 
     // Resolve the actor before anything else — an STT is only issued when an actor is set, and a
     // missing actor is a client-side failure that must not reach the network.
-    const actor = await this.#resolveSessionTransferActor(options.actor, domain, storeOptions);
+    const actor = await this.#resolveSessionTransferActor(
+      options.actor,
+      domain,
+      storeOptions,
+      options.beforeSessionSaved
+    );
 
     const authClient = this.#getAuthClient(domain);
     const response = await authClient.exchangeToken({
@@ -2511,7 +2518,8 @@ export class ServerClient<TStoreOptions = unknown> {
   async #resolveSessionTransferActor(
     actor: SessionTransferActor | undefined,
     domain: string,
-    storeOptions?: TStoreOptions
+    storeOptions?: TStoreOptions,
+    beforeSessionSaved?: RequestSessionTransferTokenOptions['beforeSessionSaved']
   ): Promise<{ token: string; type: string }> {
     // An explicit actor takes precedence. If one is supplied, it must be usable — a blank/whitespace
     // token is a caller mistake, so fail loudly rather than silently falling back to the session.
@@ -2583,10 +2591,18 @@ export class ServerClient<TStoreOptions = unknown> {
     if (existingStateData) {
       // Nothing scope-wise is sent, so Auth0 returns the login token's grant: keep it keyed on the
       // configured scope, as `getAccessToken()` asks for, rather than on what was granted.
-      const updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
+      let updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
         domain: sessionDomain,
         requestedScope: this.#options.authorizationParams?.scope,
       });
+
+      // Not wrapped: an error thrown by the hook reaches the caller unchanged, and nothing is saved.
+      if (beforeSessionSaved) {
+        updatedStateData = await beforeSessionSaved(updatedStateData, {
+          idTokenClaims: tokenEndpointResponse.claims as Record<string, unknown> | undefined,
+        });
+      }
+
       await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, storeOptions);
     }
 
