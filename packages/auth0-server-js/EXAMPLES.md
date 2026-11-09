@@ -8,6 +8,7 @@
   - [Configuring Cookies Secret Rotation](#configuring-cookies-secret-rotation)
   - [Configuring the Store Identifier](#configuring-the-store-identifier)
   - [Running parallel logins](#running-parallel-logins)
+  - [Configuring the Transaction Cookie](#configuring-the-transaction-cookie)
   - [Configuring the Scopes](#configuring-the-scopes)
   - [Configuring PrivateKeyJwt](#configuring-privatekeyjwt)
   - [Configuring mTLS (Mutual TLS)](#configuring-mtls-mutual-tls)
@@ -472,6 +473,32 @@ Things to plan for:
 - **Transaction cookies.** With `CookieTransactionStore`, every login start adds a cookie that lives for up to an hour. To keep the `Cookie` header small, which servers otherwise reject (often with `431`), the store keeps the state-scoped cookies of one `transactionIdentifier` under 3,500 bytes, about six logins in flight, and deletes the oldest first when a new login starts. A new cookie that is over 3,500 bytes on its own (a very large `appState`, for example) is still written, and the other ones are deleted. A callback that fails, an Auth0 `?error=` callback for example, deletes its transaction. With the flag off, a failed callback leaves its transaction, as before. A login that is abandoned keeps its cookie until it expires, or until newer logins push it out.
 - **Turning it on.** A login or magic link started before keeps its transaction under `transactionIdentifier`. Its callback still completes. A login started before sent no `state`, so its callback finds that transaction directly. A magic link carries a `state`: when no transaction is found under it, the SDK uses the one under `transactionIdentifier` if it was started with that same `state`.
 - **Turning it off.** A login started while it was on is kept under a state-scoped identifier, so its callback fails with `MissingTransactionError` once it is off. Users who were in the middle of logging in have to start again.
+
+### Configuring the Transaction Cookie
+
+`CookieTransactionStore` keeps the encrypted transaction (PKCE code verifier, state) in a cookie between the login redirect and the callback. Its attributes are set through the `cookie` option:
+
+```ts
+import { CookieTransactionStore, ServerClient } from '@auth0/auth0-server-js';
+
+const serverClient = new ServerClient({
+  transactionStore: new CookieTransactionStore(
+    {
+      secret: options.secret,
+      cookie: {
+        secure: true, // default: not set
+        sameSite: 'lax', // default: 'lax'
+        path: '/', // default: '/'
+        // domain: 'example.com', // default: not set (current host only)
+        maxAge: 3600, // default: 3600 seconds
+      },
+    },
+    new FastifyCookieHandler()
+  ),
+});
+```
+
+Set `secure: true` whenever the application is served over HTTPS. Keep `sameSite: 'lax'` for the default response modes; use `sameSite: 'none'` (with `secure: true`) only for `response_mode=form_post`, where Auth0 posts to the callback cross-site. `sameSite: 'strict'` keeps the cookie off the redirect back from Auth0, so the callback cannot find the transaction. The store clears the cookie with the same attributes it set it with.
 
 ### Configuring the Scopes
 
