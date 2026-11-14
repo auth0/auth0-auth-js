@@ -56,6 +56,8 @@ The `AUTH0_REDIRECT_URI` is needed to tell Auth0 what URL to redirect back to af
 
 To put a time limit on each HTTP request the SDK makes to Auth0, set `httpTimeout` in milliseconds. It is not set by default. See [Configuring a request time limit](./EXAMPLES.md#configuring-a-request-time-limit).
 
+For an issuer with a path, such as `https://myorg.okta.com/oauth2/default`, set `keepDomainPath: true`. For local development and tests against a mock server over `http`, set `allowInsecureRequests: true`; do not enable it in production. See [Configuring an issuer URL and local development over http](./EXAMPLES.md#configuring-an-issuer-url-and-local-development-over-http).
+
 
 ### 3. Configuring the Store
 
