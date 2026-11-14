@@ -1323,7 +1323,9 @@ export class ServerClient<TStoreOptions = unknown> {
       state,
     };
 
-    await this.#transactionStore.set(this.#transactionStoreIdentifier, transactionState, false, storeOptions);
+    // A magic link always carries a `state`, so in parallel mode its transaction is state-scoped like an
+    // interactive login's, and concurrent magic links do not overwrite one another.
+    await this.#transactionStore.set(this.#txnIdentifier(state), transactionState, false, storeOptions);
   }
 
   /**
@@ -1460,7 +1462,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code exchange.
    * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
-   * @throws {MissingTransactionError} If no magic-link transaction was found.
+   * @throws {MissingTransactionError} If no magic-link transaction was found. With `enableParallelTransactions`
+   *   on, this includes a callback whose `state` has no stored transaction.
    * @throws {PasswordlessVerifyError} If the returned `state` is missing or does not match.
    * @throws {TokenByCodeError} If the token exchange fails.
    * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted, and the
@@ -1479,7 +1482,12 @@ export class ServerClient<TStoreOptions = unknown> {
     requestOptions?: RequestOptions,
     loginOptions?: CompleteLoginOptions
   ): Promise<CompletePasswordlessResult> {
-    const transactionData = await this.#transactionStore.get(this.#transactionStoreIdentifier, storeOptions);
+    // In parallel mode the transaction is state-scoped, so resolve the identifier from the callback's
+    // `state`, as completeInteractiveLogin does. When the flag is off (or no `state` is present), this
+    // resolves to the fixed identifier, and the state check below still rejects the callback.
+    const returnedState = url.searchParams.get('state');
+    const transactionIdentifier = this.#txnIdentifier(returnedState);
+    const transactionData = await this.#transactionStore.get(transactionIdentifier, storeOptions);
 
     if (!transactionData) {
       throw new MissingTransactionError();
@@ -1487,9 +1495,9 @@ export class ServerClient<TStoreOptions = unknown> {
 
     // TransactionData.state is `unknown` ([key: string]: unknown); validate the type
     // rather than assert it, so a non-string state (e.g. number from a custom store)
-    // falls through to the mismatch branch instead of comparing wrongly.
+    // falls through to the mismatch branch instead of comparing wrongly. In parallel mode
+    // the identifier already binds the transaction to `returnedState`; the check stays as a guard.
     const expectedState = typeof transactionData.state === 'string' ? transactionData.state : undefined;
-    const returnedState = url.searchParams.get('state');
     if (!returnedState || !expectedState || returnedState !== expectedState) {
       throw new PasswordlessVerifyError('State mismatch on magic-link callback');
     }
@@ -1521,7 +1529,7 @@ export class ServerClient<TStoreOptions = unknown> {
     // Directly after the user session is written, as on every other login path, so a
     // transaction store that fails to clean up cannot leave the anonymous session behind too.
     await this.#clearAnonymousSessionAfterLogin(storeOptions);
-    await this.#transactionStore.delete(this.#transactionStoreIdentifier, storeOptions);
+    await this.#transactionStore.delete(transactionIdentifier, storeOptions);
 
     return {
       authorizationDetails: tokenEndpointResponse.authorizationDetails,
