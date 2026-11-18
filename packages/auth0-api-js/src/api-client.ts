@@ -44,6 +44,7 @@ import {
 } from './obo-cache.js';
 import { ALLOWED_DPOP_ALGORITHMS, buildChallenges, verifyDpopProof } from './dpop-api.js';
 import { LruCache } from './lru-cache.js';
+import { createTelemetryFetch, resolveTelemetryConfig } from './telemetry.js';
 
 /** HTTP statuses that mean the authorization server is down or overloaded, not that the request was wrong. */
 function isOutageStatus(status: number): boolean {
@@ -81,6 +82,10 @@ export class ApiClient {
   readonly #algorithms: string[];
   readonly #defaultDomainUrl?: string;
   readonly #authClient: AuthClient | undefined;
+  // The fetch used for every request to Auth0 (token endpoint, discovery, JWKS).
+  // It looks up `options.customFetch` (or the global `fetch`) at call time and, unless
+  // telemetry is disabled, sets the `Auth0-Client` header in front of it.
+  readonly #fetch: typeof fetch;
   // Snapshots of the options the On Behalf Of cache depends on. `#options` keeps a
   // reference to the caller's object, so reading these from it per request would let a
   // later mutation change behaviour after construction-time validation had passed. The
@@ -173,6 +178,11 @@ export class ApiClient {
     this.#jwksByUri = new LruCache<ReturnType<typeof createRemoteJWKSet>>(cacheTtlMs, maxEntries);
 
     this.#options = options;
+
+    // Validated and snapshotted here; a later change to `options.telemetry` has no effect.
+    const telemetry = resolveTelemetryConfig(options.telemetry);
+    const callerFetch: typeof fetch = (input, init) => (this.#options.customFetch ?? fetch)(input, init);
+    this.#fetch = createTelemetryFetch(callerFetch, telemetry);
     this.#scopeMatching = options.scopeMatching ?? 'strict';
     this.#clientId = options.clientId;
     this.#audience = options.audience;
@@ -258,7 +268,12 @@ export class ApiClient {
         clientSecret: options.clientSecret,
         clientAssertionSigningKey: options.clientAssertionSigningKey,
         clientAssertionSigningAlg: options.clientAssertionSigningAlg,
-        customFetch: options.customFetch,
+        // The AuthClient's own telemetry is always off: when enabled, the header comes
+        // from `#fetch`, so token requests carry the same value as discovery and JWKS
+        // (with the core version under `env`) instead of the auth0-auth-js identity.
+        // When disabled, the caller's fetch is passed through untouched.
+        customFetch: telemetry.enabled ? this.#fetch : options.customFetch,
+        telemetry: { enabled: false },
       });
     }
 
@@ -273,7 +288,7 @@ export class ApiClient {
   async #discoverDomain(domain: string) {
     const serverMetadata = await this.#serverMetadataByDomain.getOrSet(domain, async () => {
       const issuer = new URL(domain);
-      const baseFetch = this.#options.customFetch ?? fetch;
+      const baseFetch = this.#fetch;
       const response = await oauth.discoveryRequest(issuer, {
         [oauth.customFetch]: async (url, init) => {
           let res: Response;
@@ -700,7 +715,7 @@ export class ApiClient {
   }
 
   #createJwksFetch() {
-    const baseFetch = this.#options.customFetch ?? fetch;
+    const baseFetch = this.#fetch;
     return async (input: RequestInfo | URL, init?: RequestInit) => {
       let response: Response;
       try {

@@ -1,4 +1,5 @@
 import type { JWTPayload } from 'jose';
+import type { TelemetryConfig } from './telemetry.js';
 
 /** @category Configuration */
 export type DomainsResolverContext = {
@@ -63,8 +64,23 @@ type ApiClientCommonOptions = {
   clientAssertionSigningAlg?: string;
   /**
    * Optional, custom Fetch implementation to use.
+   *
+   * Used for every request to Auth0 (token endpoint, OIDC discovery and JWKS). Unless
+   * telemetry is disabled, it receives the `Auth0-Client` header on each request.
    */
   customFetch?: typeof fetch;
+  /**
+   * Controls the `Auth0-Client` telemetry header sent on token endpoint, OIDC
+   * discovery and JWKS requests. The header carries package names and versions only.
+   *
+   * - Omitted: sends `{ name: '@auth0/auth0-api-js', version }`.
+   * - `{ name, version }`: a package built on this SDK reports its own identity; the
+   *   SDK adds its version under `env`.
+   * - `{ enabled: false }`: sends no telemetry header.
+   *
+   * An invalid value throws `InvalidConfigurationError` from the constructor.
+   */
+  telemetry?: TelemetryConfig;
   /**
    * Optional list of allowed JWT algorithms for access token verification.
    * Defaults to ['RS256'] when not provided. HS* values are rejected.
