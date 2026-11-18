@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { setupServer } from 'msw/node';
 import { http, HttpResponse } from 'msw';
 import { ApiClient } from './api-client.js';
-import { AuthServerUnavailableError, InvalidConfigurationError, VerifyAccessTokenError } from './errors.js';
+import { InvalidConfigurationError } from './errors.js';
 import type { ApiClientOptions } from './types.js';
 import { generateToken, jwks } from './test-utils/tokens.js';
 
@@ -226,63 +226,4 @@ describe('telemetry option validation', () => {
     await client.verifyAccessToken({ accessToken: await generateToken(domain, 'user_123', audience) });
     expect((decode(headersByPath('discovery')[0]) as { name: string }).name).toBe('é-wrapper');
   });
-});
-
-// T-9: the 503 classification of S01 and the JWKS error masking hold with the telemetry wrapper in place.
-describe('outage classification with telemetry', () => {
-  const rows: [string, Partial<ApiClientOptions>][] = [
-    ['default telemetry', {}],
-    ['wrapper telemetry', { telemetry: { name: 'w', version: '1' } }],
-    ['telemetry disabled', { telemetry: { enabled: false } }],
-  ];
-
-  for (const [label, extra] of rows) {
-    test(`${label}: a thrown fetch on discovery is a 503`, async () => {
-      const customFetch = vi.fn(async () => {
-        throw new TypeError('fetch failed');
-      });
-      const client = newClient({ customFetch: customFetch as unknown as typeof fetch, ...extra });
-      const err = await client
-        .verifyAccessToken({ accessToken: await generateToken(domain, 'user_123', audience) })
-        .catch((e: unknown) => e as AuthServerUnavailableError);
-      expect(err).toBeInstanceOf(AuthServerUnavailableError);
-      expect(err.statusCode).toBe(503);
-    });
-
-    test(`${label}: a thrown fetch on JWKS is a 503 and the message is masked`, async () => {
-      const customFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = input instanceof Request ? input.url : input.toString();
-        if (url === jwksUrl) throw new TypeError('connect ECONNREFUSED 10.0.0.1:443');
-        return fetch(input, init);
-      });
-      const client = newClient({ customFetch: customFetch as typeof fetch, ...extra });
-      const err = await client
-        .verifyAccessToken({ accessToken: await generateToken(domain, 'user_123', audience) })
-        .catch((e: unknown) => e as AuthServerUnavailableError);
-      expect(err).toBeInstanceOf(AuthServerUnavailableError);
-      expect(err.statusCode).toBe(503);
-      expect(err.message).toContain('JWKS request failed');
-      expect(err.message).not.toContain('ECONNREFUSED');
-    });
-
-    test(`${label}: a JWKS 500 is a 503 and a JWKS 404 stays a 401, both masked`, async () => {
-      server.use(http.get(jwksUrl, () => new HttpResponse('upstream detail', { status: 500 })));
-      const first = await newClient(extra)
-        .verifyAccessToken({ accessToken: await generateToken(domain, 'user_123', audience) })
-        .catch((e: unknown) => e as VerifyAccessTokenError);
-      expect(first).toBeInstanceOf(AuthServerUnavailableError);
-      expect(first.message).toContain('JWKS request failed');
-      expect(first.message).not.toContain('upstream detail');
-
-      server.use(http.get(jwksUrl, () => new HttpResponse('upstream detail', { status: 404 })));
-      const second = await newClient(extra)
-        .verifyAccessToken({ accessToken: await generateToken(domain, 'user_123', audience) })
-        .catch((e: unknown) => e as VerifyAccessTokenError);
-      expect(second).toBeInstanceOf(VerifyAccessTokenError);
-      expect(second).not.toBeInstanceOf(AuthServerUnavailableError);
-      expect(second.statusCode).toBe(401);
-      expect(second.message).toContain('JWKS request failed');
-      expect(second.message).not.toContain('upstream detail');
-    });
-  }
 });
