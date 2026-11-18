@@ -38,6 +38,8 @@ const apiClient = new ApiClient({
 The `AUTH0_DOMAIN` can be obtained from the [Auth0 Dashboard](https://manage.auth0.com) once you've created an application.
 The `AUTH0_AUDIENCE` is the identifier of the API. You can find this in the API section of the Auth0 dashboard.
 
+The SDK sends an `Auth0-Client` telemetry header with its name and version on discovery, JWKS and token endpoint requests to Auth0. Pass `telemetry: { enabled: false }` to turn it off, or `telemetry: { name, version }` to report the identity of a package built on this SDK. See [Telemetry](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-api-js/EXAMPLES.md#telemetry).
+
 ### 3. Verify the Access Token
 
 The SDK's `verifyAccessToken` method can be used to verify the access token.
