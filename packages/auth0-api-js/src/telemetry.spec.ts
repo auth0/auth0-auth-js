@@ -149,6 +149,16 @@ describe('createTelemetryFetch', () => {
     expect(headers.get('auth0-client')).toBe(enabled.enabled && enabled.headerValue);
   });
 
+  test('replaces a caller Auth0-Client set in init headers', async () => {
+    const base = vi.fn(async () => new Response('ok'));
+    const wrapped = createTelemetryFetch(base as unknown as typeof fetch, enabled);
+    await wrapped('https://example.com/', { headers: [['auth0-client', 'spoofed'], ['x-test', '1']] });
+    const [, init] = base.mock.calls[0] as unknown as [string, RequestInit];
+    const headers = new Headers(init.headers);
+    expect(headers.get('auth0-client')).toBe(enabled.enabled && enabled.headerValue);
+    expect(headers.get('x-test')).toBe('1');
+  });
+
   test('propagates a base fetch rejection unchanged', async () => {
     const failure = new TypeError('fetch failed');
     const wrapped = createTelemetryFetch((async () => {
