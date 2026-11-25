@@ -14,6 +14,12 @@ export interface AnonymousSessionClientOptions {
    */
   baseUrl?: string;
   /**
+   * Resolves the base URL for each request, when it is only known after discovery (the origin of the mTLS
+   * token endpoint alias). Set by `AuthClient` when `useMtls` is on; takes precedence over `baseUrl`.
+   * @internal
+   */
+  resolveBaseUrl?: () => Promise<string>;
+  /**
    * The client ID of the application.
    */
   clientId: string;
