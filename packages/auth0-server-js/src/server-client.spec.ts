@@ -3934,6 +3934,88 @@ test('getAccessToken - should refresh token in static domain', async () => {
   }
 });
 
+describe('getAccessToken - a logout during the refresh is not undone (StatefulStateStore)', () => {
+  test.each([
+    ['with update()', true],
+    ['without update()', false],
+  ])('%s: returns the refreshed token, does not re-create the row and writes no cookie', async (_, withUpdate) => {
+    const rows = new Map<string, StateData>();
+    const sessionStore: SessionStore<unknown> = {
+      get: async (id) => rows.get(id),
+      set: async (id, data) => {
+        rows.set(id, data);
+      },
+      delete: async (id) => {
+        rows.delete(id);
+      },
+      deleteByLogoutToken: async () => {},
+      ...(withUpdate && {
+        update: async (id: string, data: StateData) => {
+          if (!rows.has(id)) return false;
+          rows.set(id, data);
+          return true;
+        },
+      }),
+    };
+    const cookies = new Map<string, string>();
+    const cookieHandler: CookieHandler<unknown> = {
+      getCookie: (name) => cookies.get(name),
+      getCookies: () => Object.fromEntries(cookies),
+      setCookie: vi.fn((name: string, value: string) => {
+        cookies.set(name, value);
+      }),
+      deleteCookie: vi.fn((name: string) => {
+        cookies.delete(name);
+      }),
+    };
+    const stateStore = new StatefulStateStore({ secret: '<secret>', store: sessionStore }, cookieHandler);
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+      stateStore,
+    });
+
+    // A logged-in session whose access token has expired.
+    await stateStore.set(
+      '__a0_session',
+      {
+        user: { sub: '<sub>' },
+        idToken: '<id_token>',
+        refreshToken: '<refresh_token>',
+        tokenSets: [{ audience: 'default', accessToken: '<old_access_token>', expiresAt: 0, scope: '<scope>' }],
+        internal: { sid: '<sid>', createdAt: Math.floor(Date.now() / 1000) },
+      },
+      true
+    );
+    const cookieWritesAtLogin = vi.mocked(cookieHandler.setCookie).mock.calls.length;
+
+    // The logout (for example from another tab) deletes the row while the refresh is in flight.
+    const refreshSpy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockImplementation(async () => {
+      rows.clear();
+      return new TokenResponse(
+        accessToken,
+        Math.floor(Date.now() / 1000) + 3600,
+        '<id_token>',
+        '<refresh_token>',
+        '<scope>',
+        asIdTokenClaims({ sub: '<sub>' })
+      );
+    });
+
+    try {
+      const result = await serverClient.getAccessToken();
+
+      expect(result.accessToken).toBe(accessToken);
+      expect(rows.size).toBe(0);
+      expect(vi.mocked(cookieHandler.setCookie).mock.calls.length).toBe(cookieWritesAtLogin);
+    } finally {
+      refreshSpy.mockRestore();
+    }
+  });
+});
+
 test('getAccessToken - should return from the cache when not expired and no refresh token', async () => {
   const mockStateStore = {
     get: vi.fn(),

@@ -1952,18 +1952,22 @@ export class ServerClient<TStoreOptions = unknown> {
     }
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, resolvedStoreOptions);
-    let updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
-      domain: domainForSession,
-    });
-
-    // Not wrapped: an error thrown by the hook reaches the caller unchanged, and nothing is saved.
-    if (hooks?.beforeSessionSaved) {
-      updatedStateData = await hooks.beforeSessionSaved(updatedStateData, {
-        idTokenClaims: tokenEndpointResponse.claims as Record<string, unknown> | undefined,
+    // No session now means a logout deleted it during the refresh: return the tokens, but do not save
+    // a new session, which would undo the logout. The hook does not run either, since nothing is saved.
+    if (existingStateData) {
+      let updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
+        domain: domainForSession,
       });
-    }
 
-    await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, resolvedStoreOptions);
+      // Not wrapped: an error thrown by the hook reaches the caller unchanged, and nothing is saved.
+      if (hooks?.beforeSessionSaved) {
+        updatedStateData = await hooks.beforeSessionSaved(updatedStateData, {
+          idTokenClaims: tokenEndpointResponse.claims as Record<string, unknown> | undefined,
+        });
+      }
+
+      await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, resolvedStoreOptions);
+    }
 
     const returnTokenSet: TokenSet = {
       accessToken: tokenEndpointResponse.accessToken,
