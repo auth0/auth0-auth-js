@@ -1,0 +1,1260 @@
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
+import { setupServer } from 'msw/node';
+import { http, HttpResponse } from 'msw';
+import { createHash } from 'node:crypto';
+import {
+  EnterpriseConnectNotSupportedError,
+  MissingClientAuthError,
+  NotSupportedError,
+} from '@auth0/auth0-auth-js';
+import { ServerClient } from '../server-client.js';
+import { CookieTransactionStore } from '../store/cookie-transaction-store.js';
+import type { CookieHandler, CookieSerializeOptions } from '../store/cookie-handler.js';
+import { InvalidConfigurationError, MissingTransactionError, SessionExpiredError } from '../errors.js';
+import type { ServerClientOptions, TransactionStore } from '../types.js';
+import { EmbeddedAuthorizeError, TokenByCodeError } from './index.js';
+import { generateToken, jwks } from '../test-utils/tokens.js';
+import { DefaultStateStore } from '../test-utils/default-state-store.js';
+import { DefaultAnonymousStore } from '../test-utils/default-anonymous-store.js';
+import { decrypt } from '../test-utils/encryption.js';
+
+const domain = 'auth0.local';
+const clientId = 'test-client-id';
+const clientSecret = 'test-client-secret';
+const secret = 'test-secret-that-is-at-least-32-chars';
+const flowCookie = '__a0_embedded_tx';
+
+let idToken: string;
+
+/**
+ * The cookie jar of one browser. It is also the `storeOptions` of every call, so a store call that does not
+ * receive `storeOptions` fails.
+ */
+interface Browser {
+  cookies: Map<string, { value: string; options?: CookieSerializeOptions }>;
+}
+
+class BrowserCookieHandler implements CookieHandler<Browser> {
+  #jar(storeOptions?: Browser) {
+    if (!storeOptions) {
+      throw new Error('StoreOptions not provided');
+    }
+
+    return storeOptions.cookies;
+  }
+
+  setCookie(name: string, value: string, options?: CookieSerializeOptions, storeOptions?: Browser): void {
+    this.#jar(storeOptions).set(name, { value, options });
+  }
+
+  getCookie(name: string, storeOptions?: Browser): string | undefined {
+    return this.#jar(storeOptions).get(name)?.value;
+  }
+
+  getCookies(storeOptions?: Browser): Record<string, string> {
+    return Object.fromEntries([...this.#jar(storeOptions)].map(([name, cookie]) => [name, cookie.value]));
+  }
+
+  deleteCookie(name: string, storeOptions?: Browser): void {
+    this.#jar(storeOptions).delete(name);
+  }
+}
+
+const newBrowser = (): Browser => ({ cookies: new Map() });
+
+/** A browser with the same cookies, as another tab sends them. */
+const copyOf = (browser: Browser): Browser => ({ cookies: new Map(browser.cookies) });
+
+const cookieNames = (browser: Browser) => [...browser.cookies.keys()].sort();
+
+const snapshot = (browser: Browser) => JSON.stringify([...browser.cookies]);
+
+const readCookie = async (browser: Browser, name = flowCookie) => {
+  const cookie = browser.cookies.get(name);
+
+  return cookie && { data: await decrypt<Record<string, unknown>>(cookie.value, secret, name), options: cookie.options };
+};
+
+const makeClient = (options: Partial<ServerClientOptions<Browser>> = {}) =>
+  new ServerClient<Browser>({
+    domain,
+    clientId,
+    clientSecret,
+    transactionStore: new CookieTransactionStore<Browser>({ secret }, new BrowserCookieHandler()),
+    stateStore: new DefaultStateStore({ secret }),
+    ...options,
+  });
+
+const passwordNext = [{ action: 'action:verify:password:v1' }];
+const identifyNext = [
+  { action: 'action:identify:email:v1' },
+  { action: 'action:identify:username:v1' },
+  { action: 'something:new:v1', future: true },
+];
+const otpNext = [{ action: 'action:verify:otp:v1', channel: 'email', identifier: 'j***@example.com' }];
+
+/** What the SDK makes of `identifyNext`: the action it does not know is kept, as `unknown`. */
+const parsedIdentifyNext = [
+  { action: 'action:identify:email:v1' },
+  { action: 'action:identify:username:v1' },
+  { action: 'unknown', rawAction: 'something:new:v1' },
+];
+
+const nextBody = (authSession: string, next: unknown[], reason?: string) => ({
+  error: 'insufficient_authorization',
+  auth_session: authSession,
+  next,
+  ...(reason && { error_description: reason }),
+});
+
+const buildTokenResponse = () => ({
+  access_token: 'embedded_access_token',
+  id_token: idToken,
+  refresh_token: 'embedded_refresh_token',
+  token_type: 'Bearer',
+  expires_in: 86400,
+  scope: 'openid profile email',
+});
+
+const readTokenRequestBody = async (request: Request) =>
+  Object.fromEntries(await request.formData()) as Record<string, string>;
+
+/** A request the app server sent to `/e/authorize`. */
+interface AuthorizeRequest {
+  body: Record<string, unknown>;
+  headers: Headers;
+}
+
+const server = setupServer(
+  http.get(`https://${domain}/.well-known/openid-configuration`, () =>
+    HttpResponse.json({
+      issuer: `https://${domain}/`,
+      authorization_endpoint: `https://${domain}/authorize`,
+      token_endpoint: `https://${domain}/oauth/token`,
+      jwks_uri: `https://${domain}/.well-known/jwks.json`,
+    })
+  ),
+  http.get(`https://${domain}/.well-known/jwks.json`, () => HttpResponse.json({ keys: jwks }))
+);
+
+/**
+ * Answers `/e/authorize` with `respond` and records every request. `host` is the tenant that answers.
+ */
+const onAuthorize = (
+  respond: (request: AuthorizeRequest, index: number) => Response | Promise<Response>,
+  host = domain
+) => {
+  const requests: AuthorizeRequest[] = [];
+
+  server.use(
+    http.post(`https://${host}/e/authorize`, async ({ request }) => {
+      const recorded = { body: (await request.json()) as Record<string, unknown>, headers: request.headers };
+      requests.push(recorded);
+      return respond(recorded, requests.length - 1);
+    })
+  );
+
+  return requests;
+};
+
+/** The default answer to every request: a 403 with `next`, an `auth_session` that counts up. */
+const answerWith = (next: unknown[] = passwordNext, reason?: string, host = domain) =>
+  onAuthorize((_request, index) => HttpResponse.json(nextBody(`session-${index + 1}`, next, reason), { status: 403 }), host);
+
+const onTokenRequest = (respond: (body: Record<string, string>) => Response | Promise<Response>) => {
+  const bodies: Record<string, string>[] = [];
+
+  server.use(
+    http.post(`https://${domain}/oauth/token`, async ({ request }) => {
+      const body = await readTokenRequestBody(request);
+      bodies.push(body);
+      return respond(body);
+    })
+  );
+
+  return bodies;
+};
+
+const tokenSuccess = () => onTokenRequest(() => HttpResponse.json(buildTokenResponse()));
+
+/** A flow that is started and waiting for `next`. */
+const startFlow = async (
+  sc: ServerClient<Browser>,
+  next: unknown[] = identifyNext,
+  options: { authSession?: string } = {}
+) => {
+  const requests = onAuthorize(() =>
+    HttpResponse.json(nextBody(options.authSession ?? 'session-1', next), { status: 403 })
+  );
+  const browser = newBrowser();
+  await sc.embedded.authorize({ connection: 'db' }, browser);
+  return { browser, requests };
+};
+
+beforeAll(async () => {
+  server.listen({ onUnhandledRequest: 'error' });
+  idToken = await generateToken(domain, 'sub_123', clientId);
+});
+
+afterEach(() => {
+  server.resetHandlers();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+afterAll(() => {
+  server.close();
+});
+
+describe('embedded.authorize', () => {
+  test('starts the flow with the connection, the default capabilities, a PKCE challenge and the secret', async () => {
+    const requests = answerWith(identifyNext);
+
+    await makeClient().embedded.authorize({ connection: 'Username-Password-Authentication' }, newBrowser());
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.body).toEqual({
+      client_id: clientId,
+      client_secret: clientSecret,
+      connection: 'Username-Password-Authentication',
+      capabilities: [
+        'action:identify:email:v1',
+        'action:identify:username:v1',
+        'action:challenge:email:v1',
+        'action:verify:otp:v1',
+        'action:verify:password:v1',
+      ],
+      scope: 'openid profile email offline_access',
+      code_challenge: expect.any(String),
+      code_challenge_method: 'S256',
+    });
+    expect(requests[0]!.headers.get('auth0-client')).toBeTruthy();
+  });
+
+  test('returns what the user can do, and nothing the browser must not get', async () => {
+    answerWith(identifyNext);
+
+    const result = await makeClient().embedded.authorize({ connection: 'db' }, newBrowser());
+
+    expect(result).toStrictEqual({ status: 'next', next: parsedIdentifyNext });
+  });
+
+  test('keeps the flow in encrypted cookies: auth_session, next, domain, verifier, audience and expiry', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-30T10:00:00.250Z'));
+    const now = Math.floor(Date.now() / 1000);
+    const requests = answerWith(identifyNext);
+    const browser = newBrowser();
+
+    await makeClient({ authorizationParams: { audience: 'https://api.example.com' } }).embedded.authorize(
+      { connection: 'db' },
+      browser
+    );
+
+    expect(cookieNames(browser)).toEqual([flowCookie]);
+    const cookie = await readCookie(browser);
+    expect(cookie!.data).toMatchObject({
+      domain,
+      audience: 'https://api.example.com',
+      authSessionLength: 'session-1'.length,
+      parts: 1,
+      expiresAt: now + 900,
+      exp: now + 900,
+    });
+    expect(cookie!.data.codeVerifier).toMatch(/^[A-Za-z0-9\-._~]{43,128}$/);
+    // The first characters of the flow are the auth_session, then the `next` list as JSON.
+    expect(cookie!.data.data).toBe(`session-1${JSON.stringify(parsedIdentifyNext)}`);
+    expect(cookie!.options).toEqual({ httpOnly: true, sameSite: 'lax', path: '/', maxAge: 900 });
+
+    // The challenge the server got is the challenge of the verifier that was stored.
+    const verifier = String(cookie!.data.codeVerifier);
+    expect(requests[0]!.body.code_challenge).toBe(createHash('sha256').update(verifier).digest('base64url'));
+    // Nothing was written next to the redirect-login or passkey transactions.
+    expect(browser.cookies.has('__a0_tx')).toBe(false);
+    expect(browser.cookies.has('__a0_passkey_tx')).toBe(false);
+  });
+
+  test('splits a realistic auth_session over several cookies that each fit what a browser keeps', async () => {
+    const authSession = 'A'.repeat(4500);
+    const requests = onAuthorize(() => HttpResponse.json(nextBody(authSession, identifyNext), { status: 403 }));
+    const sc = makeClient();
+    const browser = newBrowser();
+
+    await sc.embedded.authorize({ connection: 'db' }, browser);
+
+    expect(cookieNames(browser)).toEqual([flowCookie, `${flowCookie}.1`, `${flowCookie}.2`]);
+    for (const [name, cookie] of browser.cookies) {
+      expect(name.length + cookie.value.length, name).toBeLessThanOrEqual(3800);
+    }
+    expect(requests).toHaveLength(1);
+
+    // The next step sends the whole auth_session back.
+    const stepRequests = onAuthorize(() => HttpResponse.json(nextBody('B'.repeat(4500), passwordNext), { status: 403 }));
+    await sc.embedded.identify({ identifier: 'a@b.co', type: 'email' }, browser);
+    expect(stepRequests[0]!.body.auth_session).toBe(authSession);
+  });
+
+  test('passes scope and audience from the options, and always includes openid', async () => {
+    const requests = answerWith();
+
+    await makeClient({ authorizationParams: { scope: 'openid profile', audience: 'https://default.example.com' } }).embedded.authorize(
+      { connection: 'db', scope: 'read:items', audience: 'https://api.example.com' },
+      newBrowser()
+    );
+
+    expect(requests[0]!.body).toMatchObject({ scope: 'openid read:items', audience: 'https://api.example.com' });
+  });
+
+  test('takes scope and audience from authorizationParams when the call has none', async () => {
+    const requests = answerWith();
+
+    await makeClient({ authorizationParams: { scope: 'profile', audience: 'https://default.example.com' } }).embedded.authorize(
+      { connection: 'db' },
+      newBrowser()
+    );
+
+    expect(requests[0]!.body).toMatchObject({ scope: 'openid profile', audience: 'https://default.example.com' });
+  });
+
+  test('treats a blank audience as no audience, and falls back to the configured one', async () => {
+    const requests = answerWith();
+
+    await makeClient().embedded.authorize({ connection: 'db', audience: '' }, newBrowser());
+    await makeClient({ authorizationParams: { audience: 'https://default.example.com' } }).embedded.authorize(
+      { connection: 'db', audience: '' },
+      newBrowser()
+    );
+
+    expect(requests[0]!.body).not.toHaveProperty('audience');
+    expect(requests[1]!.body).toMatchObject({ audience: 'https://default.example.com' });
+  });
+
+  test('sends the capabilities it is given', async () => {
+    const requests = answerWith();
+
+    await makeClient().embedded.authorize(
+      { connection: 'db', capabilities: ['action:identify:email:v1', 'action:verify:password:v1'] },
+      newBrowser()
+    );
+
+    expect(requests[0]!.body.capabilities).toEqual(['action:identify:email:v1', 'action:verify:password:v1']);
+  });
+
+  test('forwards the per-request headers and signal', async () => {
+    const requests = answerWith();
+    const controller = new AbortController();
+    controller.abort(new Error('stop'));
+
+    await expect(
+      makeClient().embedded.authorize({ connection: 'db' }, newBrowser(), { signal: controller.signal })
+    ).rejects.toThrow('stop');
+
+    requests.length = 0;
+    await makeClient().embedded.authorize({ connection: 'db' }, newBrowser(), { headers: { 'x-trace-id': 'trace-1' } });
+    expect(requests[0]!.headers.get('x-trace-id')).toBe('trace-1');
+  });
+
+  test('replaces the flow of an earlier start, and the entries it no longer needs', async () => {
+    const sc = makeClient();
+    const browser = newBrowser();
+    onAuthorize(() => HttpResponse.json(nextBody('A'.repeat(6000), identifyNext), { status: 403 }));
+    await sc.embedded.authorize({ connection: 'db' }, browser);
+    expect(cookieNames(browser)).toHaveLength(4);
+
+    onAuthorize(() => HttpResponse.json(nextBody('second', passwordNext), { status: 403 }));
+    await sc.embedded.authorize({ connection: 'db' }, browser);
+
+    expect(cookieNames(browser)).toEqual([flowCookie]);
+    expect(await sc.embedded.getNext(browser)).toEqual(passwordNext);
+  });
+
+  test('stores nothing and leaves an earlier flow alone when Auth0 rejects the start', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    const before = snapshot(browser);
+    onAuthorize(() => HttpResponse.json({ error: 'invalid_request', error_description: 'bad connection' }, { status: 400 }));
+
+    const error = await sc.embedded.authorize({ connection: 'nope' }, browser).catch((e) => e);
+
+    expect(error).toBeInstanceOf(EmbeddedAuthorizeError);
+    expect(error).toMatchObject({ error: 'invalid_request', reason: 'bad connection', statusCode: 400 });
+    expect(snapshot(browser)).toBe(before);
+  });
+
+  test('reports a tenant without Embedded Authorize as feature_disabled', async () => {
+    onAuthorize(() => new HttpResponse('Not Found', { status: 404 }));
+
+    await expect(makeClient().embedded.authorize({ connection: 'db' }, newBrowser())).rejects.toMatchObject({
+      error: 'feature_disabled',
+      isRetryable: false,
+    });
+  });
+
+  test.each([
+    ['organization', { organization: 'org_123' }],
+    ['authorizationParams.organization', { authorizationParams: { organization: 'org_123' } }],
+  ])('refuses a client configured with %s, before any request', async (_name, options) => {
+    const requests = answerWith();
+    const browser = newBrowser();
+
+    const error = await makeClient(options).embedded.authorize({ connection: 'db' }, browser).catch((e) => e);
+
+    expect(error).toBeInstanceOf(InvalidConfigurationError);
+    expect(error.message).toContain('organization');
+    expect(requests).toHaveLength(0);
+    expect(browser.cookies.size).toBe(0);
+  });
+
+  test.each([
+    ['a prefix of the transaction identifier', { embeddedTransactionIdentifier: '__a0' }],
+    ['the state identifier', { embeddedTransactionIdentifier: '__a0_session' }],
+    ['starting with the passkey identifier', { embeddedTransactionIdentifier: '__a0_passkey_tx_embedded' }],
+    ['the passkey identifier itself', { embeddedTransactionIdentifier: '__a0_passkey_tx' }],
+    ['a passkey identifier that starts with it', { passkeyTransactionIdentifier: '__a0_embedded_tx_passkey' }],
+  ])('refuses an embedded identifier that is %s, before any request', async (_name, options) => {
+    const requests = answerWith();
+
+    await expect(makeClient(options).embedded.authorize({ connection: 'db' }, newBrowser())).rejects.toBeInstanceOf(
+      InvalidConfigurationError
+    );
+    expect(requests).toHaveLength(0);
+  });
+
+  test('uses the embedded identifier it is configured with', async () => {
+    answerWith();
+    const browser = newBrowser();
+    const sc = makeClient({ embeddedTransactionIdentifier: '__my_embedded' });
+
+    await sc.embedded.authorize({ connection: 'db' }, browser);
+
+    expect(cookieNames(browser)).toEqual(['__my_embedded']);
+    expect(await sc.embedded.getNext(browser)).toEqual(passwordNext);
+  });
+
+  test('an anonymous store does not collide with the default identifier', async () => {
+    answerWith();
+
+    await expect(
+      makeClient({ anonymousStore: new DefaultAnonymousStore({ secret }) }).embedded.authorize(
+        { connection: 'db' },
+        newBrowser()
+      )
+    ).resolves.toMatchObject({ status: 'next' });
+  });
+
+  test('refuses an anonymous session identifier that is a prefix of the embedded identifier', async () => {
+    const requests = answerWith();
+
+    await expect(
+      makeClient({
+        anonymousStore: new DefaultAnonymousStore({ secret }),
+        anonymousSessionIdentifier: '__a0_emb',
+      }).embedded.authorize({ connection: 'db' }, newBrowser())
+    ).rejects.toBeInstanceOf(InvalidConfigurationError);
+    expect(requests).toHaveLength(0);
+  });
+
+  test('a client with no secret and no mTLS gets MissingClientAuthError, with nothing sent or stored', async () => {
+    const requests = answerWith();
+    const browser = newBrowser();
+
+    await expect(
+      makeClient({ clientSecret: undefined }).embedded.authorize({ connection: 'db' }, browser)
+    ).rejects.toBeInstanceOf(MissingClientAuthError);
+    expect(requests).toHaveLength(0);
+    expect(browser.cookies.size).toBe(0);
+  });
+
+  test('a client with only a client assertion key gets NotSupportedError, with nothing sent or stored', async () => {
+    const requests = answerWith();
+    const browser = newBrowser();
+    const { privateKey } = await crypto.subtle.generateKey(
+      { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+      true,
+      ['sign', 'verify']
+    );
+    const pem = await crypto.subtle.exportKey('pkcs8', privateKey);
+    const clientAssertionSigningKey = `-----BEGIN PRIVATE KEY-----\n${Buffer.from(pem).toString('base64')}\n-----END PRIVATE KEY-----`;
+
+    await expect(
+      makeClient({ clientSecret: undefined, clientAssertionSigningKey }).embedded.authorize({ connection: 'db' }, browser)
+    ).rejects.toBeInstanceOf(NotSupportedError);
+    expect(requests).toHaveLength(0);
+    expect(browser.cookies.size).toBe(0);
+  });
+
+  test('does not send the client secret under mTLS', async () => {
+    const requests = answerWith();
+
+    await makeClient({ clientSecret: undefined, useMtls: true, customFetch: fetch }).embedded.authorize(
+      { connection: 'db' },
+      newBrowser()
+    );
+
+    expect(requests[0]!.body).not.toHaveProperty('client_secret');
+  });
+
+  test('stores an auth_session that is too large for the entries the SDK writes as nothing', async () => {
+    onAuthorize(() => HttpResponse.json(nextBody('A'.repeat(20000), passwordNext), { status: 403 }));
+    const browser = newBrowser();
+
+    await expect(makeClient().embedded.authorize({ connection: 'db' }, browser)).rejects.toMatchObject({
+      error: 'invalid_response',
+    });
+    expect(browser.cookies.size).toBe(0);
+  });
+});
+
+describe('embedded steps', () => {
+  const steps = [
+    {
+      name: 'identify (email)',
+      call: (sc: ServerClient<Browser>, browser: Browser) =>
+        sc.embedded.identify({ identifier: 'jane@example.com', type: 'email' }, browser),
+      fields: { action: 'action:identify:email:v1', email: 'jane@example.com' },
+    },
+    {
+      name: 'identify (username)',
+      call: (sc: ServerClient<Browser>, browser: Browser) =>
+        sc.embedded.identify({ identifier: 'jane', type: 'username' }, browser),
+      fields: { action: 'action:identify:username:v1', username: 'jane' },
+    },
+    {
+      name: 'challengeEmail',
+      call: (sc: ServerClient<Browser>, browser: Browser) => sc.embedded.challengeEmail({ index: 1 }, browser),
+      fields: { action: 'action:challenge:email:v1', index: 1 },
+    },
+    {
+      name: 'verifyOtp (default type)',
+      call: (sc: ServerClient<Browser>, browser: Browser) => sc.embedded.verifyOtp({ otp: '123456' }, browser),
+      fields: { action: 'action:verify:otp:v1', otp: '123456', type: 'oob' },
+    },
+    {
+      name: 'verifyOtp (totp)',
+      call: (sc: ServerClient<Browser>, browser: Browser) =>
+        sc.embedded.verifyOtp({ otp: '123456', type: 'totp' }, browser),
+      fields: { action: 'action:verify:otp:v1', otp: '123456', type: 'totp' },
+    },
+    {
+      name: 'verifyPassword',
+      call: (sc: ServerClient<Browser>, browser: Browser) =>
+        sc.embedded.verifyPassword({ password: 'correct horse' }, browser),
+      fields: { action: 'action:verify:password:v1', password: 'correct horse' },
+    },
+  ];
+
+  test.each(steps)('$name sends the stored auth_session and the action fields, and no client credential', async ({ call, fields }) => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    const requests = answerWith(otpNext);
+
+    const result = await call(sc, browser);
+
+    expect(result).toEqual({ status: 'next', next: otpNext });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.body).toStrictEqual({ client_id: clientId, auth_session: 'session-1', ...fields });
+    expect(requests[0]!.headers.get('auth0-client')).toBeTruthy();
+  });
+
+  test('sends only the fields of the action, even when the caller passes more', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    const requests = answerWith(otpNext);
+
+    await sc.embedded.identify(
+      { identifier: 'jane@example.com', type: 'email', authSession: 'attacker', client_secret: 'x' } as never,
+      browser
+    );
+
+    expect(requests[0]!.body).toStrictEqual({
+      client_id: clientId,
+      auth_session: 'session-1',
+      action: 'action:identify:email:v1',
+      email: 'jane@example.com',
+    });
+  });
+
+  test('identify with a type it does not know throws a TypeError, without a request, and keeps the flow', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    const before = snapshot(browser);
+    const requests = answerWith(otpNext);
+
+    await expect(sc.embedded.identify({ identifier: '+15551234567', type: 'fax' as never }, browser)).rejects.toBeInstanceOf(
+      TypeError
+    );
+
+    expect(requests).toHaveLength(0);
+    expect(snapshot(browser)).toBe(before);
+  });
+
+  test('replaces the stored auth_session and next, and keeps the verifier, domain and expiry', async () => {
+    const sc = makeClient({ authorizationParams: { audience: 'https://api.example.com' } });
+    const { browser } = await startFlow(sc);
+    const first = await readCookie(browser);
+    onAuthorize(() => HttpResponse.json(nextBody('rotated', otpNext), { status: 403 }));
+
+    await sc.embedded.identify({ identifier: 'jane@example.com', type: 'email' }, browser);
+
+    const second = await readCookie(browser);
+    expect(second!.data.data).toBe(`rotated${JSON.stringify(otpNext)}`);
+    expect(second!.data).toMatchObject({
+      authSessionLength: 'rotated'.length,
+      codeVerifier: first!.data.codeVerifier,
+      domain,
+      audience: 'https://api.example.com',
+      expiresAt: first!.data.expiresAt,
+    });
+    expect(await sc.embedded.getNext(browser)).toEqual(otpNext);
+  });
+
+  test('sends the rotated auth_session with the next step', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    const requests = onAuthorize((_request, index) =>
+      HttpResponse.json(nextBody(`rotated-${index + 1}`, index === 0 ? otpNext : passwordNext), { status: 403 })
+    );
+
+    await sc.embedded.identify({ identifier: 'jane@example.com', type: 'email' }, browser);
+    await sc.embedded.challengeEmail({ index: 0 }, browser);
+    await sc.embedded.verifyOtp({ otp: '123456' }, browser);
+
+    expect(requests.map((r) => r.body.auth_session)).toEqual(['session-1', 'rotated-1', 'rotated-2']);
+  });
+
+  test('does not move the expiry of the flow forward', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-30T10:00:00Z'));
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    const expiresAt = (await readCookie(browser))!.data.expiresAt;
+    vi.setSystemTime(new Date('2026-11-30T10:10:00Z'));
+    answerWith(otpNext);
+
+    await sc.embedded.identify({ identifier: 'jane@example.com', type: 'email' }, browser);
+
+    const cookie = await readCookie(browser);
+    expect(cookie!.data.expiresAt).toBe(expiresAt);
+    expect(cookie!.options!.maxAge).toBe(300);
+  });
+
+  test('returns the reason when the input was not enough, and keeps the flow', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc, otpNext);
+    answerWith(otpNext, 'invalid_code');
+
+    const result = await sc.embedded.verifyOtp({ otp: '000000' }, browser);
+
+    expect(result).toEqual({ status: 'next', next: otpNext, reason: 'invalid_code' });
+    expect(await sc.embedded.getNext(browser)).toEqual(otpNext);
+  });
+
+  test('keeps a reason this SDK does not know as it is', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    answerWith(otpNext, 'a_future_reason');
+
+    expect(await sc.embedded.verifyOtp({ otp: '1' }, browser)).toMatchObject({ reason: 'a_future_reason' });
+  });
+
+  test.each(steps)('$name throws MissingTransactionError when there is no flow, without a request', async ({ call }) => {
+    const requests = answerWith();
+
+    await expect(call(makeClient(), newBrowser())).rejects.toBeInstanceOf(MissingTransactionError);
+    expect(requests).toHaveLength(0);
+  });
+
+  test('throws MissingTransactionError once the flow has expired, and deletes it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-30T10:00:00Z'));
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    vi.setSystemTime(new Date('2026-11-30T10:15:01Z'));
+    const requests = answerWith();
+
+    await expect(sc.embedded.verifyPassword({ password: 'x' }, browser)).rejects.toBeInstanceOf(MissingTransactionError);
+    expect(requests).toHaveLength(0);
+    expect(browser.cookies.size).toBe(0);
+  });
+
+  test('throws MissingTransactionError for a flow that is not complete', async () => {
+    const sc = makeClient();
+    const browser = newBrowser();
+    onAuthorize(() => HttpResponse.json(nextBody('A'.repeat(4500), passwordNext), { status: 403 }));
+    await sc.embedded.authorize({ connection: 'db' }, browser);
+    browser.cookies.delete(`${flowCookie}.1`);
+    const requests = answerWith();
+
+    await expect(sc.embedded.verifyPassword({ password: 'x' }, browser)).rejects.toBeInstanceOf(MissingTransactionError);
+    expect(requests).toHaveLength(0);
+    expect(browser.cookies.size).toBe(0);
+  });
+
+  test('a flow does not work in another browser', async () => {
+    const sc = makeClient();
+    await startFlow(sc);
+
+    await expect(sc.embedded.verifyPassword({ password: 'x' }, newBrowser())).rejects.toBeInstanceOf(
+      MissingTransactionError
+    );
+  });
+
+  test('a flow encrypted with another secret is not readable', async () => {
+    const { browser } = await startFlow(makeClient());
+    const other = makeClient({
+      transactionStore: new CookieTransactionStore<Browser>(
+        { secret: 'another-secret-that-is-at-least-32-chars' },
+        new BrowserCookieHandler()
+      ),
+    });
+
+    await expect(other.embedded.verifyPassword({ password: 'x' }, browser)).rejects.toBeInstanceOf(
+      MissingTransactionError
+    );
+  });
+
+  test('a store error is not reported as a missing flow', async () => {
+    const store = new CookieTransactionStore<Browser>({ secret }, new BrowserCookieHandler());
+    vi.spyOn(store, 'get').mockRejectedValue(new Error('store unavailable'));
+
+    await expect(
+      makeClient({ transactionStore: store }).embedded.verifyPassword({ password: 'x' }, newBrowser())
+    ).rejects.toThrow('store unavailable');
+  });
+
+  test('a store error while keeping the new auth_session is thrown', async () => {
+    const store = new CookieTransactionStore<Browser>({ secret }, new BrowserCookieHandler());
+    const sc = makeClient({ transactionStore: store });
+    const { browser } = await startFlow(sc);
+    answerWith(otpNext);
+    vi.spyOn(store, 'set').mockRejectedValue(new Error('store unavailable'));
+
+    await expect(sc.embedded.identify({ identifier: 'a@b.co', type: 'email' }, browser)).rejects.toThrow(
+      'store unavailable'
+    );
+  });
+});
+
+describe('embedded.getNext', () => {
+  test('returns the stored next list without a request', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    const requests = answerWith();
+
+    expect(await sc.embedded.getNext(browser)).toEqual(parsedIdentifyNext);
+    expect(requests).toHaveLength(0);
+  });
+
+  test('works from another ServerClient, as after a restart of the app', async () => {
+    const { browser } = await startFlow(makeClient());
+
+    expect(await makeClient().embedded.getNext(browser)).toHaveLength(3);
+  });
+
+  test('returns undefined when there is no flow, or it has expired', async () => {
+    expect(await makeClient().embedded.getNext(newBrowser())).toBeUndefined();
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-30T10:00:00Z'));
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    vi.setSystemTime(new Date('2026-11-30T10:16:00Z'));
+
+    expect(await sc.embedded.getNext(browser)).toBeUndefined();
+  });
+});
+
+describe('what happens to the stored flow after a failed step', () => {
+  const failures: [string, () => Response, 'cleared' | 'kept' | 'untouched'][] = [
+    ['403 access_denied', () => HttpResponse.json({ error: 'access_denied', error_description: 'too_many_wrong_otp_attempts' }, { status: 403 }), 'cleared'],
+    ['403 unauthorized_client', () => HttpResponse.json({ error: 'unauthorized_client' }, { status: 403 }), 'cleared'],
+    ['401 invalid_client', () => HttpResponse.json({ error: 'invalid_client' }, { status: 401 }), 'cleared'],
+    ['400 invalid_client', () => HttpResponse.json({ error: 'invalid_client' }, { status: 400 }), 'cleared'],
+    ['401 without a JSON error', () => new HttpResponse('Unauthorized', { status: 401 }), 'cleared'],
+    ['404 (the feature is off)', () => new HttpResponse('Not Found', { status: 404 }), 'cleared'],
+    ['400 invalid_grant', () => HttpResponse.json({ error: 'invalid_grant' }, { status: 400 }), 'untouched'],
+    ['400 invalid_request', () => HttpResponse.json({ error: 'invalid_request', error_description: 'bad' }, { status: 400 }), 'kept'],
+    ['429 too_many_requests', () => HttpResponse.json({ error: 'too_many_requests', error_description: 'ip_blocked' }, { status: 429 }), 'kept'],
+    ['429 access_denied (slow down)', () => HttpResponse.json({ error: 'access_denied' }, { status: 429, headers: { 'retry-after': '2' } }), 'kept'],
+    ['500', () => HttpResponse.json({ error: 'server_error' }, { status: 500 }), 'kept'],
+    ['502 without JSON', () => new HttpResponse('Bad Gateway', { status: 502 }), 'kept'],
+    ['200 without a code', () => HttpResponse.json({}), 'kept'],
+    ['a network error', () => HttpResponse.error(), 'kept'],
+  ];
+
+  test.each(failures.map(([name, respond, outcome]) => ({ name, respond, outcome })))('$name: the flow is $outcome', async ({ respond, outcome }) => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    const before = snapshot(browser);
+    onAuthorize(respond);
+
+    const error = await sc.embedded.verifyPassword({ password: 'x' }, browser).catch((e) => e);
+
+    expect(error).toBeInstanceOf(EmbeddedAuthorizeError);
+    if (outcome === 'cleared') {
+      expect(browser.cookies.size).toBe(0);
+      await expect(sc.embedded.getNext(browser)).resolves.toBeUndefined();
+    } else {
+      expect(snapshot(browser)).toBe(before);
+      await expect(sc.embedded.getNext(browser)).resolves.toHaveLength(3);
+    }
+  });
+
+  test('a flow of several cookies is cleared completely', async () => {
+    const sc = makeClient();
+    const browser = newBrowser();
+    onAuthorize(() => HttpResponse.json(nextBody('A'.repeat(6000), passwordNext), { status: 403 }));
+    await sc.embedded.authorize({ connection: 'db' }, browser);
+    onAuthorize(() => HttpResponse.json({ error: 'access_denied' }, { status: 403 }));
+
+    await expect(sc.embedded.verifyPassword({ password: 'x' }, browser)).rejects.toBeInstanceOf(EmbeddedAuthorizeError);
+
+    expect(browser.cookies.size).toBe(0);
+  });
+
+  test('the error carries what the application needs and none of the flow', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    onAuthorize(() =>
+      HttpResponse.json(
+        { error: 'access_denied', error_description: 'blocked', custom_error_code: 'BLOCKED', custom_error_message: 'Not today' },
+        { status: 403, headers: { 'set-cookie': 'sid=secret', 'retry-after': '30' } }
+      )
+    );
+
+    const error = await sc.embedded.verifyPassword({ password: 'hunter2' }, browser).catch((e) => e);
+
+    expect(error).toMatchObject({
+      error: 'access_denied',
+      reason: 'blocked',
+      statusCode: 403,
+      customErrorCode: 'BLOCKED',
+      customErrorMessage: 'Not today',
+      isRetryable: false,
+    });
+    expect(error.headers.get('retry-after')).toBe('30');
+    expect(error.headers.get('set-cookie')).toBeNull();
+    expect(JSON.stringify({ ...error, m: error.message })).not.toMatch(/session-1|hunter2|sid=secret/);
+  });
+
+  test('a store error while clearing does not replace the error from Auth0', async () => {
+    const store = new CookieTransactionStore<Browser>({ secret }, new BrowserCookieHandler());
+    const sc = makeClient({ transactionStore: store });
+    const { browser } = await startFlow(sc);
+    onAuthorize(() => HttpResponse.json({ error: 'access_denied' }, { status: 403 }));
+    vi.spyOn(store, 'delete').mockRejectedValue(new Error('store unavailable'));
+
+    await expect(sc.embedded.verifyPassword({ password: 'x' }, browser)).rejects.toBeInstanceOf(EmbeddedAuthorizeError);
+  });
+
+  test('a network failure leaves the flow alone', async () => {
+    const sc = makeClient({ customFetch: () => Promise.reject(new Error('custom fetch broke')) });
+    const { browser } = await startFlow(makeClient());
+    const before = snapshot(browser);
+
+    // `customFetch` makes every request fail; the embedded client reports it as a network error.
+    await expect(sc.embedded.verifyPassword({ password: 'x' }, browser)).rejects.toMatchObject({
+      error: 'network_error',
+      isRetryable: true,
+    });
+    expect(snapshot(browser)).toBe(before);
+  });
+
+  test('a caller abort leaves the flow alone and reaches the caller unchanged', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    const before = snapshot(browser);
+    answerWith();
+    const controller = new AbortController();
+    const reason = new Error('user navigated away');
+    controller.abort(reason);
+
+    await expect(sc.embedded.verifyPassword({ password: 'x' }, browser, { signal: controller.signal })).rejects.toBe(reason);
+    expect(snapshot(browser)).toBe(before);
+  });
+
+  test('a second tab that sends a used auth_session gets invalid_grant, and the first tab keeps its flow', async () => {
+    const used = new Set<string>();
+    const respond = (request: AuthorizeRequest) => {
+      const authSession = String(request.body.auth_session);
+      if (used.has(authSession)) {
+        return HttpResponse.json({ error: 'invalid_grant', error_description: 'Invalid or expired session' }, { status: 400 });
+      }
+      used.add(authSession);
+      return HttpResponse.json(nextBody(`${authSession}-next`, otpNext), { status: 403 });
+    };
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    const staleTab = copyOf(browser);
+    onAuthorize(respond);
+
+    await sc.embedded.identify({ identifier: 'a@b.co', type: 'email' }, browser);
+    const winnersFlow = snapshot(browser);
+    const error = await sc.embedded.identify({ identifier: 'a@b.co', type: 'email' }, staleTab).catch((e) => e);
+
+    expect(error).toMatchObject({ error: 'invalid_grant', isRetryable: false });
+    // The loser's request did not touch the store, so with a shared store the winner's flow would still be there.
+    expect(snapshot(browser)).toBe(winnersFlow);
+    expect(await sc.embedded.getNext(browser)).toEqual(otpNext);
+    // The application starts again with authorize(), which replaces whatever is stored.
+    answerWith(passwordNext);
+    await sc.embedded.authorize({ connection: 'db' }, staleTab);
+    expect(await sc.embedded.getNext(staleTab)).toEqual(passwordNext);
+  });
+});
+
+describe('a store that is not cookie-backed', () => {
+  /** A Transaction Store that keeps plain entries in a map, as a server-side store does. No `storeOptions`. */
+  const makeMemoryStore = () => {
+    const entries = new Map<string, Record<string, unknown>>();
+    const log: string[] = [];
+    const store: TransactionStore = {
+      async set(identifier, state) {
+        log.push(`set ${identifier}`);
+        entries.set(identifier, structuredClone(state));
+      },
+      async get(identifier) {
+        const found = entries.get(identifier);
+        return found && (structuredClone(found) as never);
+      },
+      async delete(identifier) {
+        log.push(`delete ${identifier}`);
+        entries.delete(identifier);
+      },
+    };
+
+    return { store, entries, log };
+  };
+
+  test('runs a whole login, with the entries written the other entries first and deleted the first entry first', async () => {
+    tokenSuccess();
+    const { store, entries, log } = makeMemoryStore();
+    const sc = new ServerClient({ domain, clientId, clientSecret, transactionStore: store, stateStore: new DefaultStateStore({ secret }) });
+    onAuthorize((_request, index) =>
+      index === 0
+        ? HttpResponse.json(nextBody('A'.repeat(4500), identifyNext), { status: 403 })
+        : index === 1
+          ? HttpResponse.json(nextBody('B'.repeat(4500), passwordNext), { status: 403 })
+          : HttpResponse.json({ authorization_code: 'code-123' })
+    );
+
+    await sc.embedded.authorize({ connection: 'db' });
+    expect([...entries.keys()].sort()).toEqual([flowCookie, `${flowCookie}.1`, `${flowCookie}.2`]);
+    expect(log.at(-1)).toBe(`set ${flowCookie}`);
+
+    expect(await sc.embedded.getNext()).toEqual(parsedIdentifyNext);
+    expect(await sc.embedded.identify({ identifier: 'jane@example.com', type: 'email' })).toEqual({
+      status: 'next',
+      next: passwordNext,
+    });
+    log.length = 0;
+
+    expect(await sc.embedded.verifyPassword({ password: 'x' })).toEqual({ status: 'authenticated' });
+
+    expect(log.slice(0, 3)).toEqual([`delete ${flowCookie}`, `delete ${flowCookie}.1`, `delete ${flowCookie}.2`]);
+    expect(entries.size).toBe(0);
+    expect((await sc.getUser())?.sub).toBe('sub_123');
+  });
+});
+
+describe('finishing the login', () => {
+  /** The last step: Auth0 answers with the authorization code. */
+  const finish = (sc: ServerClient<Browser>, browser: Browser) => {
+    onAuthorize(() => HttpResponse.json({ authorization_code: 'code-123' }));
+    return sc.embedded.verifyPassword({ password: 'x' }, browser);
+  };
+
+  test('exchanges the code with the verifier, deletes the flow, writes the session, and returns authenticated', async () => {
+    const tokenBodies = tokenSuccess();
+    const sc = makeClient({ authorizationParams: { audience: 'https://api.example.com' } });
+    const { browser } = await startFlow(sc);
+    const verifier = (await readCookie(browser))!.data.codeVerifier;
+
+    const result = await finish(sc, browser);
+
+    expect(result).toStrictEqual({ status: 'authenticated' });
+    expect(tokenBodies).toHaveLength(1);
+    expect(tokenBodies[0]).toMatchObject({
+      grant_type: 'authorization_code',
+      code: 'code-123',
+      code_verifier: verifier,
+    });
+    expect(tokenBodies[0]).not.toHaveProperty('redirect_uri');
+    expect(browser.cookies.size).toBe(0);
+
+    const user = await sc.getUser(browser);
+    expect(user?.sub).toBe('sub_123');
+    const session = await sc.getSession(browser);
+    expect(session?.domain).toBe(domain);
+    expect(session?.refreshToken).toBe('embedded_refresh_token');
+    expect(session?.tokenSets[0]).toMatchObject({ audience: 'https://api.example.com', accessToken: 'embedded_access_token' });
+  });
+
+  test('keys the token set by "default" when the login has no audience', async () => {
+    tokenSuccess();
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+
+    await finish(sc, browser);
+
+    expect((await sc.getSession(browser))?.tokenSets[0]?.audience).toBe('default');
+  });
+
+  test('deletes every entry of a flow that took several cookies', async () => {
+    tokenSuccess();
+    const sc = makeClient();
+    const browser = newBrowser();
+    onAuthorize(() => HttpResponse.json(nextBody('A'.repeat(6000), passwordNext), { status: 403 }));
+    await sc.embedded.authorize({ connection: 'db' }, browser);
+    expect(browser.cookies.size).toBe(4);
+
+    await finish(sc, browser);
+
+    expect(browser.cookies.size).toBe(0);
+  });
+
+  test('passes the per-request options to the exchange too', async () => {
+    const tokenHeaders: Headers[] = [];
+    server.use(
+      http.post(`https://${domain}/oauth/token`, ({ request }) => {
+        tokenHeaders.push(request.headers);
+        return HttpResponse.json(buildTokenResponse());
+      })
+    );
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    onAuthorize(() => HttpResponse.json({ authorization_code: 'code-123' }));
+
+    await sc.embedded.verifyPassword({ password: 'x' }, browser, { headers: { 'x-trace-id': 'trace-9' } });
+
+    expect(tokenHeaders[0]!.get('x-trace-id')).toBe('trace-9');
+  });
+
+  test('merges into the session of the same user, and replaces the session of another user', async () => {
+    const stateStore = new DefaultStateStore({ secret });
+    const sc = makeClient({ stateStore });
+    tokenSuccess();
+    const first = (await startFlow(sc)).browser;
+    await finish(sc, first);
+    const existing = await stateStore.get('__a0_session');
+    expect(existing?.user?.sub).toBe('sub_123');
+
+    // Same user logs in again with an access token for another API: both token sets are kept.
+    const sameUser = makeClient({ stateStore, authorizationParams: { audience: 'https://other.example.com' } });
+    const second = (await startFlow(sameUser)).browser;
+    await finish(sameUser, second);
+    expect((await stateStore.get('__a0_session'))?.tokenSets.map((t) => t.audience).sort()).toEqual([
+      'default',
+      'https://other.example.com',
+    ]);
+
+    // Another user logs in: the old session is gone.
+    const otherToken = await generateToken(domain, 'sub_456', clientId);
+    onTokenRequest(() => HttpResponse.json({ ...buildTokenResponse(), id_token: otherToken }));
+    const third = (await startFlow(sc)).browser;
+    await finish(sc, third);
+    const replaced = await stateStore.get('__a0_session');
+    expect(replaced?.user?.sub).toBe('sub_456');
+    expect(replaced?.tokenSets).toHaveLength(1);
+  });
+
+  test('clears the anonymous session after the login', async () => {
+    tokenSuccess();
+    const anonymousStore = new DefaultAnonymousStore({ secret });
+    await anonymousStore.set('__a0_anon', {
+      sessionToken: 'anon_token',
+      createdAt: Math.floor(Date.now() / 1000),
+      tokenSets: [],
+    });
+    const sc = makeClient({ anonymousStore });
+    const { browser } = await startFlow(sc);
+
+    await finish(sc, browser);
+
+    expect(await anonymousStore.get('__a0_anon')).toBeUndefined();
+  });
+
+  test('writes the session so that a stateful store regenerates the session id (removeIfExists)', async () => {
+    tokenSuccess();
+    const stateStore = new DefaultStateStore({ secret });
+    const set = vi.spyOn(stateStore, 'set');
+    const sc = makeClient({ stateStore });
+    const { browser } = await startFlow(sc);
+
+    await finish(sc, browser);
+
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(set).toHaveBeenCalledWith('__a0_session', expect.objectContaining({ domain }), true, browser);
+  });
+
+  test('keeps the anonymous session when it is configured to', async () => {
+    tokenSuccess();
+    const anonymousStore = new DefaultAnonymousStore({ secret });
+    await anonymousStore.set('__a0_anon', {
+      sessionToken: 'anon_token',
+      createdAt: Math.floor(Date.now() / 1000),
+      tokenSets: [],
+    });
+    const sc = makeClient({ anonymousStore, clearAnonymousSessionOnLogin: false });
+    const { browser } = await startFlow(sc);
+
+    await finish(sc, browser);
+
+    expect(await anonymousStore.get('__a0_anon')).toBeDefined();
+  });
+
+  test('still logs the user in when the flow cannot be deleted', async () => {
+    tokenSuccess();
+    const store = new CookieTransactionStore<Browser>({ secret }, new BrowserCookieHandler());
+    const sc = makeClient({ transactionStore: store });
+    const { browser } = await startFlow(sc);
+    vi.spyOn(store, 'delete').mockRejectedValue(new Error('store unavailable'));
+
+    await expect(finish(sc, browser)).resolves.toStrictEqual({ status: 'authenticated' });
+    expect((await sc.getUser(browser))?.sub).toBe('sub_123');
+  });
+
+  test('deletes the flow before the exchange, so a failed exchange leaves none', async () => {
+    onTokenRequest(() => HttpResponse.json({ error: 'invalid_grant', error_description: 'bad code' }, { status: 400 }));
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+
+    const error = await finish(sc, browser).catch((e) => e);
+
+    expect(error).toBeInstanceOf(TokenByCodeError);
+    expect(error.cause).toMatchObject({ error: 'invalid_grant' });
+    expect(browser.cookies.size).toBe(0);
+    expect(await sc.getSession(browser)).toBeUndefined();
+  });
+
+  test('a failed state store write is thrown, with the flow already deleted', async () => {
+    tokenSuccess();
+    const stateStore = new DefaultStateStore({ secret });
+    vi.spyOn(stateStore, 'set').mockRejectedValue(new Error('state store unavailable'));
+    const sc = makeClient({ stateStore });
+    const { browser } = await startFlow(sc);
+
+    await expect(finish(sc, browser)).rejects.toThrow('state store unavailable');
+    expect(browser.cookies.size).toBe(0);
+  });
+
+  describe('with a session_expiry claim', () => {
+    const tokenWithSessionExpiry = (sessionExpiry: number) =>
+      onTokenRequest(async () =>
+        HttpResponse.json({
+          ...buildTokenResponse(),
+          id_token: await generateToken(domain, 'sub_123', clientId, undefined, { session_expiry: sessionExpiry }),
+        })
+      );
+
+    test('stores the ceiling on the session', async () => {
+      const now = Math.floor(Date.now() / 1000);
+      tokenWithSessionExpiry(now + 3600);
+      const sc = makeClient();
+      const { browser } = await startFlow(sc);
+
+      await finish(sc, browser);
+
+      expect((await sc.getSession(browser))?.sessionExpiresAt).toBe(now + 3600);
+    });
+
+    test('throws SessionExpiredError and writes no session when the ceiling has already passed', async () => {
+      tokenWithSessionExpiry(Math.floor(Date.now() / 1000));
+      const sc = makeClient();
+      const { browser } = await startFlow(sc);
+
+      await expect(finish(sc, browser)).rejects.toBeInstanceOf(SessionExpiredError);
+      expect(await sc.getSession(browser)).toBeUndefined();
+      expect(browser.cookies.size).toBe(0);
+    });
+  });
+});
+
+describe('resolver mode', () => {
+  let otherIdToken: string;
+
+  beforeAll(async () => {
+    otherIdToken = await generateToken('other-tenant.local', 'sub_123', clientId);
+  });
+
+  test('resolves the domain at the start, and later steps and the exchange use the tenant that started the flow', async () => {
+    const other = 'other-tenant.local';
+    const resolver = vi.fn(async () => other);
+    const startRequests = answerWith(identifyNext, undefined, other);
+    const stateStore = new DefaultStateStore({ secret });
+    const sc = makeClient({ domain: resolver, stateStore });
+    const browser = newBrowser();
+
+    await sc.embedded.authorize({ connection: 'db' }, browser);
+
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(startRequests).toHaveLength(1);
+    expect((await readCookie(browser))!.data.domain).toBe(other);
+
+    // The resolver now answers with the first tenant. Requests to it would hit MSW's unhandled-request error.
+    resolver.mockResolvedValue(domain);
+    const stepRequests = answerWith(otpNext, undefined, other);
+    await sc.embedded.identify({ identifier: 'a@b.co', type: 'email' }, browser);
+    expect(stepRequests).toHaveLength(1);
+    expect(resolver).toHaveBeenCalledTimes(1);
+
+    server.use(
+      http.get(`https://${other}/.well-known/openid-configuration`, () =>
+        HttpResponse.json({
+          issuer: `https://${other}/`,
+          authorization_endpoint: `https://${other}/authorize`,
+          token_endpoint: `https://${other}/oauth/token`,
+          jwks_uri: `https://${other}/.well-known/jwks.json`,
+        })
+      ),
+      http.get(`https://${other}/.well-known/jwks.json`, () => HttpResponse.json({ keys: jwks })),
+      http.post(`https://${other}/oauth/token`, () =>
+        HttpResponse.json({ ...buildTokenResponse(), id_token: otherIdToken })
+      )
+    );
+    onAuthorize(() => HttpResponse.json({ authorization_code: 'code-123' }), other);
+    await sc.embedded.verifyOtp({ otp: '123456' }, browser);
+
+    expect((await stateStore.get('__a0_session'))?.domain).toBe(other);
+  });
+
+  test('rejects a resolver that returns no domain, before any request', async () => {
+    const requests = answerWith();
+
+    await expect(
+      makeClient({ domain: async () => '' }).embedded.authorize({ connection: 'db' }, newBrowser())
+    ).rejects.toBeInstanceOf(InvalidConfigurationError);
+    expect(requests).toHaveLength(0);
+  });
+});
+
+describe('Enterprise Connect', () => {
+  test('blocks the embedded getter', () => {
+    const sc = makeClient({ enterpriseConnect: true, stateStore: undefined });
+
+    expect(() => sc.embedded).toThrow(EnterpriseConnectNotSupportedError);
+  });
+});
+
+describe('other flows are not affected', () => {
+  test('the redirect-login and passkey transactions are not read or written by embedded steps', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    browser.cookies.set('__a0_tx', { value: 'redirect-transaction' });
+    browser.cookies.set('__a0_passkey_tx', { value: 'passkey-transaction' });
+    answerWith(otpNext);
+
+    await sc.embedded.identify({ identifier: 'a@b.co', type: 'email' }, browser);
+
+    expect(browser.cookies.get('__a0_tx')!.value).toBe('redirect-transaction');
+    expect(browser.cookies.get('__a0_passkey_tx')!.value).toBe('passkey-transaction');
+  });
+
+  test('a ServerClient that never uses embedded is not affected by its identifier', async () => {
+    // The identifier collides with the transaction identifier, but nothing throws until `embedded` is used.
+    const sc = makeClient({ embeddedTransactionIdentifier: '__a0_tx' });
+
+    expect(sc.embedded).toBeDefined();
+    await expect(sc.getSession(newBrowser())).resolves.toBeUndefined();
+  });
+});

@@ -141,6 +141,17 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    */
   passkeyTransactionIdentifier?: string;
   /**
+   * Identifier (and cookie name, for cookie-backed stores) used for the login in progress that
+   * `embedded.authorize()` keeps in the `transactionStore` until the user is signed in.
+   *
+   * Default: `__a0_embedded_tx`. The flow takes several entries, because the Auth0 `auth_session` is too large for
+   * one cookie: the first under this identifier, the others under `${identifier}.1`, `${identifier}.2`, and so on.
+   * It must not be a prefix of `transactionIdentifier`, `stateIdentifier`, `passkeyTransactionIdentifier` or
+   * (when an `anonymousStore` is configured) `anonymousSessionIdentifier`, and none of them may be a prefix
+   * of it; `embedded.*` methods throw `InvalidConfigurationError` otherwise.
+   */
+  embeddedTransactionIdentifier?: string;
+  /**
    * Optional, custom Fetch implementation to use.
    */
   customFetch?: typeof fetch;
@@ -516,7 +527,9 @@ export interface StateStore<TStoreOptions = unknown> extends AbstractDataStore<S
  * Implementations must key entries by `identifier` and keep every property of the `TransactionData`
  * they receive. The passkey methods keep their own entry, under `passkeyTransactionIdentifier`, next to
  * the redirect-login one, so a store that ignores `identifier` lets one flow replace or read the other's
- * entry. A passkey entry carries an `expiresAt` and should not be kept past it.
+ * entry. A passkey entry carries an `expiresAt` and should not be kept past it. The embedded methods keep their
+ * login under `embeddedTransactionIdentifier`, in several entries (the identifier itself, `${identifier}.1`,
+ * `${identifier}.2`, and so on), each with an `expiresAt`: key every one of them by the identifier you receive.
  *
  * Entries hold secrets, such as the passkey `authSession`, and the domain that the SDK sends the client
  * credentials to when it completes the flow. Keep them on the server, or encrypt and authenticate them, as

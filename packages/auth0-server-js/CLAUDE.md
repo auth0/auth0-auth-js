@@ -16,13 +16,14 @@ packages/auth0-server-js/
 │   ├── store/                       # Store abstractions (see Security) — abstract + cookie/stateful/stateless
 │   ├── mfa/                         # ServerMfaClient<TStoreOptions>
 │   ├── passkey/                     # ServerPasskeyClient<TStoreOptions>
+│   ├── embedded/                    # ServerEmbeddedClient<TStoreOptions> (Embedded Authorize) + EmbeddedFlowStore (multi-entry flow in the transaction store)
 │   ├── database/                    # ServerDatabaseClient<TStoreOptions> (sign-up, change-password)
 │   └── test-utils/                  # Default stores, encryption + token helpers (test-only)
 ├── eslint.config.mjs · .prettierrc · tsup.config.ts
 └── vitest.config.ts · vitest.config.workers.ts · wrangler.toml
 ```
 
-`ServerClient<TStoreOptions = unknown>` is the façade; it holds a transaction store, a state/session store, and an `AuthClient` from `auth0-auth-js`, plus MFA/passkey/database sub-clients. Concrete stores exported: `CookieTransactionStore`, `StatefulStateStore`, `StatelessStateStore`, plus the `AbstractStateStore` / `AbstractTransactionStore` bases and the `CookieHandler` interface.
+`ServerClient<TStoreOptions = unknown>` is the façade; it holds a transaction store, a state/session store, and an `AuthClient` from `auth0-auth-js`, plus MFA/passkey/embedded/database sub-clients. Concrete stores exported: `CookieTransactionStore`, `StatefulStateStore`, `StatelessStateStore`, plus the `AbstractStateStore` / `AbstractTransactionStore` bases and the `CookieHandler` interface.
 
 ---
 
