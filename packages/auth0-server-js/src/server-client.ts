@@ -307,8 +307,9 @@ export class ServerClient<TStoreOptions = unknown> {
    * steps (Embedded Authorize, `POST /e/authorize`).
    *
    * Call `authorize()` to start, then show one of the actions in `next` and send the user's input with the
-   * matching method (`identify()`, `challengeEmail()`, `verifyOtp()`, `verifyPassword()`). Each method is one
-   * HTTP request of your application. The flow, including the Auth0 `auth_session`, is kept in the
+   * matching method (`identify()`, `challengeEmail()`, `challengePhone()`, `challengePush()`, `verifyOtp()`,
+   * `verifyPassword()`, `verifyOob()`, `verifyRecoveryCode()`, `confirmRecoveryCode()`, `signup()`,
+   * `confirmSignup()`). Each method is one HTTP request of your application. The flow, including the Auth0 `auth_session`, is kept in the
    * Transaction Store, and when Auth0 is satisfied the SDK exchanges the code for tokens and writes the
    * session, like any other login. Use `getNext()` to show the current step again after a page reload.
    *

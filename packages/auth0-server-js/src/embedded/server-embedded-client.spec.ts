@@ -3,6 +3,7 @@ import { setupServer } from 'msw/node';
 import { http, HttpResponse } from 'msw';
 import { createHash } from 'node:crypto';
 import {
+  EMBEDDED_CAPABILITIES,
   EnterpriseConnectNotSupportedError,
   MissingClientAuthError,
   NotSupportedError,
@@ -13,7 +14,7 @@ import { CookieTransactionStore } from '../store/cookie-transaction-store.js';
 import type { CookieHandler, CookieSerializeOptions } from '../store/cookie-handler.js';
 import { InvalidConfigurationError, MissingTransactionError, SessionExpiredError } from '../errors.js';
 import type { ServerClientOptions, TransactionStore } from '../types.js';
-import { EmbeddedAuthorizeError, TokenByCodeError } from './index.js';
+import { EMBEDDED_DEFAULT_CAPABILITIES, EmbeddedAuthorizeError, TokenByCodeError } from './index.js';
 import { generateToken, jwks } from '../test-utils/tokens.js';
 import { DefaultStateStore } from '../test-utils/default-state-store.js';
 import { DefaultAnonymousStore } from '../test-utils/default-anonymous-store.js';
@@ -224,8 +225,12 @@ describe('embedded.authorize', () => {
         'action:identify:username:v1',
         'action:challenge:email:v1',
         'action:challenge:phone:v1',
+        'action:challenge:push:v1',
         'action:verify:otp:v1',
         'action:verify:password:v1',
+        'action:verify:oob:v1',
+        'action:verify:recovery-code:v1',
+        'action:confirm:recovery-code:v1',
         'action:signup:v1',
         'action:signup:confirm:v1',
       ],
@@ -234,6 +239,35 @@ describe('embedded.authorize', () => {
       code_challenge_method: 'S256',
     });
     expect(requests[0]!.headers.get('auth0-client')).toBeTruthy();
+  });
+
+  // Actions that auth0-auth-js can send and that this version has no method for, on purpose. Add an action
+  // here only after deciding that the SDK does not offer it yet (for example MFA enrollment).
+  const NOT_YET_SUPPORTED: string[] = [
+    'action:enroll:totp:v1',
+    'action:confirm:totp:v1',
+    'action:enroll:phone:v1',
+    'action:enroll:push:v1',
+    'action:enroll:recovery-code:v1',
+    'action:verify:passkey:v1',
+  ];
+
+  test('declares the actions it has a method for, and exports the list it declares', async () => {
+    const requests = answerWith(identifyNext);
+
+    await makeClient().embedded.authorize({ connection: 'db' }, newBrowser());
+
+    const declared = requests[0]!.body.capabilities as string[];
+    // A new action in auth0-auth-js without a method here must be a decision, not an accident: it either
+    // gets a method and joins the defaults, or it is named in NOT_YET_SUPPORTED.
+    expect(declared.filter((action) => !(EMBEDDED_CAPABILITIES as readonly string[]).includes(action))).toEqual([]);
+    expect(
+      (EMBEDDED_CAPABILITIES as readonly string[]).filter(
+        (action) => !declared.includes(action) && !NOT_YET_SUPPORTED.includes(action)
+      )
+    ).toEqual([]);
+    expect(declared).toEqual([...EMBEDDED_DEFAULT_CAPABILITIES]);
+    expect(Object.isFrozen(EMBEDDED_DEFAULT_CAPABILITIES)).toBe(true);
   });
 
   test('returns what the user can do, and nothing the browser must not get', async () => {
@@ -563,6 +597,30 @@ describe('embedded steps', () => {
       call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
         sc.embedded.verifyPassword({ password: 'correct horse' }, browser, requestOptions),
       fields: { action: 'action:verify:password:v1', password: 'correct horse' },
+    },
+    {
+      name: 'challengePush',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.challengePush({ index: 1 }, browser, requestOptions),
+      fields: { action: 'action:challenge:push:v1', index: 1 },
+    },
+    {
+      name: 'verifyOob',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.verifyOob(browser, requestOptions),
+      fields: { action: 'action:verify:oob:v1' },
+    },
+    {
+      name: 'verifyRecoveryCode',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.verifyRecoveryCode({ code: 'ABCD-EFGH' }, browser, requestOptions),
+      fields: { action: 'action:verify:recovery-code:v1', code: 'ABCD-EFGH' },
+    },
+    {
+      name: 'confirmRecoveryCode',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.confirmRecoveryCode(browser, requestOptions),
+      fields: { action: 'action:confirm:recovery-code:v1' },
     },
     {
       name: 'signup',
@@ -1129,6 +1187,147 @@ describe('signup and phone', () => {
       delivery_method: 'text',
     });
     expect(requests[1]!.body).toMatchObject({ action: 'action:identify:phone:v1', phone: '+14155550100' });
+  });
+});
+
+describe('multi-factor steps', () => {
+  const pushNext = [{ action: 'action:challenge:push:v1', index: 0, name: 'Pixel 9' }];
+  const oobNext = [{ action: 'action:verify:oob:v1', poll_in_ms: 2000 }];
+  const parsedOobNext = [{ action: 'action:verify:oob:v1', pollInMs: 2000 }];
+
+  test('approves a push: challengePush, then verifyOob until the user approves, which ends the login', async () => {
+    const tokenBodies = tokenSuccess();
+    const sc = makeClient();
+    const requests = onAuthorize((_request, index) => {
+      switch (index) {
+        case 0:
+          return HttpResponse.json(nextBody('m0', pushNext), { status: 403 });
+        case 1:
+          return HttpResponse.json(nextBody('m1', oobNext), { status: 403 });
+        case 2:
+          return HttpResponse.json(nextBody('m2', oobNext, 'slow_down'), { status: 403 });
+        case 3:
+          return HttpResponse.json(nextBody('m3', oobNext, 'authorization_pending'), { status: 403 });
+        default:
+          return HttpResponse.json({ authorization_code: 'code-123' });
+      }
+    });
+    const browser = newBrowser();
+
+    await sc.embedded.authorize({ connection: 'db' }, browser);
+    expect(await sc.embedded.challengePush({ index: 0 }, browser)).toEqual({ status: 'next', next: parsedOobNext });
+    expect(await sc.embedded.verifyOob(browser)).toEqual({ status: 'next', next: parsedOobNext, reason: 'slow_down' });
+    expect(await sc.embedded.verifyOob(browser)).toEqual({
+      status: 'next',
+      next: parsedOobNext,
+      reason: 'authorization_pending',
+    });
+    expect(await sc.embedded.getNext(browser)).toEqual(parsedOobNext);
+
+    expect(await sc.embedded.verifyOob(browser)).toStrictEqual({ status: 'authenticated' });
+
+    expect(requests.slice(1).map((r) => [r.body.action, r.body.auth_session])).toEqual([
+      ['action:challenge:push:v1', 'm0'],
+      ['action:verify:oob:v1', 'm1'],
+      ['action:verify:oob:v1', 'm2'],
+      ['action:verify:oob:v1', 'm3'],
+    ]);
+    expect(tokenBodies).toHaveLength(1);
+    expect(browser.cookies.size).toBe(0);
+  });
+
+  test.each(['authorization_rejected', 'challenge_expired'])(
+    'a push that ends with access_denied (%s) throws and deletes the flow, so polling stops',
+    async (reason) => {
+      const sc = makeClient();
+      const { browser } = await startFlow(sc, oobNext);
+      onAuthorize(() => HttpResponse.json({ error: 'access_denied', error_description: reason }, { status: 403 }));
+
+      await expect(sc.embedded.verifyOob(browser)).rejects.toMatchObject({
+        error: 'access_denied',
+        reason,
+        isRetryable: false,
+      });
+      expect(browser.cookies.size).toBe(0);
+      await expect(sc.embedded.verifyOob(browser)).rejects.toBeInstanceOf(MissingTransactionError);
+    }
+  );
+
+  test('a second poll that read the same auth_session gets invalid_grant and leaves the winner flow', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc, oobNext);
+    const used = new Set<string>();
+    onAuthorize((request) => {
+      const session = String(request.body.auth_session);
+      if (used.has(session)) {
+        return HttpResponse.json({ error: 'invalid_grant' }, { status: 400 });
+      }
+      used.add(session);
+      return HttpResponse.json(nextBody(`rotated-${used.size}`, oobNext, 'authorization_pending'), { status: 403 });
+    });
+    const secondTab = copyOf(browser);
+
+    await sc.embedded.verifyOob(browser);
+    const winners = snapshot(browser);
+
+    await expect(sc.embedded.verifyOob(secondTab)).rejects.toMatchObject({ error: 'invalid_grant' });
+    expect(snapshot(browser)).toBe(winners);
+  });
+
+  test('uses a recovery code: a wrong code is a next step, a right one shows the new code, confirmRecoveryCode ends the login', async () => {
+    const tokenBodies = tokenSuccess();
+    const sc = makeClient();
+    const recoveryNext = [{ action: 'action:verify:recovery-code:v1' }];
+    const confirmNext = [{ action: 'action:confirm:recovery-code:v1', new_code: 'NEW-CODE-1234' }];
+    const requests = onAuthorize((_request, index) => {
+      switch (index) {
+        case 0:
+          return HttpResponse.json(nextBody('r0', recoveryNext), { status: 403 });
+        case 1:
+          return HttpResponse.json(nextBody('r1', recoveryNext, 'invalid_code'), { status: 403 });
+        case 2:
+          return HttpResponse.json(nextBody('r2', confirmNext), { status: 403 });
+        default:
+          return HttpResponse.json({ authorization_code: 'code-123' });
+      }
+    });
+    const browser = newBrowser();
+
+    await sc.embedded.authorize({ connection: 'db' }, browser);
+    expect(await sc.embedded.verifyRecoveryCode({ code: 'WRONG' }, browser)).toEqual({
+      status: 'next',
+      next: recoveryNext,
+      reason: 'invalid_code',
+    });
+    const confirm = await sc.embedded.verifyRecoveryCode({ code: 'RIGHT' }, browser);
+    expect(confirm).toEqual({ status: 'next', next: [{ action: 'action:confirm:recovery-code:v1', newCode: 'NEW-CODE-1234' }] });
+    // The new code is part of the stored login, but it is encrypted in the cookies.
+    expect([...browser.cookies.values()].some((cookie) => cookie.value.includes('NEW-CODE-1234'))).toBe(false);
+    // So a reload before the user saved it shows it again.
+    expect(await sc.embedded.getNext(browser)).toEqual([{ action: 'action:confirm:recovery-code:v1', newCode: 'NEW-CODE-1234' }]);
+
+    expect(await sc.embedded.confirmRecoveryCode(browser)).toStrictEqual({ status: 'authenticated' });
+
+    expect(requests.slice(1).map((r) => r.body.action)).toEqual([
+      'action:verify:recovery-code:v1',
+      'action:verify:recovery-code:v1',
+      'action:confirm:recovery-code:v1',
+    ]);
+    expect(requests[1]!.body.code).toBe('WRONG');
+    expect(tokenBodies).toHaveLength(1);
+    expect(browser.cookies.size).toBe(0);
+  });
+
+  test('a user with no factor Auth0 can offer gets no_eligible_factors, which ends the flow: fall back to a redirect login', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    onAuthorize(() => HttpResponse.json({ error: 'access_denied', error_description: 'no_eligible_factors' }, { status: 403 }));
+
+    await expect(sc.embedded.verifyPassword({ password: 'x' }, browser)).rejects.toMatchObject({
+      error: 'access_denied',
+      reason: 'no_eligible_factors',
+    });
+    expect(browser.cookies.size).toBe(0);
   });
 });
 

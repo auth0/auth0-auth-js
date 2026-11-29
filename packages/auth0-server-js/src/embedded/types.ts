@@ -6,6 +6,7 @@ import type {
   EmbeddedReason,
   EmbeddedVerifyOtpOptions,
   EmbeddedVerifyPasswordOptions,
+  EmbeddedVerifyRecoveryCodeOptions,
   NextAction,
 } from '@auth0/auth0-auth-js';
 
@@ -62,7 +63,16 @@ export type EmbeddedVerifyOtpInput = Omit<EmbeddedVerifyOtpOptions, 'authSession
 export type EmbeddedVerifyPasswordInput = Omit<EmbeddedVerifyPasswordOptions, 'authSession'>;
 
 /**
- * Options for `embedded.challengeEmail()`: the `index` of the `action:challenge:email:v1` item the user picked.
+ * Options for `embedded.verifyRecoveryCode()`: the recovery code the user typed.
+ *
+ * @interface
+ * @category Embedded Authorization
+ */
+export type EmbeddedVerifyRecoveryCodeInput = Omit<EmbeddedVerifyRecoveryCodeOptions, 'authSession'>;
+
+/**
+ * Options for `embedded.challengeEmail()` and `embedded.challengePush()`: the `index` of the
+ * `action:challenge:email:v1` or `action:challenge:push:v1` item the user picked.
  *
  * @category Embedded Authorization
  */

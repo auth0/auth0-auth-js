@@ -1,9 +1,10 @@
-export { ServerEmbeddedClient } from './server-embedded-client.js';
+export { ServerEmbeddedClient, EMBEDDED_DEFAULT_CAPABILITIES } from './server-embedded-client.js';
 export type {
   EmbeddedAuthorizeOptions,
   EmbeddedIdentifyInput,
   EmbeddedVerifyOtpInput,
   EmbeddedVerifyPasswordInput,
+  EmbeddedVerifyRecoveryCodeInput,
   EmbeddedChallengeInput,
   EmbeddedChallengePhoneInput,
   EmbeddedConfirmSignupInput,
