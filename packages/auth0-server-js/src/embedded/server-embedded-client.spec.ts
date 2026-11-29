@@ -12,7 +12,12 @@ import type { RequestOptions } from '@auth0/auth0-auth-js';
 import { ServerClient } from '../server-client.js';
 import { CookieTransactionStore } from '../store/cookie-transaction-store.js';
 import type { CookieHandler, CookieSerializeOptions } from '../store/cookie-handler.js';
-import { InvalidConfigurationError, MissingTransactionError, SessionExpiredError } from '../errors.js';
+import {
+  InvalidConfigurationError,
+  MissingRequiredArgumentError,
+  MissingTransactionError,
+  SessionExpiredError,
+} from '../errors.js';
 import type { ServerClientOptions, TransactionStore } from '../types.js';
 import { EMBEDDED_DEFAULT_CAPABILITIES, EmbeddedAuthorizeError, TokenByCodeError } from './index.js';
 import { generateToken, jwks } from '../test-utils/tokens.js';
@@ -94,6 +99,34 @@ const identifyNext = [
   { action: 'something:new:v1', future: true },
 ];
 const otpNext = [{ action: 'action:verify:otp:v1', channel: 'email', identifier: 'j***@example.com' }];
+
+const passkeyOptions = (challenge: string) => ({
+  challenge,
+  timeout: 60000,
+  userVerification: 'preferred',
+  rpId: 'login.example.com',
+});
+// Auth0 lists the passkey item after the identify items, so the SDK must find it by its action.
+const passkeyNext = (challenge: string) => [
+  { action: 'action:identify:email:v1' },
+  { action: 'action:verify:passkey:v1', authn_params_public_key: passkeyOptions(challenge) },
+];
+
+/** What `credential.toJSON()` gives after the user chose a passkey for `challenge`. */
+const credentialFor = (challenge: string) => ({
+  id: 'cred-id',
+  rawId: 'cred-id',
+  type: 'public-key',
+  authenticatorAttachment: 'platform',
+  response: {
+    clientDataJSON: Buffer.from(
+      JSON.stringify({ type: 'webauthn.get', challenge, origin: 'https://login.example.com' })
+    ).toString('base64url'),
+    authenticatorData: 'YXV0aA',
+    signature: 'c2ln',
+    userHandle: 'dXNlcg',
+  },
+});
 
 /** What the SDK makes of `identifyNext`: the action it does not know is kept, as `unknown`. */
 const parsedIdentifyNext = [
@@ -228,6 +261,7 @@ describe('embedded.authorize', () => {
         'action:challenge:push:v1',
         'action:verify:otp:v1',
         'action:verify:password:v1',
+        'action:verify:passkey:v1',
         'action:verify:oob:v1',
         'action:verify:recovery-code:v1',
         'action:confirm:recovery-code:v1',
@@ -248,7 +282,7 @@ describe('embedded.authorize', () => {
 
   // Actions that auth0-auth-js can send and that this version has no method for, on purpose. Add an action
   // here only after deciding that the SDK does not offer it yet.
-  const NOT_YET_SUPPORTED: string[] = ['action:verify:passkey:v1'];
+  const NOT_YET_SUPPORTED: string[] = [];
 
   test('declares the actions it has a method for, and exports the list it declares', async () => {
     const requests = answerWith(identifyNext);
@@ -595,6 +629,12 @@ describe('embedded steps', () => {
       call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
         sc.embedded.verifyPassword({ password: 'correct horse' }, browser, requestOptions),
       fields: { action: 'action:verify:password:v1', password: 'correct horse' },
+    },
+    {
+      name: 'verifyPasskey (no passkey item in the stored login: Auth0 decides)',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.verifyPasskey({ credential: credentialFor('c2hvdWxk') }, browser, requestOptions),
+      fields: { action: 'action:verify:passkey:v1', authn_response: credentialFor('c2hvdWxk') },
     },
     {
       name: 'challengePush',
@@ -1221,6 +1261,159 @@ describe('signup and phone', () => {
       delivery_method: 'text',
     });
     expect(requests[1]!.body).toMatchObject({ action: 'action:identify:phone:v1', phone: '+14155550100' });
+  });
+});
+
+describe('passkey login', () => {
+  test('signs in with a passkey: the first step offers it, verifyPasskey ends the login', async () => {
+    const tokenBodies = tokenSuccess();
+    const sc = makeClient();
+    const requests = onAuthorize((_request, index) =>
+      index === 0
+        ? HttpResponse.json(nextBody('k0', passkeyNext('Y2hhbGxlbmdl')), { status: 403 })
+        : HttpResponse.json({ authorization_code: 'code-123' })
+    );
+    const browser = newBrowser();
+
+    const first = await sc.embedded.authorize({ connection: 'db' }, browser);
+    expect(first).toEqual({
+      status: 'next',
+      next: [
+        { action: 'action:identify:email:v1' },
+        { action: 'action:verify:passkey:v1', authnParamsPublicKey: passkeyOptions('Y2hhbGxlbmdl') },
+      ],
+    });
+
+    expect(await sc.embedded.verifyPasskey({ credential: credentialFor('Y2hhbGxlbmdl') }, browser)).toStrictEqual({
+      status: 'authenticated',
+    });
+
+    expect(requests[1]!.body).toStrictEqual({
+      client_id: clientId,
+      auth_session: 'k0',
+      action: 'action:verify:passkey:v1',
+      authn_response: credentialFor('Y2hhbGxlbmdl'),
+    });
+    expect(tokenBodies).toHaveLength(1);
+    expect(browser.cookies.size).toBe(0);
+    expect((await sc.getUser(browser))?.sub).toBe('sub_123');
+  });
+
+  test('a credential made for another challenge is refused without a request, and the flow is kept', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc, passkeyNext('Y3VycmVudA'));
+    const before = snapshot(browser);
+    const requests = answerWith();
+
+    const error = await sc.embedded
+      .verifyPasskey({ credential: credentialFor('c3RhbGU') }, browser)
+      .catch((e) => e);
+
+    expect(error).toBeInstanceOf(MissingTransactionError);
+    expect(error.message).toContain('embedded.getNext()');
+    expect(requests).toHaveLength(0);
+    expect(snapshot(browser)).toBe(before);
+  });
+
+  test('the challenge check ignores base64 padding and the base64 alphabet', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc, passkeyNext('ab-_c'));
+    const requests = answerWith(otpNext);
+
+    await sc.embedded.verifyPasskey({ credential: credentialFor('ab+/c==') }, browser);
+
+    expect(requests).toHaveLength(1);
+  });
+
+  test('after invalid_passkey the stored login holds the fresh challenge: the old credential is refused, the new one is sent', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc, passkeyNext('Zmlyc3Q'));
+    onAuthorize(() => HttpResponse.json(nextBody('k1', [passkeyNext('c2Vjb25k')[1]!], 'invalid_passkey'), { status: 403 }));
+
+    const retry = await sc.embedded.verifyPasskey({ credential: credentialFor('Zmlyc3Q') }, browser);
+
+    expect(retry).toEqual({
+      status: 'next',
+      next: [{ action: 'action:verify:passkey:v1', authnParamsPublicKey: passkeyOptions('c2Vjb25k') }],
+      reason: 'invalid_passkey',
+    });
+    expect(await sc.embedded.getNext(browser)).toEqual([
+      { action: 'action:verify:passkey:v1', authnParamsPublicKey: passkeyOptions('c2Vjb25k') },
+    ]);
+    await expect(sc.embedded.verifyPasskey({ credential: credentialFor('Zmlyc3Q') }, browser)).rejects.toBeInstanceOf(
+      MissingTransactionError
+    );
+
+    const requests = onAuthorize(() => HttpResponse.json({ authorization_code: 'code-123' }));
+    tokenSuccess();
+    expect(await sc.embedded.verifyPasskey({ credential: credentialFor('c2Vjb25k') }, browser)).toStrictEqual({
+      status: 'authenticated',
+    });
+    expect(requests[0]!.body.auth_session).toBe('k1');
+  });
+
+  test.each([
+    ['no credential', undefined, 'credential'],
+    ['a credential without a response', {}, 'credential.response.clientDataJSON'],
+    ['a credential without clientDataJSON', { id: 'x', rawId: 'x', type: 'public-key', response: {} }, 'credential.response.clientDataJSON'],
+    ['a clientDataJSON that is not base64url JSON', { ...credentialFor('x'), response: { ...credentialFor('x').response, clientDataJSON: '%%%' } }, 'credential.response.clientDataJSON'],
+    ['a clientDataJSON without a challenge', { ...credentialFor('x'), response: { ...credentialFor('x').response, clientDataJSON: Buffer.from('{}').toString('base64url') } }, 'credential.response.clientDataJSON'],
+  ])('%s throws MissingRequiredArgumentError without a request, and keeps the flow', async (_name, credential, argument) => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc, passkeyNext('x'));
+    const before = snapshot(browser);
+    const requests = answerWith();
+
+    const error = await sc.embedded.verifyPasskey({ credential: credential as never }, browser).catch((e) => e);
+
+    expect(error).toBeInstanceOf(MissingRequiredArgumentError);
+    expect(error.message).toContain(`'${argument}'`);
+    expect(requests).toHaveLength(0);
+    expect(snapshot(browser)).toBe(before);
+  });
+
+  test.each([
+    [
+      'the PublicKeyCredential itself (binary fields are ArrayBuffers)',
+      {
+        id: 'cred-id',
+        rawId: new ArrayBuffer(8),
+        type: 'public-key',
+        response: { clientDataJSON: new ArrayBuffer(8), authenticatorData: new ArrayBuffer(8), signature: new ArrayBuffer(8) },
+      },
+    ],
+    ['a clientDataJSON that is null', { ...credentialFor('Y2hhbGxlbmdl'), response: { ...credentialFor('Y2hhbGxlbmdl').response, clientDataJSON: null } }],
+    ['a rawId that is an ArrayBuffer', { ...credentialFor('Y2hhbGxlbmdl'), rawId: new ArrayBuffer(8) }],
+  ])('%s throws a TypeError that names toJSON(), without a request, and keeps the flow', async (_name, credential) => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc, passkeyNext('Y2hhbGxlbmdl'));
+    const before = snapshot(browser);
+    const requests = answerWith();
+
+    const error = await sc.embedded.verifyPasskey({ credential: credential as never }, browser).catch((e) => e);
+
+    expect(error).toBeInstanceOf(TypeError);
+    expect(error.message).toContain('credential.toJSON()');
+    expect(requests).toHaveLength(0);
+    expect(snapshot(browser)).toBe(before);
+  });
+
+  test('a missing credential is reported before the flow is read', async () => {
+    const requests = answerWith();
+
+    await expect(makeClient().embedded.verifyPasskey({} as never, newBrowser())).rejects.toBeInstanceOf(
+      MissingRequiredArgumentError
+    );
+    expect(requests).toHaveLength(0);
+  });
+
+  test('throws MissingTransactionError when there is no login, without a request', async () => {
+    const requests = answerWith();
+
+    await expect(
+      makeClient().embedded.verifyPasskey({ credential: credentialFor('Y2hhbGxlbmdl') }, newBrowser())
+    ).rejects.toBeInstanceOf(MissingTransactionError);
+    expect(requests).toHaveLength(0);
   });
 });
 

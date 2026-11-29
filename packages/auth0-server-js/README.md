@@ -379,9 +379,9 @@ const result = await auth0.embedded.authorize({ connection: 'Username-Password-A
 
 // Send the user's input with the method that matches the action you showed.
 const step = await auth0.embedded.identify({ identifier: 'user@example.com', type: 'email' }, { request, reply });
-//   ...challengeEmail(), challengePhone(), challengePush(), verifyOtp(), verifyPassword(), verifyOob(),
-//   verifyRecoveryCode(), confirmRecoveryCode(), enrollTotp(), confirmTotp(), enrollPhone(), enrollPush(),
-//   enrollRecoveryCode(), signup(), confirmSignup()
+//   ...challengeEmail(), challengePhone(), challengePush(), verifyOtp(), verifyPassword(), verifyPasskey(),
+//   verifyOob(), verifyRecoveryCode(), confirmRecoveryCode(), enrollTotp(), confirmTotp(), enrollPhone(),
+//   enrollPush(), enrollRecoveryCode(), signup(), confirmSignup()
 
 if (step.status === 'authenticated') {
   // The session is written. Redirect the user into your application.

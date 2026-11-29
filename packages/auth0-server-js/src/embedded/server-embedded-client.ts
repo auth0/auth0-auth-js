@@ -8,7 +8,8 @@ import type {
   RequestOptions,
   TokenResponse,
 } from '@auth0/auth0-auth-js';
-import { InvalidConfigurationError, MissingTransactionError } from '../errors.js';
+import { InvalidConfigurationError, MissingRequiredArgumentError, MissingTransactionError } from '../errors.js';
+import { isSameChallenge, readSignedChallenge } from '../passkey/passkey-transaction.js';
 import { applySessionExpiryAtLogin, updateStateData } from '../state/utils.js';
 import { ensureOpenIdScope } from '../utils.js';
 import { EMBEDDED_FLOW_LIFETIME } from './embedded-flow.js';
@@ -24,6 +25,7 @@ import type {
   EmbeddedNext,
   EmbeddedResult,
   EmbeddedVerifyOtpInput,
+  EmbeddedVerifyPasskeyInput,
   EmbeddedVerifyPasswordInput,
   EmbeddedVerifyRecoveryCodeInput,
 } from './types.js';
@@ -78,6 +80,7 @@ export const EMBEDDED_DEFAULT_CAPABILITIES: readonly EmbeddedCapability[] = Obje
   'action:challenge:push:v1',
   'action:verify:otp:v1',
   'action:verify:password:v1',
+  'action:verify:passkey:v1',
   'action:verify:oob:v1',
   'action:verify:recovery-code:v1',
   'action:confirm:recovery-code:v1',
@@ -91,10 +94,10 @@ export const EMBEDDED_DEFAULT_CAPABILITIES: readonly EmbeddedCapability[] = Obje
 ]);
 
 /**
- * The step an `embedded.*` method sends: the Auth0 call, given the client for the flow's domain and the
- * latest `auth_session`.
+ * The step an `embedded.*` method sends: the Auth0 call, given the client for the flow's domain, the latest
+ * `auth_session` and the stored flow.
  */
-type SendStep = (client: AuthClient['embedded'], authSession: string) => Promise<EmbeddedStep>;
+type SendStep = (client: AuthClient['embedded'], authSession: string, flow: StoredEmbeddedFlow) => Promise<EmbeddedStep>;
 
 /**
  * Whether a failed step ended the flow, so that nothing more can be done with its `auth_session`: the user
@@ -417,6 +420,90 @@ export class ServerEmbeddedClient<TStoreOptions = unknown> {
   ): Promise<EmbeddedResult> {
     return this.#step(
       (client, authSession) => client.verifyPassword({ password: options.password, authSession }, requestOptions),
+      storeOptions,
+      requestOptions
+    );
+  }
+
+  /**
+   * Sends the passkey the user chose, to sign in without typing an identifier.
+   *
+   * Call it for an `action:verify:passkey:v1` item. Send its `authnParamsPublicKey` to the browser, which decodes
+   * `challenge` from base64url and calls `navigator.credentials.get({ publicKey })`. Send the result as JSON
+   * (`credential.toJSON()`) to your server, and pass it here. Auth0 offers the item only in the first step of a
+   * login, only on a custom domain and only when passkeys are on for the connection, so a login can start with a
+   * passkey and no identifier.
+   *
+   * Before it calls Auth0, this checks that the credential names the challenge of the stored item (Auth0 verifies
+   * the signature). A credential made for another challenge, for example in another tab, before a newer start
+   * replaced the stored login, is refused without a request: it would only use up the current `auth_session`.
+   *
+   * A passkey that cannot be verified is **not** an error: the result is a `next` step with
+   * `reason: 'invalid_passkey'`. Its list has only a new `action:verify:passkey:v1` item with a fresh `challenge`,
+   * and the stored login now holds it: use it for the next try. After it there is no identify item on this login: to
+   * offer a password or a code instead, call `authorize()` again.
+   *
+   * @param options The credential from the browser, as JSON.
+   * @param storeOptions Options passed to the Transaction Store, and to the State Store when this step finishes the login.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the request to Auth0, and to the token exchange when this step finishes the login.
+   *
+   * @throws {MissingRequiredArgumentError} When `credential` is missing, or its `response.clientDataJSON` is missing or cannot be read. Auth0 is not called, and the flow is kept.
+   * @throws {TypeError} When `credential` is not the JSON of a credential: `response.clientDataJSON` is not text (for example the `PublicKeyCredential` itself, whose binary fields are `ArrayBuffer`s), or another field the SDK sends is missing or not text. Auth0 is not called, and the flow is kept.
+   * @throws {MissingTransactionError} When no login is in progress or it has expired (call `authorize()`), or when the credential was made for another challenge than the stored one (reload with `getNext()`; the flow is kept). Auth0 is not called.
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the step or cannot be reached. See the documentation for what happens to the stored flow.
+   * @throws {TokenByCodeError} When this step finishes the login and the token exchange fails. The flow is already deleted: start again with `authorize()`.
+   * @throws {SessionExpiredError} When this step finishes the login and the ID token's `session_expiry` is already in the past; nothing is persisted.
+   * @throws {InvalidConfigurationError} When `embeddedTransactionIdentifier` and another store identifier are a prefix of one another. Auth0 is not called.
+   *
+   * @returns A promise resolving to the next step, or `{ status: 'authenticated' }`.
+   */
+  async verifyPasskey(
+    options: EmbeddedVerifyPasskeyInput,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<EmbeddedResult> {
+    if (!options?.credential) {
+      throw new MissingRequiredArgumentError('credential');
+    }
+
+    const clientDataJSON: unknown = options.credential.response?.clientDataJSON;
+
+    // The `PublicKeyCredential` itself has `ArrayBuffer`s here. Say what to send instead of reporting a missing
+    // argument.
+    if (clientDataJSON !== undefined && typeof clientDataJSON !== 'string') {
+      throw new TypeError(
+        "verifyPasskey: 'credential' must be the JSON of the credential, the result of `credential.toJSON()`, with " +
+          'base64url text for every binary field.'
+      );
+    }
+
+    // The challenge the authenticator signed. When it cannot be read, the check below would report a credential
+    // from another login, and starting again would not help.
+    const signedChallenge = readSignedChallenge(clientDataJSON);
+
+    if (!signedChallenge) {
+      throw new MissingRequiredArgumentError('credential.response.clientDataJSON');
+    }
+
+    return this.#step(
+      (client, authSession, flow) => {
+        const offered = flow.next.find((item) => item.action === 'action:verify:passkey:v1');
+
+        // Without a passkey item in the stored login there is no challenge to compare: Auth0 answers for an action
+        // it does not offer (`invalid_request`), like for any other step.
+        if (
+          offered?.action === 'action:verify:passkey:v1' &&
+          !isSameChallenge(signedChallenge, offered.authnParamsPublicKey.challenge)
+        ) {
+          throw new MissingTransactionError(
+            'The passkey credential was not created for the passkey step in progress. Reload to get the current options ' +
+              'with `embedded.getNext()`, or call `embedded.authorize()` to start again. If this happens on every attempt, ' +
+              'check that the browser decodes the challenge in `authnParamsPublicKey` from base64url before it calls `navigator.credentials.get()`.'
+          );
+        }
+
+        return client.verifyPasskey({ credential: options.credential, authSession }, requestOptions);
+      },
       storeOptions,
       requestOptions
     );
@@ -795,7 +882,7 @@ export class ServerEmbeddedClient<TStoreOptions = unknown> {
     let step: EmbeddedStep;
 
     try {
-      step = await send(authClient.embedded, flow.authSession);
+      step = await send(authClient.embedded, flow.authSession, flow);
     } catch (e: unknown) {
       await this.#settleFailedStep(flow, e, storeOptions);
       throw e;
