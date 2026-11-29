@@ -72,6 +72,7 @@
   - [Starting a login](#starting-a-login-1)
   - [Showing a step](#showing-a-step)
   - [Wrong input is not an error](#wrong-input-is-not-an-error)
+  - [Signing a user up](#signing-a-user-up)
   - [Example: Server Routes](#example-server-routes)
   - [What happens to the stored login](#what-happens-to-the-stored-login)
   - [Handling errors](#handling-errors-1)
@@ -1969,7 +1970,7 @@ Handle the errors as in the [`passkey.complete()` table](#handling-errors-and-re
 
 ## Login using Embedded Authorize
 
-Embedded Authorize lets your application show its own sign-in screens, while Auth0 decides which steps the user has to take. Your server calls `embedded.authorize()` to start, shows one of the actions Auth0 offers, and sends the user's input with the matching method (`identify()`, `challengeEmail()`, `verifyOtp()`, `verifyPassword()`). When Auth0 has everything it needs, the SDK exchanges the authorization code for tokens, writes the session like any other login, and tells you the user is signed in.
+Embedded Authorize lets your application show its own sign-in screens, while Auth0 decides which steps the user has to take. Your server calls `embedded.authorize()` to start, shows one of the actions Auth0 offers, and sends the user's input with the matching method (`identify()`, `challengeEmail()`, `challengePhone()`, `verifyOtp()`, `verifyPassword()`, `signup()`, `confirmSignup()`). When Auth0 has everything it needs, the SDK exchanges the authorization code for tokens, writes the session like any other login, and tells you the user is signed in.
 
 It uses `POST /e/authorize` instead of a redirect to Universal Login. Use it when you must keep the user on your own screens. Prefer [`startInteractiveLogin()`](#starting-interactive-login) when you can: Universal Login gets new sign-in methods and security features without a change in your application.
 
@@ -1978,7 +1979,7 @@ It uses `POST /e/authorize` instead of a redirect to Universal Login. Use it whe
 >
 > 1. **The tenant has Embedded Authorize turned on.** If it does not, `/e/authorize` answers `404` and the SDK throws an `EmbeddedAuthorizeError` with `error: 'feature_disabled'`.
 > 2. **The application** is first-party, has Embedded Authorize enabled, is OIDC conformant, and is **confidential**: configure a `clientSecret` on the `ServerClient`. A public client cannot use it. (`useMtls` is accepted by the SDK, which then sends no secret and leaves the certificate to your `customFetch`, but whether `/e/authorize` accepts it on your domain is not verified: prefer `clientSecret`.) An application configured only with a `clientAssertionSigningKey` (private key JWT) cannot start a flow: `embedded.authorize()` throws `NotSupportedError` before it sends anything. The application must not be set to require an organization, and the `ServerClient` must not have an `organization` or `authorizationParams.organization`: `/e/authorize` has no organization, so `embedded.authorize()` throws `InvalidConfigurationError` instead of silently ignoring it.
-> 3. **A database connection** is enabled for the application, with the sign-in method your first step needs: an email one-time code or a password.
+> 3. **A database connection** is enabled for the application, with the sign-in method your first step needs: an email or phone one-time code, or a password. Signup needs more, see [Signing a user up](#signing-a-user-up).
 > 4. Sign-in methods and security features that depend on your tenant (for example signup and multi-factor authentication) are offered only when your tenant has them turned on and your `capabilities` allow them.
 
 ### How it works
@@ -1988,10 +1989,13 @@ Every `embedded.*` method is one HTTP request of your application. It reads the 
 | Method | Use it for |
 |--------|------------|
 | `embedded.authorize()` | Start a login. Returns the first `next` list. |
-| `embedded.identify()` | `action:identify:email:v1`, `action:identify:username:v1` (and `...phone...`) |
+| `embedded.identify()` | `action:identify:email:v1`, `action:identify:phone:v1`, `action:identify:username:v1`: what the user typed |
 | `embedded.challengeEmail()` | `action:challenge:email:v1`: send a code to one of the user's email addresses |
+| `embedded.challengePhone()` | `action:challenge:phone:v1`: send a code to one of the user's phones, by text or by voice |
 | `embedded.verifyOtp()` | `action:verify:otp:v1`: the code the user typed |
 | `embedded.verifyPassword()` | `action:verify:password:v1`: the password the user typed |
+| `embedded.signup()` | `action:signup:v1`: the user chose "Sign up" |
+| `embedded.confirmSignup()` | `action:signup:confirm:v1`: finish a signup, with the new password when the connection collects one |
 | `embedded.getNext()` | Show the current step again after a page reload. No request to Auth0. It can delete the entries of a login that has expired or is not complete. |
 
 Every step method returns one of two results:
@@ -2027,14 +2031,20 @@ Starting a login replaces the one in progress in the same browser. A login expir
 ```ts
 [
   'action:identify:email:v1',
+  'action:identify:phone:v1',
   'action:identify:username:v1',
   'action:challenge:email:v1',
+  'action:challenge:phone:v1',
   'action:verify:otp:v1',
   'action:verify:password:v1',
+  'action:signup:v1',
+  'action:signup:confirm:v1',
 ];
 ```
 
-Pass your own list when your screens show fewer or more actions. If nothing is left to offer, Auth0 ends the flow with `access_denied` and `reason: 'no_next_steps'`: your `capabilities` do not fit the connection. `EMBEDDED_CAPABILITIES` lists every action the underlying client can send, but this version of `ServerClient` has methods for the five above only.
+The defaults can grow in later releases, when the SDK gets methods for more actions, and Auth0 then offers those actions to an application that did not change. In production, pass an explicit list of the actions your screens show. The defaults also include signup: on a tenant that has it, anyone who can reach your login screen can start creating an account. To turn signup off, pass a list without `action:signup:v1` and `action:signup:confirm:v1`.
+
+Pass your own list when your screens show fewer or more actions. If nothing is left to offer, Auth0 ends the flow with `access_denied` and `reason: 'no_next_steps'`: your `capabilities` do not fit the connection. `EMBEDDED_CAPABILITIES` in `@auth0/auth0-auth-js` lists every action the underlying client can send, but this version of `ServerClient` has methods for the nine above only.
 
 ### Showing a step
 
@@ -2042,13 +2052,16 @@ Pass your own list when your screens show fewer or more actions. If nothing is l
 
 | `action` | Show | Send with |
 |----------|------|-----------|
-| `action:identify:email:v1`, `action:identify:username:v1` | A field for the identifier | `identify({ identifier, type })` |
+| `action:identify:email:v1`, `action:identify:phone:v1`, `action:identify:username:v1` | A field for the identifier | `identify({ identifier, type })` |
 | `action:challenge:email:v1` | A "send me a code" button for `identifier` (masked) | `challengeEmail({ index })` |
+| `action:challenge:phone:v1` | A "send me a code" button for `identifier` (masked), with a choice of `deliveryMethods` (`text`, `voice`) | `challengePhone({ index, deliveryMethod })` |
 | `action:verify:otp:v1` | A code field. `channel` says where the code went | `verifyOtp({ otp, type? })` |
 | `action:verify:password:v1` | A password field | `verifyPassword({ password })` |
+| `action:signup:v1` | A "Sign up" choice. `identifiers` and `authenticationMethods` say what the connection collects | `signup()` |
+| `action:signup:confirm:v1` | A new password field, when `passwordComplexity` is present | `confirmSignup({ password?, customFields? })` |
 | `unknown` | Nothing. Fall back to a redirect login | n/a |
 
-`index` is the `index` of the item the user picked. It selects which of the user's email addresses to use. `identifier` comes from Auth0: render it as text.
+`index` is the `index` of the item the user picked. It selects which of the user's email addresses or phones to use. `identifier` comes from Auth0: render it as text.
 
 `unknown` means Auth0 offered an action this version of the SDK does not know, or a known one with a field the SDK could not read. `NextAction` gets new members over time, so a `switch` that ends in a `never` check stops compiling after an upgrade that adds one. Handle `unknown`, for example with a link to `startInteractiveLogin()`.
 
@@ -2063,11 +2076,45 @@ When the input was not enough, Auth0 answers with a `next` step and a `reason`. 
 | `invalid_identifier_or_code` | The identifier or code was rejected. On purpose, the same for a wrong code and an unknown user |
 | `invalid_code` | A code was wrong, once the user is known |
 | `invalid_identifier_or_password` | The username or password was rejected |
+| `invalid_password` | The connection's password policy rejected the signup password. Show `passwordComplexity` |
+| `password_required` | No password was sent, and the connection needs one. Show the password field |
+| `password_not_accepted` | A password was sent, and the connection does not collect one. Send `confirmSignup()` without a password |
+| `password_leaked` | The signup password was found in a data breach. Ask for another one |
+| `custom_fields_max_size_exceeded` | The signup `customFields` are over a limit of Auth0 |
+| `validation_error` | A pre-user-registration Action rejected the signup input. Show `customErrorMessage` |
 | `unknown_error` | Something unexpected. Try again |
 
 Auth0 adds reasons over time, and `EmbeddedReason` includes a plain `string` for that: treat a reason you do not know as a generic "try again". Do not try to tell a wrong identifier from a wrong code: Auth0 hides it on purpose.
 
-A code can fail to arrive without any sign, so offer a "send again" button that calls `challengeEmail()` again.
+A code can fail to arrive without any sign, so offer a "send again" button that calls `challengeEmail()` or `challengePhone()` again.
+
+### Signing a user up
+
+Signup is a path the user **chooses**, not something Auth0 offers after a failed sign-in. The first `next` contains `action:signup:v1` only when all of these hold:
+
+- your `capabilities` include `action:signup:confirm:v1`, and the identify, challenge and verify actions for at least one identifier the connection collects at signup (the defaults do);
+- the connection allows signup with email or phone one-time codes (a connection that only has passwords gets no embedded signup).
+
+Show a "Sign up" choice next to your sign-in fields. When the user picks it, call `embedded.signup()`. The next steps are: `identify()` the identifier the connection collects, which makes Auth0 send a code to it, `verifyOtp()` the code, and finally `confirmSignup({ password })`, which ends the login like any last step. A `challenge` item next to the code field is the "send again" button. Follow the `next` list at every step instead of a fixed order.
+
+`next` does not say whether the user is signing in or signing up, because the identify items look the same. If your screens differ, keep that in your own session or in a hidden field.
+
+Send `password` only when the `action:signup:confirm:v1` item has `passwordComplexity`, or after `reason: 'password_required'`. Do not validate the password yourself: the connection's policy decides. An item without `passwordComplexity` means the connection collects no password: show a "Create account" button and send `confirmSignup()` with no password.
+
+If Auth0 does not offer signup (the connection does not allow it, or `action:signup:v1` was not in the `next` list), `signup()` throws an `EmbeddedAuthorizeError` with `error: 'invalid_request'` and the stored login is kept.
+
+Send the extra fields your pre-user-registration Action reads as `customFields`, with string values. The Action gets them as they are, so never put a password or another credential in them. Auth0 limits them, in UTF-16 code units: at most 100 fields, each value at most 1000, and at most 6000 in total, counted as 5 plus, for each field, the length of the key and of the value plus 8 (over a limit, the reason is `custom_fields_max_size_exceeded`). A key with a control character or a value with a NUL character gives an `EmbeddedAuthorizeError` with `error: 'invalid_request'` and `reason: 'invalid_custom_fields'`, and the stored login is kept: fix the fields and send them again. When the Action rejects the input, the login stays open: the result is a `next` step with `reason: 'validation_error'` and the Action's `customErrorCode` and `customErrorMessage`. When it denies the signup, `confirmSignup()` throws an `EmbeddedAuthorizeError` (`access_denied`) with the same two fields, and the stored login is deleted.
+
+```ts
+const result = await serverClient.embedded.confirmSignup(
+  { password: (request.body as Record<string, string>).password, customFields: { plan: 'pro' } },
+  { request, reply }
+);
+
+if (result.status === 'next' && result.reason === 'validation_error') {
+  // Show result.customErrorMessage as text, with the form again.
+}
+```
 
 ### Example: Server Routes
 
@@ -2101,8 +2148,13 @@ fastify.post('/login/step', async (request, reply) => {
   const store = { request, reply };
   const body = request.body as Record<string, string>;
   const steps: Record<string, () => ReturnType<typeof e.identify>> = {
-    identify: () => e.identify({ identifier: body.identifier, type: body.type as 'email' | 'username' }, store),
+    identify: () => e.identify({ identifier: body.identifier, type: body.type as 'email' | 'phone' | 'username' }, store),
     challengeEmail: () => e.challengeEmail({ index: Number(body.index) }, store),
+    challengePhone: () =>
+      e.challengePhone({ index: Number(body.index), deliveryMethod: body.deliveryMethod === 'voice' ? 'voice' : 'text' }, store),
+    // Remove `signup` and `confirmSignup` if your screens do not offer signup: this map is the list of steps a caller may send.
+    signup: () => e.signup(store),
+    confirmSignup: () => e.confirmSignup({ password: body.password }, store),
     verifyOtp: () => e.verifyOtp({ otp: body.otp, type: body.otpType === 'totp' ? 'totp' : 'oob' }, store),
     verifyPassword: () => e.verifyPassword({ password: body.password }, store),
   };
@@ -2123,6 +2175,11 @@ fastify.post('/login/step', async (request, reply) => {
         // A double submit, or the login expired. Show what is stored now: the step the first request
         // produced, or the start screen when nothing is stored.
         return reply.redirect('/login');
+      }
+      if (error.error === 'invalid_request') {
+        // An identifier in a wrong format (for example an email address without `@`), or an action Auth0 does not
+        // offer now. The login is kept: show the current step again.
+        return renderStep(reply, { status: 'next', next: (await e.getNext(store)) ?? [], reason: 'invalid_identifier_or_code' });
       }
       return error.isRetryable
         ? renderStep(reply, { status: 'next', next: (await e.getNext(store)) ?? [], reason: 'unknown_error' })
@@ -2190,6 +2247,7 @@ Like the other methods, every `embedded.*` method that reads or writes a store t
 
 - `authSession`, the PKCE verifier, the authorization code, passwords, one-time codes and the client secret are never logged, never in error messages and never in the browser's JavaScript. Do not log the bodies of your own step routes.
 - PKCE is always on. The SDK sends an `S256` challenge and uses the verifier only in the final token request.
+- **Sending a code costs money, and can be abused.** `challengeEmail()` and `challengePhone()` send an email, a text or a voice call every time they are called, from a route that anonymous users can reach. Limit them per user, per address or number and per IP in your own routes, and rate-limit the "send again" button. Auth0 has send limits of its own, but only on tenants that turned them on. When one is hit, Auth0 ends the login with `access_denied` and `reason: 'too_many_resend_attempts'`, and the stored login is deleted.
 - **Rate limits use your server's IP.** Auth0 sees the address of the server that calls `/e/authorize`, not the user's. IP-based limits therefore count all your users together, and one abusive user can lock out the others. Rate-limit your own step routes per user and per IP, and tell your Auth0 contact if this matters to you.
 - **No Auth0 session in the browser.** The login runs from your server and the SDK never passes Auth0's cookies to the browser, so the user has no single sign-on session at Auth0 after it. An application that uses a redirect login will ask them to sign in again. `logout()` clears your application's session.
 - **Anti-enumeration is Auth0's job.** A wrong code and an unknown user look the same. Do not add a signal in your screens or your own error handling.
@@ -3534,8 +3592,11 @@ The `database`, `passkey`, `embedded` and `mfa` sub-clients accept `requestOptio
 | `embedded.authorize` | `(options, storeOptions?, requestOptions?)` |
 | `embedded.identify` | `(options, storeOptions?, requestOptions?)` |
 | `embedded.challengeEmail` | `(options, storeOptions?, requestOptions?)` |
+| `embedded.challengePhone` | `(options, storeOptions?, requestOptions?)` |
 | `embedded.verifyOtp` | `(options, storeOptions?, requestOptions?)` |
 | `embedded.verifyPassword` | `(options, storeOptions?, requestOptions?)` |
+| `embedded.signup` | `(storeOptions?, requestOptions?)` |
+| `embedded.confirmSignup` | `(options?, storeOptions?, requestOptions?)` |
 | `embedded.getNext` | `(storeOptions?)`: sends no request |
 | `database.signUp` | `(options, storeOptions?, requestOptions?)` |
 | `database.changePassword` | `(options, storeOptions?, requestOptions?)` |

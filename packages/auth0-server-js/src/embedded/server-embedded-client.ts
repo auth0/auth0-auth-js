@@ -2,6 +2,7 @@ import { EmbeddedAuthorizeError } from '@auth0/auth0-auth-js';
 import type {
   AuthClient,
   EmbeddedCapability,
+  EmbeddedNextStep,
   EmbeddedStep,
   NextAction,
   RequestOptions,
@@ -15,6 +16,8 @@ import type { EmbeddedFlow, EmbeddedFlowStore, StoredEmbeddedFlow } from './embe
 import type {
   EmbeddedAuthorizeOptions,
   EmbeddedChallengeInput,
+  EmbeddedChallengePhoneInput,
+  EmbeddedConfirmSignupInput,
   EmbeddedIdentifyInput,
   EmbeddedNext,
   EmbeddedResult,
@@ -58,10 +61,14 @@ export interface ServerEmbeddedClientOptions<TStoreOptions = unknown> {
  */
 const DEFAULT_EMBEDDED_CAPABILITIES: readonly EmbeddedCapability[] = Object.freeze([
   'action:identify:email:v1',
+  'action:identify:phone:v1',
   'action:identify:username:v1',
   'action:challenge:email:v1',
+  'action:challenge:phone:v1',
   'action:verify:otp:v1',
   'action:verify:password:v1',
+  'action:signup:v1',
+  'action:signup:confirm:v1',
 ]);
 
 /**
@@ -190,7 +197,7 @@ export class ServerEmbeddedClient<TStoreOptions = unknown> {
       storeOptions
     );
 
-    return this.#toNext(step.next, step.reason);
+    return this.#toNext(step);
   }
 
   /**
@@ -254,6 +261,43 @@ export class ServerEmbeddedClient<TStoreOptions = unknown> {
   ): Promise<EmbeddedResult> {
     return this.#step(
       (client, authSession) => client.challengeEmail({ index: options.index, authSession }, requestOptions),
+      storeOptions,
+      requestOptions
+    );
+  }
+
+  /**
+   * Asks Auth0 to send a one-time code to one of the user's phones, by text message or by voice call.
+   *
+   * Call it for an `action:challenge:phone:v1` item, with its `index` and one of its `deliveryMethods`
+   * (`'text'` or `'voice'`). Voice delivery works only on tenants that have it turned on, so offer only the
+   * methods the item lists: the SDK does not check `deliveryMethod`, and Auth0 answers `invalid_request` for one that is not offered. The next step is an `action:verify:otp:v1` item with `channel` `'sms'` or `'voice'`:
+   * show a field for the code, and send it with {@link ServerEmbeddedClient.verifyOtp}. A code can fail to arrive
+   * without any sign, so offer a "send again" button that calls this again.
+   *
+   * @param options The `index` of the item the user picked, and the `deliveryMethod`.
+   * @param storeOptions Options passed to the Transaction Store, and to the State Store when this step finishes the login.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the request to Auth0.
+   *
+   * @throws {MissingTransactionError} When no login is in progress or it has expired. Call `authorize()`. Auth0 is not called.
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the step or cannot be reached. See the documentation for what happens to the stored flow.
+   * @throws {TokenByCodeError} When this step finishes the login and the token exchange fails. The flow is already deleted: start again with `authorize()`.
+   * @throws {SessionExpiredError} When this step finishes the login and the ID token's `session_expiry` is already in the past; nothing is persisted.
+   * @throws {InvalidConfigurationError} When `embeddedTransactionIdentifier` and another store identifier are a prefix of one another. Auth0 is not called.
+   *
+   * @returns A promise resolving to the next step, or `{ status: 'authenticated' }`.
+   */
+  async challengePhone(
+    options: EmbeddedChallengePhoneInput,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<EmbeddedResult> {
+    return this.#step(
+      (client, authSession) =>
+        client.challengePhone(
+          { index: options.index, deliveryMethod: options.deliveryMethod, authSession },
+          requestOptions
+        ),
       storeOptions,
       requestOptions
     );
@@ -326,6 +370,86 @@ export class ServerEmbeddedClient<TStoreOptions = unknown> {
   }
 
   /**
+   * Starts a signup.
+   *
+   * Call it when the user picks "Sign up": the `action:signup:v1` item. Signup is a path the user chooses, not
+   * something Auth0 offers after a failed sign-in. The item is in the first `next` only when `capabilities`
+   * include `action:signup:confirm:v1` and the identify, challenge and verify actions for at least one
+   * identifier the connection collects at signup, the connection allows signup with email or phone one-time codes
+   * (a connection that only has passwords gets no embedded signup).
+   *
+   * The item lists the `identifiers` the connection collects (`email`, `phone`) and, when it collects a
+   * password, `authenticationMethods`. The next steps are: identify the new user with
+   * {@link ServerEmbeddedClient.identify}, which makes Auth0 send a one-time code to that identifier, send the code
+   * with {@link ServerEmbeddedClient.verifyOtp}, and finish with {@link ServerEmbeddedClient.confirmSignup}. A
+   * `challenge` item next to the code field is the "send again" button. Always follow the `next` list instead of this
+   * order.
+   *
+   * @param storeOptions Options passed to the Transaction Store, and to the State Store when this step finishes the login.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the request to Auth0.
+   *
+   * @throws {MissingTransactionError} When no login is in progress or it has expired. Call `authorize()`. Auth0 is not called.
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the step or cannot be reached. See the documentation for what happens to the stored flow.
+   * @throws {TokenByCodeError} When this step finishes the login and the token exchange fails. The flow is already deleted: start again with `authorize()`.
+   * @throws {SessionExpiredError} When this step finishes the login and the ID token's `session_expiry` is already in the past; nothing is persisted.
+   * @throws {InvalidConfigurationError} When `embeddedTransactionIdentifier` and another store identifier are a prefix of one another. Auth0 is not called.
+   *
+   * @returns A promise resolving to the next step, or `{ status: 'authenticated' }`.
+   */
+  async signup(storeOptions?: TStoreOptions, requestOptions?: RequestOptions): Promise<EmbeddedResult> {
+    return this.#step(
+      (client, authSession) => client.signup({ authSession }, requestOptions),
+      storeOptions,
+      requestOptions
+    );
+  }
+
+  /**
+   * Finishes a signup, with the new password when the connection collects one.
+   *
+   * Call it for an `action:signup:confirm:v1` item. Send `password` when the item has `passwordComplexity`, or
+   * after `reason: 'password_required'`. An empty password is the same as none. A password of more than 2048
+   * characters is rejected by Auth0. Send `customFields` when the tenant's pre-user-registration Action reads them.
+   * Input that is not accepted is **not** an error: the result is a `next` step with a `reason`, so show the screen
+   * again with a message:
+   * - `'invalid_password'`: the connection's password policy rejected it. Show `passwordComplexity`.
+   * - `'password_leaked'`: the password was found in a data breach. Ask for another one.
+   * - `'password_required'`: none was sent, and the connection needs one. Show the password field.
+   * - `'password_not_accepted'`: one was sent, and the connection does not collect one. Send `confirmSignup()` without a password.
+   * - `'custom_fields_max_size_exceeded'`: `customFields` are over a limit of Auth0.
+   * - `'validation_error'`: a pre-user-registration Action rejected the input. Show its `customErrorMessage`.
+   *
+   * Do not log or store the password.
+   *
+   * @param options The new password, when the connection collects one, and the custom fields.
+   * @param storeOptions Options passed to the Transaction Store, and to the State Store when this step finishes the login.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the request to Auth0, and to the token exchange when this step finishes the login.
+   *
+   * @throws {MissingTransactionError} When no login is in progress or it has expired. Call `authorize()`. Auth0 is not called.
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the step or cannot be reached. See the documentation for what happens to the stored flow.
+   * @throws {TokenByCodeError} When this step finishes the login and the token exchange fails. The flow is already deleted: start again with `authorize()`.
+   * @throws {SessionExpiredError} When this step finishes the login and the ID token's `session_expiry` is already in the past; nothing is persisted.
+   * @throws {InvalidConfigurationError} When `embeddedTransactionIdentifier` and another store identifier are a prefix of one another. Auth0 is not called.
+   *
+   * @returns A promise resolving to the next step, or `{ status: 'authenticated' }`.
+   */
+  async confirmSignup(
+    options?: EmbeddedConfirmSignupInput,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<EmbeddedResult> {
+    return this.#step(
+      (client, authSession) =>
+        client.confirmSignup(
+          { password: options?.password, customFields: options?.customFields, authSession },
+          requestOptions
+        ),
+      storeOptions,
+      requestOptions
+    );
+  }
+
+  /**
    * Returns what the user can do now, from the stored flow. No request is sent to Auth0.
    *
    * Use it after a page reload, to show the current step again, and to find out whether a login is in
@@ -381,7 +505,7 @@ export class ServerEmbeddedClient<TStoreOptions = unknown> {
 
       await this.#options.flow.write({ ...current, authSession: step.authSession, next: step.next }, storeOptions, parts);
 
-      return this.#toNext(step.next, step.reason);
+      return this.#toNext(step);
     }
 
     // The authorization code is single use and the flow has nothing left to do. Delete the flow before the
@@ -399,8 +523,14 @@ export class ServerEmbeddedClient<TStoreOptions = unknown> {
     return { status: 'authenticated' };
   }
 
-  #toNext(next: NextAction[], reason: EmbeddedNext['reason']): EmbeddedNext {
-    return { status: 'next', next, ...(reason !== undefined && { reason }) };
+  #toNext({ next, reason, customErrorCode, customErrorMessage }: EmbeddedNextStep): EmbeddedNext {
+    return {
+      status: 'next',
+      next,
+      ...(reason !== undefined && { reason }),
+      ...(customErrorCode !== undefined && { customErrorCode }),
+      ...(customErrorMessage !== undefined && { customErrorMessage }),
+    };
   }
 
   /**

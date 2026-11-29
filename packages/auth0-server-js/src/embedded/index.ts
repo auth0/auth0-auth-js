@@ -5,6 +5,8 @@ export type {
   EmbeddedVerifyOtpInput,
   EmbeddedVerifyPasswordInput,
   EmbeddedChallengeInput,
+  EmbeddedChallengePhoneInput,
+  EmbeddedConfirmSignupInput,
   EmbeddedNext,
   EmbeddedAuthenticated,
   EmbeddedResult,
