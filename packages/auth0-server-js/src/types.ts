@@ -107,15 +107,17 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
   transactionIdentifier?: string;
   stateIdentifier?: string;
   /**
-   * When `true`, each interactive login generates a unique OAuth `state` value and stores the
-   * transaction under `${transactionIdentifier}${state}` (identifier owns its separator). This
-   * allows multiple concurrent in-flight logins (e.g. multiple browser tabs) without each
-   * overwriting the previous transaction cookie. A passwordless magic link, which always carries
-   * a `state`, is stored the same way. The link-user and unlink-user flows carry no `state` and
-   * keep using `transactionIdentifier` as is.
+   * When `true`, each interactive login and passwordless magic link keeps its transaction under
+   * `${transactionIdentifier}${state}` (the identifier owns its separator), so concurrent logins, for
+   * example in several browser tabs, don't overwrite one another. The link-user and unlink-user flows
+   * carry no `state` and keep using `transactionIdentifier` as is.
    *
-   * The generated `state` is embedded in the authorization URL, carried in the transaction, and
-   * validated on callback so a mismatched or forged state is rejected.
+   * With the flag on, every interactive login sends a random `state`, which replaces any
+   * `authorizationParams.state`, and checks it on the callback. `CookieTransactionStore` keeps the
+   * state-scoped cookies of one `transactionIdentifier` under 3,500 bytes, deleting the oldest first, and
+   * a failed callback deletes its transaction. A transaction started before the flag was turned on still
+   * completes. With the flag off, logins behave as before: no `state` is generated, and a failed callback
+   * leaves its transaction.
    *
    * @default false
    */
@@ -467,17 +469,19 @@ export interface TransactionData {
    */
   organization?: string;
   /**
-   * OAuth `state` for this transaction. Present for an interactive login only when
-   * `enableParallelTransactions` is on, and always for a passwordless magic link. Used to reconstruct
-   * the state-scoped cookie identifier (`${transactionIdentifier}${state}`) and as the `expectedState`
-   * for the token exchange.
+   * OAuth `state` for this transaction, sent in the authorize request and checked as the `expectedState` of
+   * the token exchange. A passwordless magic link always has one. An interactive login has one only with
+   * `enableParallelTransactions`, which also scopes the identifier with it (`${transactionIdentifier}${state}`).
+   * Absent on link-user and unlink-user transactions.
    */
   state?: string;
   /**
    * Unix timestamp (seconds) after which the entry can no longer be used. Set on passkey
    * transactions, which live only as long as the Auth0 auth session. `CookieTransactionStore`
    * lets the cookie expire at this time (never later than its usual hour), and a custom store
-   * should not keep the entry longer either. Absent on redirect-login transactions.
+   * should not keep the entry longer either. With `enableParallelTransactions`, also set on login and
+   * magic-link transactions (an hour after they start), so a custom store can drop abandoned ones.
+   * Otherwise absent on redirect-login transactions.
    */
   expiresAt?: number;
   /**
@@ -913,7 +917,7 @@ export interface RevokeRefreshTokenOptions {
  * `state` and `strategy` work as in `BuildLogoutUrlOptions` from `@auth0/auth0-auth-js`. The SDK takes the hint from
  * the session, so `idTokenHint` and `logoutHint` can't be passed; choose which one it sends with `hint`.
  */
-export interface LogoutOptions extends Omit<BuildLogoutUrlOptions, 'idTokenHint' | 'logoutHint'> {
+export interface LogoutOptions extends Pick<BuildLogoutUrlOptions, 'returnTo' | 'state' | 'strategy'> {
   /**
    * When true, terminates the upstream identity provider session via federated logout.
    * Required for Enterprise Connect to end the enterprise IdP session.
@@ -923,16 +927,19 @@ export interface LogoutOptions extends Omit<BuildLogoutUrlOptions, 'idTokenHint'
    * The hint that the SDK takes from the session and adds to the logout URL, so Auth0 can skip the logout
    * confirmation prompt.
    *
-   * - `'id_token_hint'` (default): sends the session's ID token as `id_token_hint`, but only when the token has a
-   *   `sid` claim and was issued to this application. Otherwise the SDK sends the session's `sid` as `logout_hint`,
-   *   when it knows it. When it knows no `sid` (a passkey or passwordless login gives an ID token without one), it
-   *   sends the ID token issued to this application anyway.
+   * - `'none'` (default): sends no hint, so Auth0 asks the user to confirm the logout. Any other value does the same.
+   * - `'id_token_hint'`: sends the session's ID token as `id_token_hint`, but only when the token has a `sid`
+   *   claim and was issued to this application. Otherwise the SDK sends the session's `sid` as `logout_hint`,
+   *   when it knows it.
    * - `'logout_hint'`: sends the session's `sid` as `logout_hint`. Use it to keep the ID token, which carries the
    *   user's profile claims, out of the URL. It also keeps the URL short.
-   * - `'none'`: sends no hint, so Auth0 asks the user to confirm the logout. Any other value does the same.
    *
    * The SDK sends one hint at most. It sends none when there is no session, when the session belongs to another
-   * Auth0 domain, or when it has neither a `sid` nor an ID token issued to this application.
+   * Auth0 domain, or when it knows no `sid`: a passkey or passwordless login gives an ID token without one, and an
+   * ID token without a `sid` names no session, so Auth0 asks the user instead.
+   *
+   * Only pass a hint when your own route has checked that the user triggered the logout. Code that can't check, like a
+   * logout route built into a framework, should keep the default.
    *
    * Hints are only used by the RP-Initiated Logout endpoint (`/oidc/logout`), not by `/v2/logout`. Enterprise
    * Connect keeps no session in the SDK, so it sends no hint either.
@@ -941,7 +948,7 @@ export interface LogoutOptions extends Omit<BuildLogoutUrlOptions, 'idTokenHint'
    * that redirects to the logout URL.
    *
    * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-server-js/EXAMPLES.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
-   * @default 'id_token_hint'
+   * @default 'none'
    */
   hint?: 'id_token_hint' | 'logout_hint' | 'none';
 }
@@ -1022,8 +1029,13 @@ export interface SessionStore<TStoreOptions> {
    * It must not create the row. That is what lets the SDK skip a rolling-session write when a
    * logout (or a back-channel logout) has already deleted the session, instead of bringing it back.
    * Implement it as one conditional write, for example `UPDATE ... WHERE id = ?` and a check of the
-   * affected row count, or Redis `SET key value XX`. A `get()` followed by a `set()` inside `update()`
-   * leaves the gap described below.
+   * matched row count, or Redis `SET key value XX EX <seconds>`. A `get()` followed by a `set()` inside
+   * `update()` leaves the gap described below.
+   *
+   * Like `set()`, it must renew the session's expiry, or an active session expires in the store while
+   * its cookie is still extended. Plain Redis `SET key value XX` removes the key's TTL, so pass the new
+   * one with `EX`. Resolve `true` for a matched row even when its data did not change:
+   * with MongoDB, check `matchedCount`, not `modifiedCount`, which is `0` for an unchanged document.
    *
    * The SDK calls it only when it saves an existing session, such as after a token refresh. A new
    * login always uses `set()`.

@@ -91,11 +91,11 @@ The `AUTH0_LOGOUT_RETURN_URL` is needed to tell Auth0 what URL to redirect back 
 `buildLogoutUrl` also accepts these optional fields:
 
 - `federated`: also log the user out of the upstream identity provider.
-- `idTokenHint` or `logoutHint`: the user's ID token, or the `sid` of their Auth0 session. Without either, Auth0 asks the user to confirm the logout. With one, Auth0 ends the session without asking, so make sure only the user can trigger your logout route.
+- `idTokenHint` or `logoutHint`: the user's ID token, or the `sid` of their Auth0 session. When RP-Initiated Logout is enabled for your tenant, Auth0 asks the user to confirm a logout that carries neither, and ends the session without asking when it carries one. `/v2/logout`, and tenants that turned the prompt off, never ask, so leaving the hint out does not protect a `GET` logout route there. Either way, make sure only the user can trigger your logout route.
 - `state`: an opaque value Auth0 sends back to `returnTo` after logout.
 - `strategy`: which logout endpoint to use, `'auto'` (default), `'oidc'` or `'v2'`.
 
-`/v2/logout` doesn't take `idTokenHint`, `logoutHint` or `state`, so they're left out of that URL. Read more in [Skipping the logout confirmation prompt](./examples/logout.md#skipping-the-logout-confirmation-prompt) and [Choosing the logout endpoint](./examples/logout.md#choosing-the-logout-endpoint).
+`/v2/logout` doesn't take `idTokenHint`, `logoutHint` or `state`, so they're left out of that URL. Read more in [Skipping the logout confirmation prompt](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#skipping-the-logout-confirmation-prompt) and [Choosing the logout endpoint](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#choosing-the-logout-endpoint).
 
 ### 5. Token Exchange
 
@@ -222,13 +222,16 @@ The SDK supports Resource Owner Password Grant (ROPG) for scenarios where users 
 const tokenResponse = await authClient.getTokenByPassword({
   username: 'user@example.com',
   password: 'password123',
-  realm: 'Username-Password-Authentication', // Optional: database connection name
+  realm: 'Username-Password-Authentication', // Optional: database connection name (uses the password-realm grant)
   audience: 'https://api.example.com',        // Optional: API identifier
   scope: 'openid profile email',              // Optional: requested scopes
 });
 
 console.log('Access token:', tokenResponse.accessToken);
 ```
+
+> [!NOTE]
+> When `realm` is set, the SDK uses the `http://auth0.com/oauth/grant-type/password-realm` grant type, which your application must have enabled. Without `realm`, the `password` grant type is used and Auth0 authenticates against your tenant's default directory.
 
 For server-side applications, you can pass the end-user's IP address for brute-force protection:
 

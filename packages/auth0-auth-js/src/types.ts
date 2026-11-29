@@ -232,10 +232,16 @@ export interface BuildAuthorizationUrlOptions {
    */
   authorizationParams?: AuthorizationParameters;
   /**
-   * An anti-forgery `state` value to embed in the authorization request. When provided, it is
-   * added to the authorize parameters and echoed back on the callback; validate it at the token
-   * exchange via {@link TokenByCodeOptions.expectedState}. When omitted, no `state` is sent (the
-   * default; PKCE alone covers CSRF for the authorization-code flow).
+   * An optional anti-forgery `state` value to embed in the authorization request, as a check in
+   * addition to PKCE. Use an unpredictable value that is new for every login, for example
+   * `crypto.randomUUID()`, and keep it for the browser that started the login, together with the
+   * `codeVerifier`. A fixed or guessable `state` gives no protection. Auth0 sends it back on the
+   * callback; pass the same value as {@link TokenByCodeOptions.expectedState} to `getTokenByCode`,
+   * which then rejects a callback that carries another `state`.
+   *
+   * When both this and `authorizationParams.state` are set, this one is sent. When this is omitted or
+   * an empty string, it adds no `state`: a `state` in `authorizationParams` is then sent as is, and
+   * without one no `state` is sent and PKCE alone binds the callback to the request, as before.
    */
   state?: string;
 }
@@ -386,10 +392,13 @@ export interface TokenByPasswordOptions {
   /**
    * The realm to use for the authentication request.
    * 
-   * Specifies which database connection or identity provider to authenticate against
-   * when using the password-realm grant type. This is useful when your tenant has
-   * multiple database connections and you need to authenticate against a specific one
-   * instead of using the tenant's default directory.
+   * Specifies which database connection or identity provider to authenticate against.
+   * This is useful when your tenant has multiple database connections and you need to
+   * authenticate against a specific one instead of using the tenant's default directory.
+   *
+   * When set, the SDK sends the `http://auth0.com/oauth/grant-type/password-realm` grant type,
+   * so the application must have that grant type enabled. When omitted (or empty), the plain
+   * `password` grant type is sent and Auth0 authenticates against the tenant's default directory.
    * 
    * @see {@link https://auth0.com/docs/api/authentication/resource-owner-password-flow/get-token Resource Owner Password Flow}
    * @see {@link https://auth0.com/docs/authenticate/database-connections Database Connections}
@@ -480,7 +489,8 @@ export interface TokenByCodeOptions {
    * login was started. When provided, it is validated against the `state` returned on the callback
    * URL (anti-forgery binding). When omitted, `openid-client` expects no `state` on the response —
    * this is the default and matches flows that send no `state`. If a `state` was sent on the
-   * request, this MUST be provided, or the exchange is rejected.
+   * request, this MUST be provided, or the exchange is rejected. An empty string counts as omitted,
+   * matching {@link BuildAuthorizationUrlOptions.state}, which sends no `state` for it.
    */
   expectedState?: string;
   /**

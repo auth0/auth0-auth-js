@@ -71,7 +71,13 @@ import {
   TokenResponse,
 } from '@auth0/auth0-auth-js';
 import type { BuildLogoutUrlOptions, RequestOptions } from '@auth0/auth0-auth-js';
-import { compareScopes, digestAnonymousSessionToken, ensureOpenIdScope, resolveAudience } from './utils.js';
+import {
+  compareScopes,
+  digestAnonymousSessionToken,
+  ensureOpenIdScope,
+  isGeneratedState,
+  resolveAudience,
+} from './utils.js';
 import { decodeJwt } from 'jose';
 import type {
   AuthClientOptions,
@@ -123,6 +129,9 @@ const ID_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:id_token';
 const SESSION_TRANSFER_TOKEN_TYPE = 'urn:auth0:params:oauth:token-type:session_transfer_token';
 const SUBJECT_TYPE_ACCESS_TOKEN = 'urn:ietf:params:oauth:token-type:access_token';
 
+// How long a login or magic-link transaction can be completed, in seconds. Same as the transaction cookie lifetime.
+const TRANSACTION_LIFETIME = 60 * 60;
+
 // A small skew so an ID token about to expire is treated as expired and refreshed, rather than
 // being sent as an actor token and rejected by the server on its `exp` check.
 const ID_TOKEN_EXPIRY_SKEW_SECONDS = 30;
@@ -150,12 +159,10 @@ const isTokenExpired = (token: string): boolean => {
   }
 };
 
-// The hint that `logout()` is asked to send. `'none'` sends none, and so does a value that is not a known hint, which
-// a JavaScript caller can pass: the confirmation prompt then stays, instead of being skipped by accident.
-const hintToSend = (hint: LogoutOptions['hint']): 'id_token_hint' | 'logout_hint' | undefined => {
-  const value = hint ?? 'id_token_hint';
-  return value === 'id_token_hint' || value === 'logout_hint' ? value : undefined;
-};
+// The hint that `logout()` is asked to send. No hint is the default, as is `'none'` and a value that is not a known
+// hint, which a JavaScript caller can pass: the confirmation prompt then stays, instead of being skipped by accident.
+const hintToSend = (hint: LogoutOptions['hint']): 'id_token_hint' | 'logout_hint' | undefined =>
+  hint === 'id_token_hint' || hint === 'logout_hint' ? hint : undefined;
 
 // Reads the claims that decide which logout hint to send from the ID token stored in the session. The token is not
 // verified: it only picks the hint, and Auth0 verifies the hint it receives.
@@ -171,8 +178,8 @@ const readLogoutHintClaims = (idToken: string): { sid?: string; aud?: string | s
 // Chooses the hint that lets Auth0 skip the confirmation prompt. The `sid` names the Auth0 session that a hint
 // belongs to, so the ID token is sent first when it has a `sid` and was issued to this application. Otherwise the
 // `sid` of the session is sent as `logout_hint`. When no `sid` is known at all (logins through a grant, such as a
-// passkey or passwordless login, give an ID token without one), the ID token issued to this application is still
-// sent: it is the only hint left.
+// passkey or passwordless login, give an ID token without one), no hint is sent and Auth0 asks the user: an ID token
+// without a `sid` names no session.
 const selectLogoutHint = (
   hint: 'id_token_hint' | 'logout_hint',
   stateData: StateData | undefined,
@@ -194,11 +201,7 @@ const selectLogoutHint = (
   const storedSid = stateData.internal?.sid;
   const sessionId = claims.sid ?? (typeof storedSid === 'string' && storedSid ? storedSid : undefined);
 
-  if (sessionId) {
-    return { logoutHint: sessionId };
-  }
-
-  return sendIdToken ? { idTokenHint: idToken } : {};
+  return sessionId ? { logoutHint: sessionId } : {};
 };
 
 /** @category Getting Started */
@@ -585,12 +588,44 @@ export class ServerClient<TStoreOptions = unknown> {
    * here, so a consumer passing `transactionIdentifier: "__txn_"` gets `__txn_<state>` and single
    * mode stays `__txn_`. Otherwise (flag off, or no `state`), the fixed `#transactionStoreIdentifier`
    * is used verbatim — preserving today's behavior exactly.
+   *
+   * On a callback the `state` comes from the URL, so it is attacker-controlled. The SDK only ever
+   * generates a UUID, so any other `state` throws `MissingTransactionError` before it can become part
+   * of a cookie name or store key.
    */
   #txnIdentifier(state: string | null | undefined): string {
     if (this.#enableParallelTransactions && state) {
+      if (!isGeneratedState(state)) {
+        throw new MissingTransactionError();
+      }
       return `${this.#transactionStoreIdentifier}${state}`;
     }
     return this.#transactionStoreIdentifier;
+  }
+
+  /**
+   * Finds the transaction for a callback, and the identifier it is kept under.
+   *
+   * With `enableParallelTransactions` on, a transaction started before the flag was turned on is still kept
+   * under the fixed identifier. It is used when it stored the callback's own `state`, so a callback can only
+   * complete, or clean up, the transaction it belongs to.
+   */
+  async #getTransaction(
+    state: string | null,
+    storeOptions?: TStoreOptions
+  ): Promise<{ identifier: string; transactionData: TransactionData | undefined }> {
+    const identifier = this.#txnIdentifier(state);
+    const transactionData = await this.#transactionStore.get(identifier, storeOptions);
+
+    if (transactionData || identifier === this.#transactionStoreIdentifier) {
+      return { identifier, transactionData };
+    }
+
+    const fixed = await this.#transactionStore.get(this.#transactionStoreIdentifier, storeOptions);
+    return {
+      identifier: this.#transactionStoreIdentifier,
+      transactionData: fixed && fixed.state === state ? fixed : undefined,
+    };
   }
 
   async #isSessionForCurrentDomain(stateData: StateData, storeOptions?: TStoreOptions): Promise<boolean> {
@@ -781,10 +816,10 @@ export class ServerClient<TStoreOptions = unknown> {
       throw new OrganizationValidationError('organization must not be blank');
     }
 
-    // Generate an anti-forgery `state` only in parallel mode. It is embedded in the authorize URL
-    // (so it round-trips back on the callback), scopes the transaction cookie name, and is validated
-    // as `expectedState` at the token exchange. In single-cookie mode no `state` is sent — PKCE alone
-    // covers CSRF, exactly as today.
+    // Only with `enableParallelTransactions`: an anti-forgery `state`, in addition to PKCE. It is sent in the
+    // authorize request, scopes the transaction's identifier, so concurrent logins don't overwrite one another,
+    // and is checked as `expectedState` at the token exchange. Without the flag no `state` is generated, and
+    // the authorize request and the callback check stay as they were.
     const state = this.#enableParallelTransactions ? crypto.randomUUID() : undefined;
 
     const domain = await this.#resolveDomain(storeOptions);
@@ -854,6 +889,8 @@ export class ServerClient<TStoreOptions = unknown> {
 
     if (state) {
       transactionState.state = state;
+      // Each login keeps its own entry, so a custom store needs to know when it can drop an abandoned one.
+      transactionState.expiresAt = Math.floor(Date.now() / 1000) + TRANSACTION_LIFETIME;
     }
 
     if (anonymousSessionRef) {
@@ -873,8 +910,11 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code-for-token exchange.
    * @param options Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteInteractiveLoginOptions}.
    *
-   * @throws {MissingTransactionError} When no transaction was found.
-   * @throws {TokenByCodeError} If there was an issue requesting the access token, or the ID token's `auth_time` does not satisfy the `max_age` sent at login.
+   * @throws {MissingTransactionError} When no transaction was found. With `enableParallelTransactions`, that
+   *   includes a callback whose `state` is missing, malformed or belongs to no stored transaction.
+   * @throws {TokenByCodeError} If there was an issue requesting the access token, or the ID token's `auth_time` does
+   *   not satisfy the `max_age` sent at login. With `enableParallelTransactions`, that includes a callback whose
+   *   `state` is missing or doesn't match the one the login sent, and the transaction is then deleted.
    * @throws {OrganizationValidationError} When an organization was requested at login and the returned ID token's organization claim is missing or does not match; nothing is persisted.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. Also in Enterprise Connect mode.
    * Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
@@ -908,35 +948,45 @@ export class ServerClient<TStoreOptions = unknown> {
     sessionExpiresAt?: number;
     anonymousSessionLinked?: boolean;
   }> {
-    // In parallel mode the transaction cookie is state-scoped, so resolve the identifier from the
-    // callback's `state`. When the flag is off (or no `state` is present — e.g. the shared
-    // link/unlink callback path, which sends none), this resolves to the fixed identifier, matching
-    // where the transaction was written.
+    // With `enableParallelTransactions` the transaction is kept under its `state`, so the callback's `state`
+    // finds it. Without it, or for the link/unlink callbacks, which carry no `state`, it is the fixed identifier.
     const oauthState = url.searchParams.get('state');
-    const transactionIdentifier = this.#txnIdentifier(oauthState);
-    const transactionData = await this.#transactionStore.get(transactionIdentifier, storeOptions);
+    const { identifier: transactionIdentifier, transactionData } = await this.#getTransaction(oauthState, storeOptions);
 
     if (!transactionData) {
       throw new MissingTransactionError();
     }
 
+    // Only with `enableParallelTransactions`, where the login sent a `state`: a callback with another one, or
+    // none, is rejected. Without the flag no `state` was sent, so none is expected back, as before. Link/unlink
+    // and logins started before the flag was turned on have none either.
+    const expectedState =
+      this.#enableParallelTransactions && typeof transactionData.state === 'string' ? transactionData.state : undefined;
     const domain = transactionData.domain ?? (await this.#resolveDomain(storeOptions));
     const authClient = this.#getAuthClient(domain);
-    const tokenEndpointResponse = await authClient.getTokenByCode(url, {
-      // TransactionData.codeVerifier is optional only to accommodate magic-link transactions.
-      codeVerifier: transactionData.codeVerifier!,
-      organization: transactionData.organization,
-      maxAge: transactionData.maxAge,
-      // Only set in parallel mode, where `startInteractiveLogin` actually sent a `state`; this
-      // re-enables openid-client's anti-forgery check. When the flag is off we never send a
-      // `state`, so this stays undefined ("expect none back") — forwarding a stored `state` here
-      // would wrongly reject a stateless callback. The shared link/unlink path stores no `state`,
-      // so it also resolves to undefined even with the flag on.
-      expectedState:
-        this.#enableParallelTransactions && typeof transactionData.state === 'string'
-          ? transactionData.state
-          : undefined,
-    }, requestOptions);
+    let tokenEndpointResponse: TokenResponse;
+    try {
+      tokenEndpointResponse = await authClient.getTokenByCode(url, {
+        // TransactionData.codeVerifier is optional only to accommodate magic-link transactions.
+        codeVerifier: transactionData.codeVerifier!,
+        organization: transactionData.organization,
+        maxAge: transactionData.maxAge,
+        expectedState,
+      }, requestOptions);
+    } catch (e) {
+      // With `enableParallelTransactions`, a failed callback can't be completed again, so its transaction is
+      // deleted rather than left until it expires. Only its own, though. Without the flag, the fixed identifier
+      // holds the latest login, and nothing tells whose callback this is, so it is left as before: a callback
+      // from an earlier login (another tab) must not delete a newer one.
+      if (this.#enableParallelTransactions && (expectedState === undefined || oauthState === expectedState)) {
+        try {
+          await this.#transactionStore.delete(transactionIdentifier, storeOptions);
+        } catch {
+          // Best effort: the exchange error is the one the caller needs.
+        }
+      }
+      throw e;
+    }
 
     // The transaction (and its code_verifier) is single-use and spent once the code is exchanged.
     // Delete it now — before applySessionExpiryAtLogin, which can throw the session_expiry lockout
@@ -1347,6 +1397,9 @@ export class ServerClient<TStoreOptions = unknown> {
       domain,
       state,
     };
+    if (this.#enableParallelTransactions) {
+      transactionState.expiresAt = Math.floor(Date.now() / 1000) + TRANSACTION_LIFETIME;
+    }
 
     // A magic link always carries a `state`, so in parallel mode its transaction is state-scoped like an
     // interactive login's, and concurrent magic links do not overwrite one another.
@@ -1488,9 +1541,12 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
    * @throws {MissingTransactionError} If no magic-link transaction was found. With `enableParallelTransactions`
-   *   on, this includes a callback whose `state` has no stored transaction.
-   * @throws {PasswordlessVerifyError} If the returned `state` is missing or does not match.
-   * @throws {TokenByCodeError} If the token exchange fails.
+   *   on, the transaction is looked up by the callback's `state`, so a callback whose `state` is missing,
+   *   malformed or unknown throws this instead of `PasswordlessVerifyError`.
+   * @throws {PasswordlessVerifyError} If the returned `state` is missing or does not match the stored one. With
+   *   `enableParallelTransactions` on, only when a transaction was found under the fixed identifier.
+   * @throws {TokenByCodeError} If the token exchange fails. With `enableParallelTransactions`, the transaction is
+   *   then deleted.
    * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted, and the
    * transaction is not deleted (as for any error before the session is saved; its code is already spent).
    *
@@ -1507,12 +1563,13 @@ export class ServerClient<TStoreOptions = unknown> {
     requestOptions?: RequestOptions,
     loginOptions?: CompleteLoginOptions
   ): Promise<CompletePasswordlessResult> {
-    // In parallel mode the transaction is state-scoped, so resolve the identifier from the callback's
-    // `state`, as completeInteractiveLogin does. When the flag is off (or no `state` is present), this
-    // resolves to the fixed identifier, and the state check below still rejects the callback.
+    // With `enableParallelTransactions` the transaction is kept under its `state`, as for completeInteractiveLogin.
+    // Without it (or with no `state` on the callback) it is the fixed identifier, and the check below rejects it.
     const returnedState = url.searchParams.get('state');
-    const transactionIdentifier = this.#txnIdentifier(returnedState);
-    const transactionData = await this.#transactionStore.get(transactionIdentifier, storeOptions);
+    const { identifier: transactionIdentifier, transactionData } = await this.#getTransaction(
+      returnedState,
+      storeOptions
+    );
 
     if (!transactionData) {
       throw new MissingTransactionError();
@@ -1533,7 +1590,21 @@ export class ServerClient<TStoreOptions = unknown> {
     // Belt-and-suspenders: `expectedState` is re-validated inside getTokenByMagicLinkCode
     // (openid-client's anti-forgery binding). This is intentionally redundant with the
     // manual check above — do not remove one without auditing the other.
-    const tokenEndpointResponse = await authClient.getTokenByMagicLinkCode(url, { expectedState }, requestOptions);
+    let tokenEndpointResponse: TokenResponse;
+    try {
+      tokenEndpointResponse = await authClient.getTokenByMagicLinkCode(url, { expectedState }, requestOptions);
+    } catch (e) {
+      // As in completeInteractiveLogin: with `enableParallelTransactions`, a failed callback can't be completed
+      // again, so its transaction goes. Without the flag it is left, as before.
+      if (this.#enableParallelTransactions) {
+        try {
+          await this.#transactionStore.delete(transactionIdentifier, storeOptions);
+        } catch {
+          // Best effort: the exchange error is the one the caller needs.
+        }
+      }
+      throw e;
+    }
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
@@ -2231,13 +2302,12 @@ export class ServerClient<TStoreOptions = unknown> {
    * Anonymous access tokens already handed out stay valid until they expire; there is no
    * anonymous session to revoke them against.
    *
-   * The returned URL carries a hint that lets Auth0 end its session without asking the user to
-   * confirm the logout. By default this is the session's ID token, sent as `id_token_hint` when
-   * it has a `sid` claim and was issued to this application. Otherwise the session's `sid` is sent
-   * as `logout_hint`, when it is known. When no `sid` is known, the ID token issued to this
-   * application is sent as `id_token_hint` anyway. Set `hint` to `'logout_hint'` to always send the `sid`, or
-   * to `'none'` to send no hint. The SDK reads the session before it clears it, because the hint
-   * comes from it. In single domain mode a session that can't be read doesn't block the logout:
+   * By default the returned URL carries no hint, so Auth0 asks the user to confirm the logout. Set
+   * `hint` to `'id_token_hint'` to send the session's ID token, when it has a `sid` claim and was
+   * issued to this application, or else the session's `sid` as `logout_hint`. Set it to
+   * `'logout_hint'` to always send the `sid`. When no `sid` is known, no hint is sent. With a hint,
+   * the SDK reads the session before it clears it, because the hint comes from it, and revokes the
+   * refresh token from that same read. In single domain mode a session that can't be read doesn't block the logout:
    * the user is logged out, and Auth0 asks them to confirm. No hint is sent when the session
    * belongs to another Auth0 domain than the logout URL, so a token is never sent to a different
    * tenant. Hints are only used by the RP-Initiated Logout endpoint, not by `/v2/logout`. With a
@@ -2247,6 +2317,9 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param options Options used to configure the logout process.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the token revocation ONLY. Building the logout URL is local string work and issues no request, so nothing here can affect it.
+   * @throws {NotSupportedError} With `strategy: 'oidc'` when the tenant offers no `end_session_endpoint`
+   *   (code `rp_initiated_logout_not_supported_error`). It is thrown after the local session is cleared, so the user
+   *   is logged out of your app but not of Auth0.
    * @returns {URL}
    *
    * @category Login & Logout
@@ -2262,7 +2335,7 @@ export class ServerClient<TStoreOptions = unknown> {
       const authClient = this.#isResolverMode()
         ? this.#getAuthClient(await this.#resolveDomain(storeOptions))
         : this.authClient;
-      // Enterprise Connect keeps no session, so no hint is sent.
+      // Enterprise Connect keeps no session, so no hint is sent. `state` and `strategy` still apply.
       return authClient.buildLogoutUrl(
         this.#toBuildLogoutUrlOptions({ ...options, federated: options.federated ?? true })
       );
@@ -2270,10 +2343,16 @@ export class ServerClient<TStoreOptions = unknown> {
 
 
     if (!this.#isResolverMode()) {
-      // The hint comes from the session, so read it before the session is cleared.
-      const sessionToLogout = hintToSend(options.hint) ? await this.#readStateForLogout(storeOptions) : undefined;
+      // The hint comes from the session, so read it before the session is cleared. When that read works, the refresh
+      // token to revoke comes from it too, so the store is read once, as without a hint.
+      const read = hintToSend(options.hint) ? await this.#readStateForLogout(storeOptions) : undefined;
+      const sessionToLogout = read?.stateData;
       try {
-        await this.revokeRefreshToken({}, storeOptions, requestOptions);
+        if (!read) {
+          await this.revokeRefreshToken({}, storeOptions, requestOptions);
+        } else if (sessionToLogout?.refreshToken) {
+          await this.revokeRefreshToken({ token: sessionToLogout.refreshToken }, storeOptions, requestOptions);
+        }
       } catch {
         // best-effort: revocation failure must not block logout
       }
@@ -2315,10 +2394,11 @@ export class ServerClient<TStoreOptions = unknown> {
   /**
    * Reads the session that is about to be logged out, so the logout URL can carry its hint.
    * Best-effort: a session that can't be read must not block the logout. Auth0 then asks the user to confirm.
+   * Resolves `undefined` only when the read fails, and `{ stateData: undefined }` when there is no session.
    */
-  async #readStateForLogout(storeOptions?: TStoreOptions): Promise<StateData | undefined> {
+  async #readStateForLogout(storeOptions?: TStoreOptions): Promise<{ stateData: StateData | undefined } | undefined> {
     try {
-      return await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
+      return { stateData: await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions) };
     } catch {
       return undefined;
     }
@@ -2745,18 +2825,22 @@ export class ServerClient<TStoreOptions = unknown> {
     // agent session — it does not persist anything about the STT.
     const audience = this.#options.authorizationParams?.audience ?? 'default';
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
-    let updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
-      domain: sessionDomain,
-    });
-
-    // Not wrapped: an error thrown by the hook reaches the caller unchanged, and nothing is saved.
-    if (beforeSessionSaved) {
-      updatedStateData = await beforeSessionSaved(updatedStateData, {
-        idTokenClaims: tokenEndpointResponse.claims as Record<string, unknown> | undefined,
+    // No session now means a logout deleted it during the refresh: do not save a new session, which
+    // would undo the logout. The hook does not run either, since nothing is saved.
+    if (existingStateData) {
+      let updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
+        domain: sessionDomain,
       });
-    }
 
-    await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, storeOptions);
+      // Not wrapped: an error thrown by the hook reaches the caller unchanged, and nothing is saved.
+      if (beforeSessionSaved) {
+        updatedStateData = await beforeSessionSaved(updatedStateData, {
+          idTokenClaims: tokenEndpointResponse.claims as Record<string, unknown> | undefined,
+        });
+      }
+
+      await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, storeOptions);
+    }
 
     return { token: tokenEndpointResponse.idToken, type: ID_TOKEN_TYPE };
   }

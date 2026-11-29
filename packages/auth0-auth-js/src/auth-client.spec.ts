@@ -14,6 +14,7 @@ import { VALID_HTTP_TIMEOUTS, INVALID_HTTP_TIMEOUTS } from './test-utils/http-ti
 import { HTTP_TIMEOUT_MESSAGE, createTimeoutFetch, isValidHttpTimeout } from './request-fetch.js';
 
 const domain = 'auth0.local';
+const PASSWORD_REALM_GRANT_TYPE = 'http://auth0.com/oauth/grant-type/password-realm';
 let accessToken: string;
 let mtlsAccessToken: string;
 let accessTokenWithAudienceAndBindingMessage: string;
@@ -1772,6 +1773,101 @@ test('getTokenByCode - should throw when the returned state does not match expec
   );
 });
 
+test('getTokenByCode - should reject a returned state when no expectedState is passed', async () => {
+  const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+
+  await expect(
+    authClient.getTokenByCode(new URL(`https://${domain}?code=123&state=xyz`), { codeVerifier: 'abc' })
+  ).rejects.toThrowError(expect.objectContaining({ code: 'token_by_code_error' }));
+});
+
+test('state and expectedState - should treat an empty string as unset on both sides', async () => {
+  const authClient = new AuthClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    authorizationParams: { redirect_uri: '/test_redirect_uri' },
+  });
+
+  const { authorizationUrl } = await authClient.buildAuthorizationUrl({ state: '' });
+  expect(authorizationUrl.searchParams.has('state')).toBe(false);
+
+  // The callback for that login carries no `state`, so `expectedState: ''` must not require one, on both paths.
+  const result = await authClient.getTokenByCode(new URL(`https://${domain}?code=123`), {
+    codeVerifier: 'abc',
+    expectedState: '',
+  });
+  expect(result.accessToken).toBe(accessToken);
+
+  const fullResult = await authClient.getTokenByCode(new URL(`https://${domain}?code=123`), {
+    codeVerifier: 'abc',
+    expectedState: '',
+    fullResponse: true,
+  });
+  expect(fullResult.data.accessToken).toBe(accessToken);
+});
+
+test('buildAuthorizationUrl - state wins over authorizationParams.state, and an empty state leaves it as is', async () => {
+  const authClient = new AuthClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    authorizationParams: { redirect_uri: '/test_redirect_uri', state: '<inherited_state>' },
+  });
+
+  const both = await authClient.buildAuthorizationUrl({ state: '<state>' });
+  expect(both.authorizationUrl.searchParams.getAll('state')).toEqual(['<state>']);
+
+  const perCall = await authClient.buildAuthorizationUrl({
+    state: '<state>',
+    authorizationParams: { state: '<per_call_state>' },
+  });
+  expect(perCall.authorizationUrl.searchParams.getAll('state')).toEqual(['<state>']);
+
+  // An empty `state` is the same as omitting it, so the `state` from `authorizationParams` is sent.
+  const empty = await authClient.buildAuthorizationUrl({ state: '' });
+  expect(empty.authorizationUrl.searchParams.getAll('state')).toEqual(['<inherited_state>']);
+});
+
+test('getTokenByCode - should check expectedState on the fullResponse path', async () => {
+  const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+
+  const matching = await authClient.getTokenByCode(new URL(`https://${domain}?code=123&state=xyz`), {
+    codeVerifier: 'abc',
+    expectedState: 'xyz',
+    fullResponse: true,
+  });
+  expect(matching.data.accessToken).toBe(accessToken);
+
+  await expect(
+    authClient.getTokenByCode(new URL(`https://${domain}?code=123&state=tampered`), {
+      codeVerifier: 'abc',
+      expectedState: 'xyz',
+      fullResponse: true,
+    })
+  ).rejects.toThrowError(expect.objectContaining({ code: 'token_by_code_error' }));
+});
+
+test('buildAuthorizationUrl - should send state in the pushed authorization request', async () => {
+  let parBody: URLSearchParams | undefined;
+  server.use(
+    http.post(mockOpenIdConfiguration.pushed_authorization_request_endpoint, async ({ request }) => {
+      parBody = new URLSearchParams(await request.text());
+      return HttpResponse.json({ request_uri: 'request_uri_123', expires_in: 60 }, { status: 201 });
+    })
+  );
+  const authClient = new AuthClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    authorizationParams: { redirect_uri: '/test_redirect_uri' },
+  });
+
+  await authClient.buildAuthorizationUrl({ pushedAuthorizationRequests: true, state: 'state-123' });
+
+  expect(parBody?.get('state')).toBe('state-123');
+});
+
 describe('getTokenByCode - organization validation', () => {
   // Helper: override the token endpoint to return an id_token carrying the given org claims.
   const useOrgTokenHandler = (orgClaims: Record<string, unknown>) => {
@@ -2308,6 +2404,7 @@ test('getTokenByPassword - should include realm parameter', async () => {
     clientSecret: '<client_secret>',
   });
 
+  let capturedGrantType: string | null = null;
   let capturedRealm: string | null = null;
   let capturedUsername: string | null = null;
   let capturedPassword: string | null = null;
@@ -2315,6 +2412,7 @@ test('getTokenByPassword - should include realm parameter', async () => {
   server.use(
     http.post(mockOpenIdConfiguration.token_endpoint, async ({ request }) => {
       const info = await request.formData();
+      capturedGrantType = info.get('grant_type') as string;
       capturedRealm = info.get('realm') as string;
       capturedUsername = info.get('username') as string;
       capturedPassword = info.get('password') as string;
@@ -2337,9 +2435,177 @@ test('getTokenByPassword - should include realm parameter', async () => {
 
   expect(result).toBeDefined();
   expect(result.accessToken).toBe(accessToken);
+  expect(capturedGrantType).toBe(PASSWORD_REALM_GRANT_TYPE);
   expect(capturedRealm).toBe('Username-Password-Authentication');
   expect(capturedUsername).toBe('user@example.com');
   expect(capturedPassword).toBe('password123');
+});
+
+describe('getTokenByPassword - grant type selection', () => {
+  const newAuthClient = () =>
+    new AuthClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+    });
+
+  // Records every request the token endpoint receives and answers with a token.
+  const captureTokenRequests = () => {
+    const requests: { form: FormData; headers: Headers }[] = [];
+
+    server.use(
+      http.post(mockOpenIdConfiguration.token_endpoint, async ({ request }) => {
+        requests.push({ form: await request.formData(), headers: request.headers });
+
+        return HttpResponse.json({
+          access_token: accessToken,
+          id_token: await generateToken(domain, 'user_123', '<client_id>'),
+          expires_in: 60,
+          token_type: 'Bearer',
+          scope: '<scope>',
+        });
+      })
+    );
+
+    return requests;
+  };
+
+  test('should use the password-realm grant when realm is provided and fullResponse is true', async () => {
+    const requests = captureTokenRequests();
+
+    const result = await newAuthClient().getTokenByPassword({
+      username: 'user@example.com',
+      password: 'password123',
+      realm: 'Username-Password-Authentication',
+      fullResponse: true,
+    });
+
+    expect(result.data.accessToken).toBe(accessToken);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.form.get('grant_type')).toBe(PASSWORD_REALM_GRANT_TYPE);
+    expect(requests[0]!.form.get('realm')).toBe('Username-Password-Authentication');
+  });
+
+  test('should use the password grant and not send realm when realm is not provided', async () => {
+    const requests = captureTokenRequests();
+
+    await newAuthClient().getTokenByPassword({
+      username: 'user@example.com',
+      password: 'password123',
+    });
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.form.get('grant_type')).toBe('password');
+    expect(requests[0]!.form.has('realm')).toBe(false);
+  });
+
+  test('should use the password grant and not send realm when realm is an empty string', async () => {
+    const requests = captureTokenRequests();
+
+    await newAuthClient().getTokenByPassword({
+      username: 'user@example.com',
+      password: 'password123',
+      realm: '',
+    });
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.form.get('grant_type')).toBe('password');
+    expect(requests[0]!.form.has('realm')).toBe(false);
+  });
+
+  test('should use the password-realm grant and send auth0-forwarded-for when both are provided', async () => {
+    const requests = captureTokenRequests();
+
+    await newAuthClient().getTokenByPassword({
+      username: 'user@example.com',
+      password: 'password123',
+      realm: 'Username-Password-Authentication',
+      auth0ForwardedFor: '203.0.113.42',
+    });
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.form.get('grant_type')).toBe(PASSWORD_REALM_GRANT_TYPE);
+    expect(requests[0]!.headers.get('auth0-forwarded-for')).toBe('203.0.113.42');
+  });
+
+  test('should surface mfa_required returned for the password-realm grant', async () => {
+    server.use(
+      http.post(mockOpenIdConfiguration.token_endpoint, async ({ request }) => {
+        const info = await request.formData();
+
+        // Only the password-realm grant is challenged, so the test fails if the SDK sends `password`.
+        if (info.get('grant_type') !== PASSWORD_REALM_GRANT_TYPE) {
+          return HttpResponse.json({
+            access_token: accessToken,
+            expires_in: 60,
+            token_type: 'Bearer',
+          });
+        }
+
+        return HttpResponse.json(
+          {
+            error: 'mfa_required',
+            error_description: 'MFA required.',
+            mfa_token: '<mfa_token>',
+            mfa_requirements: { challenge: [{ type: 'otp' }] },
+          },
+          { status: 403 }
+        );
+      })
+    );
+
+    const error = await newAuthClient()
+      .getTokenByPassword({
+        username: 'user@example.com',
+        password: 'password123',
+        realm: 'Username-Password-Authentication',
+      })
+      .catch((e: unknown) => e);
+
+    expect(isMfaRequiredError(error)).toBe(true);
+    if (isMfaRequiredError(error)) {
+      expect(error.cause.mfa_token).toBe('<mfa_token>');
+    }
+  });
+
+  test('should throw TokenByPasswordError when the password-realm grant is rejected', async () => {
+    server.use(
+      http.post(mockOpenIdConfiguration.token_endpoint, async ({ request }) => {
+        const info = await request.formData();
+
+        // Only the password-realm grant is rejected, so the test fails if the SDK sends `password`.
+        if (info.get('grant_type') !== PASSWORD_REALM_GRANT_TYPE) {
+          return HttpResponse.json({
+            access_token: accessToken,
+            expires_in: 60,
+            token_type: 'Bearer',
+          });
+        }
+
+        return HttpResponse.json(
+          {
+            error: 'unauthorized_client',
+            error_description: `Grant type '${PASSWORD_REALM_GRANT_TYPE}' not allowed for the client.`,
+          },
+          { status: 403 }
+        );
+      })
+    );
+
+    await expect(
+      newAuthClient().getTokenByPassword({
+        username: 'user@example.com',
+        password: 'password123',
+        realm: 'Username-Password-Authentication',
+      })
+    ).rejects.toThrowError(
+      expect.objectContaining({
+        code: 'token_by_password_error',
+        statusCode: 403,
+        cause: expect.objectContaining({ error: 'unauthorized_client' }),
+      })
+    );
+  });
 });
 
 test('getTokenByPassword - should throw when authentication failed', async () => {
@@ -2905,11 +3171,16 @@ describe('buildLogoutUrl - hints, state and strategy', () => {
   test("strategy 'v2' uses /v2/logout even when the tenant offers end_session_endpoint", async () => {
     const { authClient, logoutDomain } = clientFor({ endSessionEndpoint: true });
 
-    const url = await authClient.buildLogoutUrl({ returnTo: '/test_return_to', strategy: 'v2', ...hints });
+    const url = await authClient.buildLogoutUrl({
+      returnTo: '/test_return_to',
+      strategy: 'v2',
+      federated: true,
+      ...hints,
+    });
 
     expect(url.host).toBe(logoutDomain);
     expect(url.pathname).toBe('/v2/logout');
-    expect([...url.searchParams.keys()].sort()).toEqual(['client_id', 'returnTo']);
+    expect([...url.searchParams.keys()].sort()).toEqual(['client_id', 'federated', 'returnTo']);
   });
 
   test("strategy 'oidc' throws NotSupportedError when the tenant has no end_session_endpoint", async () => {
@@ -2926,9 +3197,25 @@ describe('buildLogoutUrl - hints, state and strategy', () => {
   test("strategy 'oidc' uses end_session_endpoint when the tenant offers it", async () => {
     const { authClient } = clientFor({ endSessionEndpoint: true });
 
-    const url = await authClient.buildLogoutUrl({ returnTo: '/test_return_to', strategy: 'oidc' });
+    const url = await authClient.buildLogoutUrl({
+      returnTo: '/test_return_to',
+      strategy: 'oidc',
+      federated: true,
+      ...hints,
+    });
 
     expect(url.pathname).toBe('/logout');
+    expect([...url.searchParams.keys()].sort()).toEqual([
+      'client_id',
+      'federated',
+      'id_token_hint',
+      'logout_hint',
+      'post_logout_redirect_uri',
+      'state',
+    ]);
+    expect(url.searchParams.get('id_token_hint')).toBe(hints.idTokenHint);
+    expect(url.searchParams.get('logout_hint')).toBe(hints.logoutHint);
+    expect(url.searchParams.get('state')).toBe(hints.state);
   });
 
   test.each([true, false])(

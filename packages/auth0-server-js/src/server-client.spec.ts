@@ -1,5 +1,6 @@
 import { expect, test, afterAll, afterEach, beforeAll, beforeEach, vi, describe } from 'vitest';
 import { ServerClient } from './server-client.js';
+import { NotSupportedError as PublicNotSupportedError, NotSupportedErrorCode as PublicNotSupportedErrorCode } from './index.js';
 import {
   InvalidConfigurationError,
   MissingRequiredArgumentError,
@@ -7,7 +8,7 @@ import {
   MissingTransactionError,
   SessionExpiredError,
 } from './errors.js';
-import { AuthClient, TokenResponse, TokenForConnectionError, TokenRevocationError, TokenByRefreshTokenError, TokenExchangeError, isMfaRequiredError, OrganizationValidationError, EnterpriseConnectNotSupportedError } from '@auth0/auth0-auth-js';
+import { AuthClient, TokenByCodeError, TokenResponse, TokenForConnectionError, TokenRevocationError, TokenByRefreshTokenError, TokenExchangeError, isMfaRequiredError, OrganizationValidationError, EnterpriseConnectNotSupportedError } from '@auth0/auth0-auth-js';
 
 import * as Auth0AuthJs from '@auth0/auth0-auth-js';
 
@@ -1953,19 +1954,30 @@ describe('enableParallelTransactions', () => {
     expect(state1).not.toBe(state2);
   });
 
-  test('startInteractiveLogin - does not embed state when disabled (default)', async () => {
+  test('startInteractiveLogin - sends no state when disabled (default), as before', async () => {
+    const transactionStore = new DefaultTransactionStore({ secret });
     const serverClient = new ServerClient({
       domain,
       clientId: '<client_id>',
       clientSecret: '<client_secret>',
       stateStore: new DefaultStateStore({ secret }),
-      transactionStore: new DefaultTransactionStore({ secret }),
+      transactionStore,
       authorizationParams: { redirect_uri: '/test_redirect_uri' },
     });
 
     const url = await serverClient.startInteractiveLogin();
+    expect(url.searchParams.has('state')).toBe(false);
+    const transaction = await transactionStore.get('__a0_tx');
+    expect(transaction).not.toHaveProperty('state');
+    expect(transaction).not.toHaveProperty('expiresAt');
 
-    expect(url.searchParams.get('state')).toBeNull();
+    // A callback without a state completes the login, as before.
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+    await expect(transactionStore.get('__a0_tx')).resolves.toBeUndefined();
+
+    // An `authorizationParams.state` is sent as is.
+    const custom = await serverClient.startInteractiveLogin({ authorizationParams: { state: 'custom-state' } });
+    expect(custom.searchParams.getAll('state')).toEqual(['custom-state']);
   });
 
   test('completeInteractiveLogin - routes concurrent logins by state and cleans up only its own transaction', async () => {
@@ -1993,7 +2005,7 @@ describe('enableParallelTransactions', () => {
     await serverClient.startInteractiveLogin();
 
     await expect(
-      serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123&state=does-not-exist`))
+      serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123&state=${crypto.randomUUID()}`))
     ).rejects.toThrow(MissingTransactionError);
   });
 
@@ -2022,6 +2034,131 @@ describe('enableParallelTransactions', () => {
     } finally {
       getTokenByCodeSpy.mockRestore();
     }
+  });
+
+  test('completeInteractiveLogin - a callback without state looks up the fixed identifier, so a parallel login is not found', async () => {
+    const serverClient = makeParallelClient();
+    await serverClient.startInteractiveLogin();
+
+    await expect(serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`))).rejects.toThrow(
+      MissingTransactionError
+    );
+  });
+
+  test('completeInteractiveLogin - a login started before the flag was turned on still completes, and only without a state', async () => {
+    const stores = { stateStore: new DefaultStateStore({ secret }), transactionStore: new DefaultTransactionStore({ secret }) };
+    const options = { domain, clientId: '<client_id>', clientSecret: '<client_secret>', authorizationParams: { redirect_uri: '/test_redirect_uri' } };
+    const url = await new ServerClient({ ...options, ...stores }).startInteractiveLogin();
+    expect(url.searchParams.has('state')).toBe(false);
+    const after = new ServerClient({ ...options, ...stores, enableParallelTransactions: true });
+
+    // A callback with a state looks under that state, and does not use the transaction under the fixed identifier.
+    await expect(
+      after.completeInteractiveLogin(new URL(`https://${domain}?code=123&state=${crypto.randomUUID()}`))
+    ).rejects.toThrow(MissingTransactionError);
+    await expect(stores.transactionStore.get('__a0_tx')).resolves.toBeDefined();
+
+    // The login sent no state, so its callback carries none and finds the transaction directly.
+    await after.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+    await expect(stores.transactionStore.get('__a0_tx')).resolves.toBeUndefined();
+  });
+
+  test('completeInteractiveLogin - a login started with the flag on is not found once the flag is off', async () => {
+    const stores = { stateStore: new DefaultStateStore({ secret }), transactionStore: new DefaultTransactionStore({ secret }) };
+    const options = { domain, clientId: '<client_id>', clientSecret: '<client_secret>', authorizationParams: { redirect_uri: '/test_redirect_uri' } };
+    const url = await new ServerClient({ ...options, ...stores, enableParallelTransactions: true }).startInteractiveLogin();
+    const state = url.searchParams.get('state')!;
+
+    await expect(
+      new ServerClient({ ...options, ...stores }).completeInteractiveLogin(new URL(`https://${domain}?code=123&state=${state}`))
+    ).rejects.toThrow(MissingTransactionError);
+  });
+
+  test('startInteractiveLogin - with pushed authorization requests, sends the state in the PAR request and stores it by state', async () => {
+    let parBody: URLSearchParams | undefined;
+    server.use(
+      http.post(mockOpenIdConfiguration.pushed_authorization_request_endpoint, async ({ request }) => {
+        parBody = new URLSearchParams(await request.text());
+        return HttpResponse.json({ request_uri: 'request_uri_123', expires_in: 60 }, { status: 201 });
+      })
+    );
+    const transactionStore = new DefaultTransactionStore({ secret });
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enableParallelTransactions: true,
+      stateStore: new DefaultStateStore({ secret }),
+      transactionStore,
+      authorizationParams: { redirect_uri: '/test_redirect_uri' },
+    });
+
+    await serverClient.startInteractiveLogin({ pushedAuthorizationRequests: true });
+
+    const state = parBody?.get('state');
+    expect(state).toMatch(/^[0-9a-f-]{36}$/);
+    await expect(transactionStore.get(`__a0_tx${state}`)).resolves.toEqual(expect.objectContaining({ state }));
+  });
+
+  test('completeInteractiveLogin - without the flag, a failed callback leaves its transaction, as before', async () => {
+    const transactionStore = new DefaultTransactionStore({ secret });
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      stateStore: new DefaultStateStore({ secret }),
+      transactionStore,
+      authorizationParams: { redirect_uri: '/test_redirect_uri' },
+    });
+    await serverClient.startInteractiveLogin();
+
+    // The fixed identifier holds the latest login, and nothing tells whose callback this is, so it is left.
+    await expect(
+      serverClient.completeInteractiveLogin(new URL(`https://${domain}?error=access_denied`))
+    ).rejects.toThrow(TokenByCodeError);
+    await expect(transactionStore.get('__a0_tx')).resolves.toBeDefined();
+  });
+
+  test('completeInteractiveLogin - an error callback deletes its transaction', async () => {
+    const transactionStore = new DefaultTransactionStore({ secret });
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enableParallelTransactions: true,
+      stateStore: new DefaultStateStore({ secret }),
+      transactionStore,
+      authorizationParams: { redirect_uri: '/test_redirect_uri' },
+    });
+    const state = (await serverClient.startInteractiveLogin()).searchParams.get('state')!;
+
+    await expect(
+      serverClient.completeInteractiveLogin(new URL(`https://${domain}?error=access_denied&state=${state}`))
+    ).rejects.toThrow();
+
+    // A failed callback can't be completed again, so its transaction does not linger until it expires.
+    await expect(transactionStore.get(`__a0_tx${state}`)).resolves.toBeUndefined();
+  });
+
+  test.each([
+    ['a path', '../../other'],
+    ['an oversized value', 'a'.repeat(4096)],
+    ['an uppercase UUID', '00000000-0000-4000-8000-00000000000A'],
+  ])('completeInteractiveLogin - rejects %s as state before touching the store', async (_, state) => {
+    const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enableParallelTransactions: true,
+      stateStore: new DefaultStateStore({ secret }),
+      transactionStore,
+    });
+    const url = new URL(`https://${domain}?code=123`);
+    url.searchParams.set('state', state);
+
+    await expect(serverClient.completeInteractiveLogin(url)).rejects.toThrow(MissingTransactionError);
+    expect(transactionStore.get).not.toHaveBeenCalled();
   });
 
   test('completeLinkUser - still works with parallel transactions enabled (stateless link callback)', async () => {
@@ -2100,9 +2237,11 @@ describe('enableParallelTransactions', () => {
 
     const url = await serverClient.startInteractiveLogin();
 
-    // No state is generated in single mode, and the identifier is used verbatim.
-    expect(url.searchParams.get('state')).toBeNull();
-    expect(mockTransactionStore.set).toHaveBeenCalledWith('__txn_', expect.anything(), false, undefined);
+    // Single mode sends no state, and uses the identifier verbatim.
+    expect(url.searchParams.has('state')).toBe(false);
+    expect(mockTransactionStore.set).toHaveBeenCalledWith('__txn_', expect.any(Object), false, undefined);
+    expect(mockTransactionStore.set.mock.calls[0]![1]).not.toHaveProperty('state');
+    expect(mockTransactionStore.set.mock.calls[0]![1]).not.toHaveProperty('expiresAt');
   });
 });
 
@@ -7288,7 +7427,7 @@ describe('passwordless (session layer)', () => {
     return (lastStartBody!.authParams as Record<string, unknown>).state as string;
   };
 
-  test('FT-16b: with enableParallelTransactions, concurrent magic links get their own state-scoped transactions', async () => {
+  test('with enableParallelTransactions, concurrent magic links get their own state-scoped transactions', async () => {
     captureStart();
     captureCodeGrant();
     const transactionStore = mapTransactionStore();
@@ -7315,23 +7454,24 @@ describe('passwordless (session layer)', () => {
     expect(transactionStore.entries.size).toBe(0);
   });
 
-  test('FT-16c: with enableParallelTransactions, an unknown callback state throws MissingTransactionError', async () => {
+  test('with enableParallelTransactions, an unknown callback state throws MissingTransactionError', async () => {
     captureStart();
     const transactionStore = mapTransactionStore();
     const { stateStore } = mockStores();
     const serverClient = newServerClient({ enableParallelTransactions: true, transactionStore, stateStore });
 
     const state = await startMagicLink(serverClient);
+    const unknownState = crypto.randomUUID();
 
     await expect(
-      serverClient.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=does-not-exist`))
+      serverClient.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=${unknownState}`))
     ).rejects.toBeInstanceOf(MissingTransactionError);
-    expect(transactionStore.get).toHaveBeenCalledWith('__a0_txdoes-not-exist', undefined);
+    expect(transactionStore.get).toHaveBeenCalledWith(`__a0_tx${unknownState}`, undefined);
     expect(transactionStore.delete).not.toHaveBeenCalled();
     expect([...transactionStore.entries.keys()]).toEqual([`__a0_tx${state}`]);
   });
 
-  test('FT-16d: without enableParallelTransactions, the magic link uses the fixed transaction identifier', async () => {
+  test('without enableParallelTransactions, the magic link uses the fixed transaction identifier', async () => {
     captureStart();
     captureCodeGrant();
     const transactionStore = mapTransactionStore();
@@ -7346,7 +7486,7 @@ describe('passwordless (session layer)', () => {
     expect(transactionStore.delete).toHaveBeenCalledWith('__a0_tx', undefined);
   });
 
-  test('FT-16e: with enableParallelTransactions, a magic link and an interactive login resolve their own transactions', async () => {
+  test('with enableParallelTransactions, a magic link and an interactive login resolve their own transactions', async () => {
     captureStart();
     captureCodeGrant();
     const transactionStore = mapTransactionStore();
@@ -7371,6 +7511,67 @@ describe('passwordless (session layer)', () => {
       new URL(`https://${domain}/cb?code=123&state=${magicLinkState}`)
     );
     expect(transactionStore.entries.size).toBe(0);
+  });
+
+  test('with enableParallelTransactions turned on, a magic link sent before still completes, and only with its own state', async () => {
+    captureStart();
+    captureCodeGrant();
+    const transactionStore = mapTransactionStore();
+    const { stateStore } = mockStores();
+    const before = newServerClient({ transactionStore, stateStore });
+    const after = newServerClient({ enableParallelTransactions: true, transactionStore, stateStore });
+
+    const state = await startMagicLink(before);
+    expect([...transactionStore.entries.keys()]).toEqual(['__a0_tx']);
+
+    // Another state does not use, or clean up, the transaction under the fixed identifier.
+    await expect(
+      after.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=${crypto.randomUUID()}`))
+    ).rejects.toBeInstanceOf(MissingTransactionError);
+    expect([...transactionStore.entries.keys()]).toEqual(['__a0_tx']);
+
+    await after.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=${state}`));
+    expect(transactionStore.entries.size).toBe(0);
+  });
+
+  test('with enableParallelTransactions, magic-link and login transactions carry an expiresAt', async () => {
+    captureStart();
+    const transactionStore = mapTransactionStore();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({
+      enableParallelTransactions: true,
+      transactionStore,
+      stateStore,
+      authorizationParams: { redirect_uri: '/test_redirect_uri' },
+    });
+    const now = Math.floor(Date.now() / 1000);
+
+    await startMagicLink(serverClient);
+    await serverClient.startInteractiveLogin();
+
+    expect(transactionStore.entries.size).toBe(2);
+    for (const entry of transactionStore.entries.values()) {
+      expect(entry.expiresAt).toBeGreaterThanOrEqual(now + 3600);
+      expect(entry.expiresAt).toBeLessThanOrEqual(now + 3601);
+    }
+  });
+
+  test.each([
+    ['deletes its transaction with enableParallelTransactions', true, 0],
+    ['leaves its transaction without it, as before', false, 1],
+  ])('a failed magic-link code exchange %s', async (_, enableParallelTransactions, remaining) => {
+    captureStart();
+    captureCodeGrant(() => HttpResponse.json({ error: 'invalid_grant', error_description: 'Invalid code' }, { status: 403 }));
+    const transactionStore = mapTransactionStore();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ enableParallelTransactions, transactionStore, stateStore });
+
+    const state = await startMagicLink(serverClient);
+    await expect(
+      serverClient.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=${state}`))
+    ).rejects.toThrow();
+
+    expect(transactionStore.entries.size).toBe(remaining);
   });
 
   test('FT-17: startPasswordless link ensures openid even when scope omits it', async () => {
@@ -9087,6 +9288,45 @@ test('requestSessionTransferToken - refreshes an expired session ID token and us
   }
 });
 
+test('requestSessionTransferToken - does not save a session that a logout deleted during the actor refresh', async () => {
+  const expiredIdToken = await generateToken(domain, 'agent_123', '<client_id>', undefined, undefined, '-1h');
+  const freshIdToken = await generateToken(domain, 'agent_123', '<client_id>');
+  const refreshSpy = vi
+    .spyOn(AuthClient.prototype, 'getTokenByRefreshToken')
+    .mockResolvedValue(new TokenResponse('<new_access_token>', Date.now() / 1000 + 3600, freshIdToken, '<new_refresh_token>'));
+  const exchangeSpy = vi.spyOn(AuthClient.prototype, 'exchangeToken');
+
+  const mockStateStore = {
+    // The session is there when the actor is read, and gone when it is read again after the refresh.
+    get: vi.fn().mockResolvedValueOnce(sessionStateWith(expiredIdToken, '<refresh_token>')).mockResolvedValue(undefined),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+    stateStore: mockStateStore,
+  });
+
+  try {
+    await serverClient.requestSessionTransferToken({
+      subjectToken: 'customer-proof-token',
+      subjectTokenType: 'urn:acme:customer-subject',
+    });
+
+    expect(mockStateStore.get).toHaveBeenCalledTimes(2);
+    expect(mockStateStore.set).not.toHaveBeenCalled();
+    expect(exchangeSpy).toHaveBeenCalledWith(expect.objectContaining({ actorToken: freshIdToken }), undefined);
+  } finally {
+    refreshSpy.mockRestore();
+    exchangeSpy.mockRestore();
+  }
+});
+
 test('requestSessionTransferToken - throws ACTOR_UNAVAILABLE when refresh fails', async () => {
   const expiredIdToken = await generateToken(domain, 'agent_123', '<client_id>', undefined, undefined, '-1h');
   const refreshSpy = vi
@@ -10441,6 +10681,41 @@ test('enterpriseConnect - logout should return URL with federated=true by defaul
   expect(url.pathname).toBe('/logout');
   expect(url.searchParams.get('post_logout_redirect_uri')).toBe('/logged-out');
   expect(url.searchParams.get('federated')).toBe('');
+});
+
+test('enterpriseConnect - logout passes state to the logout URL and sends no hint', async () => {
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+  });
+
+  const url = await serverClient.logout({ returnTo: '/logged-out', state: '<state>' });
+
+  expect(url.pathname).toBe('/logout');
+  expect(url.searchParams.get('state')).toBe('<state>');
+  expect(url.searchParams.get('post_logout_redirect_uri')).toBe('/logged-out');
+  expect(url.searchParams.get('federated')).toBe('');
+  expect(url.searchParams.has('id_token_hint')).toBe(false);
+  expect(url.searchParams.has('logout_hint')).toBe(false);
+});
+
+test("enterpriseConnect - logout uses /v2/logout for strategy 'v2'", async () => {
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+  });
+
+  const url = await serverClient.logout({ returnTo: '/logged-out', state: '<state>', strategy: 'v2' });
+
+  expect(url.pathname).toBe('/v2/logout');
+  expect(url.searchParams.get('returnTo')).toBe('/logged-out');
+  expect(url.searchParams.has('state')).toBe(false);
 });
 
 test('enterpriseConnect - logout should respect federated=false override and warn', async () => {
@@ -14367,11 +14642,11 @@ describe('logout hints', () => {
     expect(url.searchParams.size).toBe(2);
   };
 
-  describe('by default (hint: id_token_hint)', () => {
+  describe("hint: 'id_token_hint'", () => {
     test('should add the id_token_hint of the session to the logout url', async () => {
       const serverClient = createServerClient(await createStore(sessionWith()));
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(url.pathname).toBe('/logout');
       expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
@@ -14394,7 +14669,7 @@ describe('logout hints', () => {
       const stateStore = await createStore(sessionWith());
       const serverClient = createServerClient(stateStore);
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
       await expect(stateStore.get('__a0_session')).resolves.toBeUndefined();
@@ -14403,7 +14678,7 @@ describe('logout hints', () => {
     test('should add the id_token_hint next to the federated parameter', async () => {
       const serverClient = createServerClient(await createStore(sessionWith()));
 
-      const url = await serverClient.logout({ returnTo: '/after-logout', federated: true });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint', federated: true });
 
       expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
       expect(url.searchParams.has('federated')).toBe(true);
@@ -14413,7 +14688,7 @@ describe('logout hints', () => {
     test('should send the session id as logout_hint when the ID token has no sid', async () => {
       const serverClient = createServerClient(await createStore(sessionWith({ idToken: idTokenWithoutSid })));
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(url.searchParams.get('logout_hint')).toBe('<sid>');
       expect(url.searchParams.has('id_token_hint')).toBe(false);
@@ -14423,7 +14698,7 @@ describe('logout hints', () => {
     test('should send the session id as logout_hint when the ID token was issued to another application', async () => {
       const serverClient = createServerClient(await createStore(sessionWith({ idToken: idTokenForOtherClient })));
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(url.searchParams.get('logout_hint')).toBe('<sid>');
       expect(url.searchParams.has('id_token_hint')).toBe(false);
@@ -14432,37 +14707,41 @@ describe('logout hints', () => {
     test('should send the session id as logout_hint when the session has no ID token', async () => {
       const serverClient = createServerClient(await createStore(sessionWith({ idToken: undefined })));
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(url.searchParams.get('logout_hint')).toBe('<sid>');
       expect(url.searchParams.has('id_token_hint')).toBe(false);
     });
 
-    test('should send the id_token_hint when the ID token has no sid and the session has no session id', async () => {
+    test('should send no hint when the ID token has no sid and the session has no session id', async () => {
       const session = sessionWith({
         idToken: idTokenWithoutSid,
         internal: { sid: undefined as unknown as string, createdAt: Math.floor(Date.now() / 1000) },
       });
       const serverClient = createServerClient(await createStore(session));
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
-
-      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithoutSid);
-      expect(url.searchParams.has('logout_hint')).toBe(false);
-      expect(url.searchParams.size).toBe(3);
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
     });
 
-    test('should send the id_token_hint when the ID token has no sid and the session has no internal data', async () => {
+    test('should send no hint when the sid of the ID token and the session id are empty strings', async () => {
+      const idTokenWithEmptySid = await generateToken(domain, 'user_123', clientId, undefined, { sid: '' });
+      const session = sessionWith({
+        idToken: idTokenWithEmptySid,
+        internal: { sid: '', createdAt: Math.floor(Date.now() / 1000) },
+      });
+      const serverClient = createServerClient(await createStore(session));
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+    });
+
+    test('should send no hint when the ID token has no sid and the session has no internal data', async () => {
       const session = sessionWith({
         idToken: idTokenWithoutSid,
         internal: undefined as unknown as StateData['internal'],
       });
       const serverClient = createServerClient(await createStore(session));
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
-
-      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithoutSid);
-      expect(url.searchParams.has('logout_hint')).toBe(false);
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
     });
 
     test('should not add a hint when no sid is known and the ID token was issued to another application', async () => {
@@ -14473,7 +14752,7 @@ describe('logout hints', () => {
       });
       const serverClient = createServerClient(await createStore(session));
 
-      expectNoHints(await serverClient.logout({ returnTo: '/after-logout' }));
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
     });
 
     test('should not add a hint when no sid is known and the ID token has no audience', async () => {
@@ -14484,7 +14763,7 @@ describe('logout hints', () => {
       });
       const serverClient = createServerClient(await createStore(session));
 
-      expectNoHints(await serverClient.logout({ returnTo: '/after-logout' }));
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
     });
 
     test('should not add a hint when no sid is known and the ID token cannot be decoded', async () => {
@@ -14494,13 +14773,13 @@ describe('logout hints', () => {
       });
       const serverClient = createServerClient(await createStore(session));
 
-      expectNoHints(await serverClient.logout({ returnTo: '/after-logout' }));
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
     });
 
     test('should not add a hint when there is no session', async () => {
       const serverClient = createServerClient(await createStore());
 
-      expectNoHints(await serverClient.logout({ returnTo: '/after-logout' }));
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
     });
 
     test('should ignore an ID token and a session id that are not strings', async () => {
@@ -14510,14 +14789,14 @@ describe('logout hints', () => {
       });
       const serverClient = createServerClient(await createStore(session));
 
-      expectNoHints(await serverClient.logout({ returnTo: '/after-logout' }));
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
     });
 
     test('should send the session id as logout_hint when the ID token has no audience', async () => {
       const idToken = await generateToken(domain, 'user_123', undefined, undefined, { sid: '<sid>' });
       const serverClient = createServerClient(await createStore(sessionWith({ idToken })));
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(url.searchParams.get('logout_hint')).toBe('<sid>');
       expect(url.searchParams.has('id_token_hint')).toBe(false);
@@ -14530,7 +14809,7 @@ describe('logout hints', () => {
       });
       const serverClient = createServerClient(await createStore(sessionWith({ idToken })));
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(url.searchParams.get('logout_hint')).toBe('<sid>');
       expect(url.searchParams.has('id_token_hint')).toBe(false);
@@ -14540,7 +14819,7 @@ describe('logout hints', () => {
       const idToken = await generateToken(domain, 'user_123', clientId, undefined, { sid: 42 });
       const serverClient = createServerClient(await createStore(sessionWith({ idToken })));
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(url.searchParams.get('logout_hint')).toBe('<sid>');
       expect(url.searchParams.has('id_token_hint')).toBe(false);
@@ -14550,7 +14829,7 @@ describe('logout hints', () => {
       const session = sessionWith({ internal: undefined as unknown as StateData['internal'] });
       const serverClient = createServerClient(await createStore(session));
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
     });
@@ -14676,7 +14955,7 @@ describe('logout hints', () => {
       mockStateStore.get.mockRejectedValue(new Error('store unavailable'));
       const serverClient = createServerClient(mockStateStore);
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(mockStateStore.delete).toHaveBeenCalled();
       expectNoHints(url);
@@ -14707,10 +14986,61 @@ describe('logout hints', () => {
         stateStore: mockStateStore,
       });
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(ops).toEqual(['revoke', 'delete']);
       expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+    });
+
+    // Records the refresh token of each revocation request.
+    const recordRevocations = () => {
+      const revocationEndpoint = `https://${domain}/oauth/revoke`;
+      const revoked: (string | null)[] = [];
+      server.use(
+        http.get(`https://${domain}/.well-known/openid-configuration`, () =>
+          HttpResponse.json({ ...mockOpenIdConfiguration, revocation_endpoint: revocationEndpoint })
+        ),
+        http.post(revocationEndpoint, async ({ request }) => {
+          revoked.push(new URLSearchParams(await request.text()).get('token'));
+          return new HttpResponse(null, { status: 200 });
+        })
+      );
+      return revoked;
+    };
+
+    const createRevokingClient = (stateStore: StateStore) =>
+      new ServerClient({
+        domain,
+        clientId,
+        clientSecret: '<client_secret>',
+        discoveryCache: { ttl: 0 },
+        transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+        stateStore,
+      });
+
+    test.each([undefined, 'none'] as const)(
+      'should send no hint and read the session once, for the revocation, with hint %s',
+      async (hint) => {
+        const revoked = recordRevocations();
+        const mockStateStore = createMockStore(sessionWith({ refreshToken: '<refresh_token>' }));
+
+        const url = await createRevokingClient(mockStateStore).logout({ returnTo: '/after-logout', ...(hint && { hint }) });
+
+        expectNoHints(url);
+        expect(mockStateStore.get).toHaveBeenCalledTimes(1);
+        expect(revoked).toEqual(['<refresh_token>']);
+      }
+    );
+
+    test('should read the session once with a hint, and revoke the refresh token from that read', async () => {
+      const revoked = recordRevocations();
+      const mockStateStore = createMockStore(sessionWith({ refreshToken: '<refresh_token>' }));
+
+      const url = await createRevokingClient(mockStateStore).logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+      expect(mockStateStore.get).toHaveBeenCalledTimes(1);
+      expect(revoked).toEqual(['<refresh_token>']);
     });
 
     test('should still revoke the refresh token when the first session read fails', async () => {
@@ -14736,7 +15066,7 @@ describe('logout hints', () => {
         stateStore: mockStateStore,
       });
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(revoked).toBe(true);
       expect(mockStateStore.delete).toHaveBeenCalled();
@@ -14747,14 +15077,14 @@ describe('logout hints', () => {
       const stateStore = await createStore(sessionWith({ domain: 'other.local' }));
       const serverClient = createServerClient(stateStore);
 
-      expectNoHints(await serverClient.logout({ returnTo: '/after-logout' }));
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
       await expect(stateStore.get('__a0_session')).resolves.toBeUndefined();
     });
 
     test('should add the hint when the session has no stored domain', async () => {
       const serverClient = createServerClient(await createStore(sessionWith({ domain: undefined })));
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
     });
@@ -14763,7 +15093,7 @@ describe('logout hints', () => {
       const stateStore = await createStore(sessionWith({ domain: 'not a host' }));
       const serverClient = createServerClient(stateStore);
 
-      expectNoHints(await serverClient.logout({ returnTo: '/after-logout' }));
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
       await expect(stateStore.get('__a0_session')).resolves.toBeUndefined();
     });
 
@@ -14786,7 +15116,7 @@ describe('logout hints', () => {
         stateStore: await createStore(sessionWith()),
       });
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(url.pathname).toBe('/v2/logout');
       expect(url.searchParams.has('id_token_hint')).toBe(false);
@@ -14800,7 +15130,7 @@ describe('logout hints', () => {
       const mockStateStore = createMockStore(sessionWith());
       const serverClient = createResolverClient(domain, mockStateStore);
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
       expect(mockStateStore.delete).toHaveBeenCalled();
@@ -14833,7 +15163,7 @@ describe('logout hints', () => {
       );
       const serverClient = createResolverClient(domain, mockStateStore);
 
-      expectNoHints(await serverClient.logout({ returnTo: '/after-logout' }));
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
       expect(mockStateStore.delete).not.toHaveBeenCalled();
     });
 
@@ -14843,7 +15173,7 @@ describe('logout hints', () => {
       );
       const serverClient = createResolverClient(domain, mockStateStore);
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
       expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
       expect(mockStateStore.delete).toHaveBeenCalled();
@@ -14856,14 +15186,14 @@ describe('logout hints', () => {
       );
       const serverClient = createResolverClient('resolver.local', mockStateStore);
 
-      expectNoHints(await serverClient.logout({ returnTo: '/after-logout' }));
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
       expect(mockStateStore.delete).not.toHaveBeenCalled();
     });
 
     test('should not add a hint when there is no session', async () => {
       const serverClient = createResolverClient(domain, createMockStore(undefined));
 
-      expectNoHints(await serverClient.logout({ returnTo: '/after-logout' }));
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
     });
   });
 
@@ -14882,7 +15212,7 @@ describe('logout hints', () => {
         stateStore,
       });
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' }, storeOptions);
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }, storeOptions);
 
       expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
       expect(storeOptions.jar).toEqual({});
@@ -14916,7 +15246,7 @@ describe('logout hints', () => {
         stateStore,
       });
 
-      const url = await serverClient.logout({ returnTo: '/after-logout' }, storeOptions);
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }, storeOptions);
 
       expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
       expect(sessions.size).toBe(0);
@@ -14952,7 +15282,7 @@ describe('logout hints', () => {
       });
       await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
 
-      const withIdToken = await serverClient.logout({ returnTo: '/after-logout' });
+      const withIdToken = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
       expect(withIdToken.searchParams.get('id_token_hint')).toBe(loginIdToken);
 
       // The first logout cleared the session, so log in again to check the other hint.
@@ -14966,7 +15296,7 @@ describe('logout hints', () => {
     test('should forward state next to the hint', async () => {
       const serverClient = createServerClient(await createStore(sessionWith()));
 
-      const url = await serverClient.logout({ returnTo: '/after-logout', state: '<state>' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint', state: '<state>' });
 
       expect(url.searchParams.get('state')).toBe('<state>');
       expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
@@ -14977,7 +15307,7 @@ describe('logout hints', () => {
       for (const session of [sessionWith(), undefined]) {
         const serverClient = createResolverClient(domain, createMockStore(session));
 
-        const url = await serverClient.logout({ returnTo: '/after-logout', state: '<state>' });
+        const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint', state: '<state>' });
 
         expect(url.searchParams.get('state')).toBe('<state>');
         expect(url.searchParams.has('id_token_hint')).toBe(session !== undefined);
@@ -14988,7 +15318,7 @@ describe('logout hints', () => {
       const stateStore = await createStore(sessionWith());
       const serverClient = createServerClient(stateStore);
 
-      const url = await serverClient.logout({ returnTo: '/after-logout', state: '<state>', strategy: 'v2' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint', state: '<state>', strategy: 'v2' });
 
       expect(url.pathname).toBe('/v2/logout');
       expect([...url.searchParams.keys()].sort()).toEqual(['client_id', 'returnTo']);
@@ -14998,7 +15328,7 @@ describe('logout hints', () => {
     test("should use the end_session_endpoint for strategy 'oidc'", async () => {
       const serverClient = createServerClient(await createStore(sessionWith()));
 
-      const url = await serverClient.logout({ returnTo: '/after-logout', strategy: 'oidc' });
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint', strategy: 'oidc' });
 
       expect(url.pathname).toBe('/logout');
       expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
@@ -15024,10 +15354,12 @@ describe('logout hints', () => {
         stateStore,
       });
 
-      await expect(serverClient.logout({ returnTo: '/after-logout', strategy: 'oidc' })).rejects.toMatchObject({
-        name: 'NotSupportedError',
-        code: 'rp_initiated_logout_not_supported_error',
-      });
+      const error = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint', strategy: 'oidc' }).catch((e: unknown) => e);
+      // Catchable through this package's own exports.
+      expect(error).toBeInstanceOf(PublicNotSupportedError);
+      expect((error as InstanceType<typeof PublicNotSupportedError>).code).toBe(
+        PublicNotSupportedErrorCode.RP_INITIATED_LOGOUT_NOT_SUPPORTED
+      );
       await expect(stateStore.get('__a0_session')).resolves.toBeUndefined();
     });
 
@@ -15038,8 +15370,15 @@ describe('logout hints', () => {
         returnTo: '/after-logout',
         ...callerHints,
       } as LogoutOptions);
-      expect(withDefault.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
-      expect(withDefault.searchParams.has('logout_hint')).toBe(false);
+      expectNoHints(withDefault);
+
+      const withIdTokenHint = await createServerClient(await createStore(sessionWith())).logout({
+        returnTo: '/after-logout',
+        hint: 'id_token_hint',
+        ...callerHints,
+      } as LogoutOptions);
+      expect(withIdTokenHint.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+      expect(withIdTokenHint.searchParams.has('logout_hint')).toBe(false);
 
       const withNone = await createServerClient(await createStore(sessionWith())).logout({
         returnTo: '/after-logout',

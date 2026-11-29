@@ -23,6 +23,8 @@ export {
   EnterpriseConnectNotSupportedError,
   PasswordlessChallengeError,
   PasswordlessDbGetTokenError,
+  NotSupportedError,
+  NotSupportedErrorCode,
   isMfaRequiredError,
   isFederatedDomain,
   UserInfoError,
