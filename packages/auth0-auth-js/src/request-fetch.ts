@@ -108,7 +108,9 @@ export function createTimeoutFetch(baseFetch: typeof fetch, timeoutMs: number): 
     throw new TypeError(HTTP_TIMEOUT_MESSAGE);
   }
   return async (input: RequestInfo | URL, init?: RequestInit) => {
-    const combined = combineSignals(AbortSignal.timeout(Math.min(timeoutMs, MAX_TIMER_MS)), init?.signal);
+    // A Request input carries its own signal; `init.signal` takes precedence, as in fetch.
+    const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    const combined = combineSignals(AbortSignal.timeout(Math.min(timeoutMs, MAX_TIMER_MS)), callerSignal);
     try {
       return await baseFetch(input, { ...init, signal: combined.signal });
     } finally {
