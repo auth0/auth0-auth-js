@@ -76,6 +76,7 @@ import {
   digestAnonymousSessionToken,
   ensureOpenIdScope,
   isGeneratedState,
+  normalizeNullParams,
   resolveAudience,
 } from './utils.js';
 import { decodeJwt } from 'jose';
@@ -244,7 +245,8 @@ export class ServerClient<TStoreOptions = unknown> {
   }
 
   /**
-   * Returns the `authClient` for the domain of the current request, in both static and resolver mode.
+   * Returns the `authClient` for the domain of the current request, in both static and resolver mode, and also
+   * with `enterpriseConnect`.
    *
    * In static mode this is the same instance as {@link ServerClient#authClient}. In resolver mode the
    * domain is resolved from `storeOptions` on each call, which is why the `authClient` getter cannot
@@ -641,7 +643,9 @@ export class ServerClient<TStoreOptions = unknown> {
    * Starts the Enterprise Connect login flow. Performs WebFinger domain discovery
    * and, if the email domain is federated, initiates an interactive login with `login_hint`.
    *
-   * @param options Options including the user's email and optional returnTo URL.
+   * The domain is resolved once, so the discovery and `/authorize` use the same domain.
+   *
+   * @param options Options including the user's email, an optional returnTo URL, and optional authorizationParams.
    * @param storeOptions Optional options passed to the Transaction Store.
    *
    * @returns A URL to redirect to (federated domain) or null (not federated / invalid email).
@@ -662,12 +666,14 @@ export class ServerClient<TStoreOptions = unknown> {
 
     if (!isFederated) return null;
 
-    return this.startInteractiveLogin(
+    return this.#startInteractiveLogin(
       {
-        authorizationParams: { login_hint: options.email },
+        // The email always wins as `login_hint`, so `/authorize` routes the same email domain WebFinger checked.
+        authorizationParams: { ...options.authorizationParams, login_hint: options.email },
         appState: options.returnTo ? { returnTo: options.returnTo } : undefined,
       },
-      storeOptions
+      storeOptions,
+      domain
     );
   }
 
@@ -778,6 +784,18 @@ export class ServerClient<TStoreOptions = unknown> {
    * @category Login & Logout
    */
   public async startInteractiveLogin(options?: StartInteractiveLoginOptions, storeOptions?: TStoreOptions) {
+    return this.#startInteractiveLogin(options, storeOptions);
+  }
+
+  /**
+   * Starts the interactive login. `resolvedDomain`, when given, is used instead of resolving the domain again, so
+   * `startEnterpriseLogin` runs the WebFinger discovery and `/authorize` against the same domain.
+   */
+  async #startInteractiveLogin(
+    options: StartInteractiveLoginOptions | undefined,
+    storeOptions: TStoreOptions | undefined,
+    resolvedDomain?: string
+  ) {
     const redirectUri = options?.authorizationParams?.redirect_uri ?? this.#options.authorizationParams?.redirect_uri;
     if (!redirectUri) {
       throw new MissingRequiredArgumentError('authorizationParams.redirect_uri');
@@ -822,7 +840,7 @@ export class ServerClient<TStoreOptions = unknown> {
     // the authorize request and the callback check stay as they were.
     const state = this.#enableParallelTransactions ? crypto.randomUUID() : undefined;
 
-    const domain = await this.#resolveDomain(storeOptions);
+    const domain = resolvedDomain ?? (await this.#resolveDomain(storeOptions));
     const authClient = this.#getAuthClient(domain);
 
     // If an anonymous session is active, mint a transfer ticket so Auth0 can link the
@@ -849,11 +867,13 @@ export class ServerClient<TStoreOptions = unknown> {
       }
     }
 
+    // The same object builds the request and resolves the audience stored for it, so the two always agree.
+    const authorizationParams = normalizeNullParams(options?.authorizationParams);
     const { codeVerifier, authorizationUrl } = await authClient.buildAuthorizationUrl({
       pushedAuthorizationRequests: options?.pushedAuthorizationRequests,
       state,
       authorizationParams: {
-        ...options?.authorizationParams,
+        ...authorizationParams,
         redirect_uri: redirectUri,
         scope,
         ...(resolvedOrganization ? { organization: resolvedOrganization } : {}),
@@ -863,7 +883,7 @@ export class ServerClient<TStoreOptions = unknown> {
     });
 
     const transactionState: TransactionData = {
-      audience: resolveAudience(this.#options.authorizationParams, options?.authorizationParams),
+      audience: resolveAudience(this.#options.authorizationParams, authorizationParams),
       codeVerifier,
       domain,
     };
@@ -1001,6 +1021,15 @@ export class ServerClient<TStoreOptions = unknown> {
       // so an already-expired session_expiry is rejected here as on the other path.
       const sessionExpiresAt = checkSessionExpiryAtLogin(tokenEndpointResponse.claims);
 
+      // That check compares the ceiling with the issued-at time, but the login can finish later, and in this mode
+      // the SDK never reads the ceiling again. So compare it with the current time too, as a read of a stored
+      // session would.
+      if (isSessionExpiryReached(sessionExpiresAt)) {
+        throw new SessionExpiredError(
+          'The upstream identity provider session_expiry has been reached; refusing to hand an expired login to the application.'
+        );
+      }
+
       const claims = tokenEndpointResponse.claims;
       const user = claims
         ? (Object.fromEntries(Object.entries(claims).filter(([, v]) => v !== undefined)) as UserClaims)
@@ -1082,15 +1111,16 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const domain = this.#getSessionDomain(stateData)!;
     const authClient = this.#getAuthClient(domain);
+    const authorizationParams = normalizeNullParams(options.authorizationParams);
     const { linkUserUrl, codeVerifier } = await authClient.buildLinkUserUrl({
       connection: options.connection,
       connectionScope: options.connectionScope,
       idToken: stateData.idToken,
-      authorizationParams: options.authorizationParams,
+      authorizationParams,
     });
 
     const transactionState: TransactionData = {
-      audience: resolveAudience(this.#options.authorizationParams, options?.authorizationParams),
+      audience: resolveAudience(this.#options.authorizationParams, authorizationParams),
       codeVerifier,
       domain,
     };
@@ -1165,14 +1195,15 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const domain = this.#getSessionDomain(stateData)!;
     const authClient = this.#getAuthClient(domain);
+    const authorizationParams = normalizeNullParams(options.authorizationParams);
     const { unlinkUserUrl, codeVerifier } = await authClient.buildUnlinkUserUrl({
       connection: options.connection,
       idToken: stateData.idToken,
-      authorizationParams: options.authorizationParams,
+      authorizationParams,
     });
 
     const transactionState: TransactionData = {
-      audience: resolveAudience(this.#options.authorizationParams, options?.authorizationParams),
+      audience: resolveAudience(this.#options.authorizationParams, authorizationParams),
       codeVerifier,
       domain,
     };

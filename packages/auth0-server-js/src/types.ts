@@ -963,6 +963,14 @@ export interface StartEnterpriseLoginOptions {
    * The URL to redirect to after login completes.
    */
   returnTo?: string;
+  /**
+   * Authorization parameters for this login, as in `startInteractiveLogin`. In resolver mode, pass the
+   * `redirect_uri` of the current host here, so the callback reaches the host that holds the transaction.
+   *
+   * `login_hint` is always set to `email`. Avoid `connection`, `organization`, `show_organization_prompt`,
+   * `prompt: 'login'` and `invitation`: they skip or change the routing of the email to its enterprise connection.
+   */
+  authorizationParams?: AuthorizationParameters;
 }
 
 export interface StartLinkUserOptions<TAppState = unknown> {
@@ -986,7 +994,7 @@ export interface SessionConfiguration {
    * When enabled, the session will continue to be extended as long as it is used within the inactivity duration.
    * Once the upper bound, set via the `absoluteDuration`, has been reached, the session will no longer be extended.
    *
-   * Default: `true`.
+   * Default: `true`, when `rolling` is `undefined`. A `null` turns rolling sessions off.
    */
   rolling?: boolean;
   /**

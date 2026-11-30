@@ -447,7 +447,7 @@ const serverClient = new ServerClient({
 });
 ```
 
-A passkey flow started with `passkey.startSignup()` or `passkey.startLogin()` is kept in the Transaction Store under its own identifier, `__a0_passkey_tx`, which `passkeyTransactionIdentifier` changes. No identifier may be the start of another one, because the cookie-backed session and anonymous stores find their cookies by prefix. The passkey methods throw an `InvalidConfigurationError` when `passkeyTransactionIdentifier` starts with, or is the start of, `transactionIdentifier`, `stateIdentifier` or, when an `anonymousStore` is configured, `anonymousSessionIdentifier`. If you use your own transaction store, see [Using a custom Transaction Store](#using-a-custom-transaction-store).
+A passkey flow started with `passkey.startSignup()` or `passkey.startLogin()` is kept in the Transaction Store under its own identifier, `__a0_passkey_tx`, which `passkeyTransactionIdentifier` changes. No identifier may be the start of another one, so that the cookies of the stores can never share a name. The passkey methods throw an `InvalidConfigurationError` when `passkeyTransactionIdentifier` starts with, or is the start of, `transactionIdentifier`, `stateIdentifier` or, when an `anonymousStore` is configured, `anonymousSessionIdentifier`. If you use your own transaction store, see [Using a custom Transaction Store](#using-a-custom-transaction-store).
 
 ### Running parallel logins
 
@@ -811,6 +811,8 @@ In the [Fastify example](#mcd-fastify-example) above, the `/auth/login` handler 
 ### Legacy Sessions and Migration
 
 When moving from a static domain setup to [Resolver Mode](#resolver-mode), existing sessions can continue to work if the resolver returns the same Auth0 `custom domain` that was used for those legacy sessions.
+
+In Resolver Mode the SDK finds the domain of a stored session in this order: the session's `domain`, then the `iss` of its `user` claims, then the `iss` of its stored ID token. The ID token is only used when neither `domain` nor `user.iss` is present; if its `iss` is then missing, does not decode or is invalid, the session has no known domain and is treated as missing.
 
 If the resolver returns a different `domain`, the SDK treats the session as missing and requires the user to sign in again. This is intentional to keep sessions isolated per domain.
 
@@ -1570,6 +1572,8 @@ const tokenResponse = await authClient.backchannelAuthentication({
   loginHint: { sub: 'auth0|123456789' },
 });
 ```
+
+Unlike `loginBackchannel`, the `authClient` sends the configured `scope` as it is and does not add `openid`; include it in `scope` if you need an ID token. The SDK does not keep the returned tokens, including the refresh token that the default scope asks for: your application owns them.
 
 ## Login and Signup using Passkeys
 
@@ -2968,7 +2972,7 @@ const auth0 = new ServerClient({
 > Do **not** include `offline_access` in scope — there is no refresh token in EC mode and `getAccessToken` is blocked. See [Token Expiry](#enterprise-connect-token-expiry) for details.
 
 > [!NOTE]
-> `domain` can also be a [domain resolver function](#dynamic-domain-resolver) when one deployment serves several Auth0 custom domains. The domain is resolved per request for WebFinger discovery, `/authorize`, and logout; the callback exchanges the code against the domain saved in the transaction. The `authClient` getter is still only available with a static domain.
+> `domain` can also be a [domain resolver function](#dynamic-domain-resolver) when one deployment serves several Auth0 custom domains. The domain is resolved per request for WebFinger discovery, `/authorize`, and logout; the callback exchanges the code against the domain saved in the transaction. The `authClient` getter is still only available with a static domain. When the brands are served on different hosts, pass the `redirect_uri` of the current host to `startEnterpriseLogin`, see [Domain Discovery](#enterprise-connect-domain-discovery).
 
 ### Domain Discovery {#enterprise-connect-domain-discovery}
 
@@ -2996,6 +3000,25 @@ app.post('/login', async (req, res, next) => {
 });
 ```
 
+`startEnterpriseLogin` also accepts `authorizationParams`, as `startInteractiveLogin` does. In [Resolver Mode](#resolver-mode) with one host per brand, pass the `redirect_uri` of the current host, so the user returns to the host that holds the transaction cookie (see [Redirect URI Requirements](#redirect-uri-requirements)):
+
+```ts
+const authUrl = await auth0.startEnterpriseLogin(
+  {
+    email,
+    returnTo: '/dashboard',
+    authorizationParams: {
+      redirect_uri: resolveRedirectUri(req), // Implement in your app with safe host/scheme validation.
+    },
+  },
+  { request: req, response: res }
+);
+```
+
+- `login_hint` is always set to `email`, so `/authorize` routes the same email domain that the discovery checked.
+- Add the callback of every host to **Allowed Callback URLs**. One entry with a `{custom_domain.metadata.public_<key>}` placeholder can cover all of them.
+- Avoid `connection`, `organization`, `show_organization_prompt`, `prompt: 'login'` and `invitation` here: they skip or change the routing of the email to its enterprise connection.
+
 To check federation without initiating login (e.g. to conditionally render UI), use `isFederatedDomain` directly:
 
 ```ts
@@ -3019,7 +3042,7 @@ The result also has what the SDK would otherwise store, because nothing is store
 
 - `idToken`: the raw ID token, for example to relay it to your own auth server.
 - `tokenSet`: the access token Auth0 issued, with its `audience`, `scope`, `expiresAt` and `tokenType`. It cannot be renewed (see [Token Expiry](#enterprise-connect-token-expiry)).
-- `sessionExpiresAt`: the `session_expiry` ceiling in Unix seconds, or `undefined`. End your session no later than this.
+- `sessionExpiresAt`: the `session_expiry` ceiling in Unix seconds, or `undefined`. End your session no later than this. Store it in your own session and check it on every request, as [App-Owned Session](#enterprise-connect-session) does. `completeInteractiveLogin` itself throws `SessionExpiredError` when the ceiling is already reached at the time the login completes.
 
 The tokens are bearer credentials. Keep only what you need, and only in an encrypted, `httpOnly` cookie or in server-side storage. The signed cookie in [App-Owned Session](#enterprise-connect-session) is not encrypted, so do not put tokens in it.
 
@@ -3044,6 +3067,8 @@ app.get('/auth/callback', async (req, res, next) => {
       email: user.email,
       orgId: user['org_id'] ?? '',
       name: user.name,
+      // The session_expiry ceiling, if any. getAppSession rejects the session once it is reached.
+      sessionExpiresAt: result.sessionExpiresAt,
     });
 
     const returnTo = result.appState?.returnTo ?? '/';
@@ -3081,7 +3106,15 @@ async function getAppSession(req: Request) {
       Buffer.from(signature, 'base64url'),
       enc.encode(body)
     );
-    return valid ? JSON.parse(Buffer.from(body, 'base64url').toString()) : null;
+    if (!valid) return null;
+
+    const session = JSON.parse(Buffer.from(body, 'base64url').toString());
+
+    // Enforce the session_expiry ceiling on every read, with the same 30 second leeway as the SDK.
+    // The lifetime of the cookie alone does not do this. Without a ceiling, nothing changes.
+    if (session.sessionExpiresAt && Date.now() / 1000 >= session.sessionExpiresAt - 30) return null;
+
+    return session;
   } catch {
     return null;
   }
