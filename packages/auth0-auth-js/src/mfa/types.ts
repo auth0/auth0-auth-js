@@ -68,8 +68,17 @@ export interface AuthenticatorResponse {
   active: boolean;
   /** Optional friendly name */
   name?: string;
-  /** Delivery channels for OOB authenticators (only present for authenticatorType: 'oob') */
+  /**
+   * Auth0 does not send `oob_channels` when listing authenticators, so this is `undefined` for a real response.
+   *
+   * @deprecated Use {@link AuthenticatorResponse.oobChannel} instead.
+   */
   oobChannels?: OobChannel[];
+  /**
+   * Delivery channel of an OOB authenticator, as Auth0 sends it in `oob_channel`
+   * (for example `'auth0'` for a Guardian push authenticator).
+   */
+  oobChannel?: OobChannel;
   /** Additional type information */
   type?: string;
 }
@@ -269,6 +278,7 @@ export interface AuthenticatorApiResponse {
   active: boolean;
   name?: string;
   oob_channels?: OobChannel[];
+  oob_channel?: OobChannel;
   type?: string;
 }
 

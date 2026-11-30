@@ -85,7 +85,7 @@ try {
     console.log(auth.id);              // e.g. 'totp|dev_abc123'
     console.log(auth.authenticatorType); // 'otp' | 'oob' | 'recovery-code'
     console.log(auth.active);
-    // OOB authenticators also expose: auth.oobChannels ('sms' | 'voice' | 'email' | 'auth0')
+    // OOB authenticators also expose: auth.oobChannel ('sms' | 'voice' | 'email' | 'auth0')
   }
 } catch (err) {
   if (err instanceof MfaListAuthenticatorsError) {
@@ -198,7 +198,8 @@ try {
   }
 } catch (err) {
   if (err instanceof MfaVerifyError) {
-    console.error('Verification failed:', err.message, err.cause);
+    // Do not log the whole `err.cause`: on a chained `mfa_required` it carries the next `mfa_token`, a credential.
+    console.error('Verification failed:', err.message, err.cause?.error);
   }
 }
 ```
@@ -363,7 +364,7 @@ async function getAccessTokenWithMfa(storeOptions?: StoreOptions) {
 
 | Error guard / class | Thrown by | How to detect |
 |---|---|---|
-| `isMfaRequiredError` | `getAccessToken()` (via `TokenByRefreshTokenError`) | `isMfaRequiredError(err)` — access `err.cause.mfa_token` |
+| `isMfaRequiredError` | `getAccessToken()` (via `TokenByRefreshTokenError`), and `mfa.verify()` when another factor is required (chained MFA, thrown as `MfaVerifyError`) | `isMfaRequiredError(err)` — access `err.cause.mfa_token` (a secret: do not log it) |
 | `MfaListAuthenticatorsError` | `mfa.listAuthenticators()` | `err instanceof MfaListAuthenticatorsError` |
 | `MfaEnrollmentError` | `mfa.enrollAuthenticator()` | `err instanceof MfaEnrollmentError` |
 | `MfaChallengeError` | `mfa.challengeAuthenticator()` | `err instanceof MfaChallengeError` |
