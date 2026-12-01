@@ -1539,10 +1539,12 @@ export class ServerClient<TStoreOptions = unknown> {
     const domain = await this.#resolveDomain(storeOptions);
     const authClient = this.#getAuthClient(domain);
 
-    // Narrow on the destination field; there is no shared discriminant.
-    return 'phoneNumber' in options
-      ? authClient.passwordless.challengeWithPhoneNumber(options, requestOptions)
-      : authClient.passwordless.challengeWithEmail(options, requestOptions);
+    // Narrow on the destination field; there is no shared discriminant. An explicit
+    // `phoneNumber: undefined` (e.g. from a spread) must not select the phone path.
+    if ('phoneNumber' in options && options.phoneNumber !== undefined) {
+      return authClient.passwordless.challengeWithPhoneNumber(options, requestOptions);
+    }
+    return authClient.passwordless.challengeWithEmail(options as ChallengeWithEmailOptions, requestOptions);
   }
 
   /**
@@ -1554,8 +1556,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * `http://auth0.com/oauth/grant-type/passwordless/otp`), writes the resulting tokens as a fresh
    * session, and returns the `authorizationDetails` (when RAR was used).
    *
-   * Unlike {@link ServerClient#completePasswordless}, scope is NOT injected here: the caller controls
-   * it via `options.scope`, matching the core `getTokenByPasswordlessDbConnection` contract.
+   * Like the other login methods, `openid` is always included in the requested scope (added to
+   * `options.scope` when missing), so the response carries an ID token for the session's `user`.
    *
    * @param options {@link TokenByPasswordlessDbConnectionOptions} (`{ authSession, otp, scope?, audience? }`).
    * @param storeOptions Optional options passed to the resolver / stores.
@@ -1586,35 +1588,36 @@ export class ServerClient<TStoreOptions = unknown> {
     const domain = await this.#resolveDomain(storeOptions);
     const authClient = this.#getAuthClient(domain);
 
-    // The core exchange does NOT inject `openid`; the caller controls scope on `options.scope`.
+    // The core exchange does not inject `openid`; ensure it here so an ID token (and its claims) always
+    // comes back, otherwise a login could be merged into another user's existing session.
+    const scope = ensureOpenIdScope(options.scope);
     let response: Response | undefined;
     let tokenEndpointResponse: TokenResponse;
 
     if (options.fullResponse) {
       const res = await authClient.passwordless.getTokenByPasswordlessDbConnection(
-        { ...options, fullResponse: true as const },
+        { ...options, scope, fullResponse: true as const },
         requestOptions
       );
       tokenEndpointResponse = res.data;
       response = res.response;
     } else {
       tokenEndpointResponse = await authClient.passwordless.getTokenByPasswordlessDbConnection(
-        options,
+        { ...options, scope },
         requestOptions
       );
     }
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
+    // The token was requested for `options.audience` when given, so store it under that audience
+    // (as mfa.verify does) rather than under the client-level one.
+    const audience = options.audience ?? this.#options.authorizationParams?.audience ?? 'default';
+
     // Stamp the session-expiry ceiling at login, like completeInteractiveLogin and mfa.verify do
     // (this is a fresh login).
     const stateData = applySessionExpiryAtLogin(
-      updateStateData(
-        this.#options.authorizationParams?.audience ?? 'default',
-        existingStateData,
-        tokenEndpointResponse,
-        { domain }
-      ),
+      updateStateData(audience, existingStateData, tokenEndpointResponse, { domain }),
       tokenEndpointResponse.claims
     );
 
