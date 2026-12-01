@@ -20,6 +20,7 @@ import {
   SessionTransferTokenResult,
   ServerClientOptions,
   SessionData,
+  StartEnterpriseLoginOptions,
   StartInteractiveLoginOptions,
   StartLinkUserOptions,
   StartPasswordlessOptions,
@@ -29,6 +30,7 @@ import {
   TokenSet,
   TransactionData,
   TransactionStore,
+  UserClaims,
 } from './types.js';
 import {
   BackchannelLogoutError,
@@ -42,13 +44,17 @@ import {
 import {
   updateStateData,
   updateStateDataForConnectionTokenSet,
+  matchesConnectionTokenSet,
   isSessionExpiryReached,
   applySessionExpiryAtLogin,
+  checkSessionExpiryAtLogin,
+  createUpdatedTokenSet,
 } from './state/utils.js';
 import {
   TokenForConnectionError,
   AuthClient,
   AuthorizationDetails,
+  isFederatedDomain,
   MissingCapturedResponseError,
   OrganizationValidationError,
   PasswordlessStartError,
@@ -58,14 +64,19 @@ import {
   TokenExchangeError,
   TokenResponse,
 } from '@auth0/auth0-auth-js';
-import type { RequestOptions } from '@auth0/auth0-auth-js';
-import { compareScopes, ensureOpenIdScope } from './utils.js';
+import type { BuildLogoutUrlOptions, RequestOptions } from '@auth0/auth0-auth-js';
+import { compareScopes, ensureOpenIdScope, isGeneratedState, normalizeNullParams, resolveAudience } from './utils.js';
 import { decodeJwt } from 'jose';
 import type { AuthClientOptions, GetUserInfoOptions, UserInfoResponse } from '@auth0/auth0-auth-js';
 import { getTelemetryConfig } from './telemetry.js';
 import { ServerMfaClient } from './mfa/server-mfa-client.js';
 import { ServerPasskeyClient } from './passkey/server-passkey-client.js';
+import { isPasskeyTransactionData } from './passkey/passkey-transaction.js';
+import { TransactionSlot } from './store/transaction-slot.js';
+import type { StoreIdentifier } from './store/transaction-slot.js';
 import { ServerDatabaseClient } from './database/server-database-client.js';
+import { NullStateStore, applyEnterpriseConnectRestrictions } from './enterprise-connect.js';
+import { ServerAnonymousClient } from './anonymous/server-anonymous-client.js';
 
 const normalizeDomain = (value: string) => {
   const trimmed = value.trim();
@@ -84,6 +95,9 @@ const decodeIssuer = (token: string) => {
 
 // RFC 8693 token-type URI for an ID token, used as the actor token type default.
 const ID_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:id_token';
+
+// How long a login or magic-link transaction can be completed, in seconds. Same as the transaction cookie lifetime.
+const TRANSACTION_LIFETIME = 60 * 60;
 
 // A small skew so an ID token about to expire is treated as expired and refreshed, rather than
 // being sent as an actor token and rejected by the server on its `exp` check.
@@ -112,18 +126,68 @@ const isTokenExpired = (token: string): boolean => {
   }
 };
 
+// The hint that `logout()` is asked to send. No hint is the default, as is `'none'` and a value that is not a known
+// hint, which a JavaScript caller can pass: the confirmation prompt then stays, instead of being skipped by accident.
+const hintToSend = (hint: LogoutOptions['hint']): 'id_token_hint' | 'logout_hint' | undefined =>
+  hint === 'id_token_hint' || hint === 'logout_hint' ? hint : undefined;
+
+// Reads the claims that decide which logout hint to send from the ID token stored in the session. The token is not
+// verified: it only picks the hint, and Auth0 verifies the hint it receives.
+const readLogoutHintClaims = (idToken: string): { sid?: string; aud?: string | string[] } => {
+  try {
+    const { sid, aud } = decodeJwt(idToken);
+    return { sid: typeof sid === 'string' && sid ? sid : undefined, aud };
+  } catch {
+    return {};
+  }
+};
+
+// Chooses the hint that lets Auth0 skip the confirmation prompt. The `sid` names the Auth0 session that a hint
+// belongs to, so the ID token is sent first when it has a `sid` and was issued to this application. Otherwise the
+// `sid` of the session is sent as `logout_hint`. When no `sid` is known at all (logins through a grant, such as a
+// passkey or passwordless login, give an ID token without one), no hint is sent and Auth0 asks the user: an ID token
+// without a `sid` names no session.
+const selectLogoutHint = (
+  hint: 'id_token_hint' | 'logout_hint',
+  stateData: StateData | undefined,
+  clientId: string
+): Pick<BuildLogoutUrlOptions, 'idTokenHint' | 'logoutHint'> => {
+  if (!stateData) {
+    return {};
+  }
+
+  const idToken = typeof stateData.idToken === 'string' && stateData.idToken ? stateData.idToken : undefined;
+  const claims = idToken ? readLogoutHintClaims(idToken) : {};
+  const sendIdToken = hint === 'id_token_hint' && idToken !== undefined && claims.aud === clientId;
+
+  if (sendIdToken && claims.sid) {
+    return { idTokenHint: idToken };
+  }
+
+  // The `sid` of the latest ID token wins over `internal.sid`, which can be older.
+  const storedSid = stateData.internal?.sid;
+  const sessionId = claims.sid ?? (typeof storedSid === 'string' && storedSid ? storedSid : undefined);
+
+  return sessionId ? { logoutHint: sessionId } : {};
+};
+
+/** @category Getting Started */
 export class ServerClient<TStoreOptions = unknown> {
   readonly #options: ServerClientOptions<TStoreOptions>;
   readonly #transactionStore: TransactionStore<TStoreOptions>;
   readonly #transactionStoreIdentifier: string;
+  readonly #enableParallelTransactions: boolean;
   readonly #stateStore: StateStore<TStoreOptions>;
   readonly #stateStoreIdentifier: string;
+  readonly #anonymousSessionIdentifier: string;
+  readonly #enterpriseConnect: boolean;
   readonly #authClientOptions: Omit<AuthClientOptions, 'domain'>;
   readonly #staticDomain?: string;
   readonly #authClient?: AuthClient;
   readonly #mfaClient: ServerMfaClient<TStoreOptions>;
   readonly #passkeyClient: ServerPasskeyClient<TStoreOptions>;
   readonly #databaseClient: ServerDatabaseClient<TStoreOptions>;
+  readonly #anonymousClient?: ServerAnonymousClient<TStoreOptions>;
 
   /**
    * The underlying `authClient` instance that can be used to interact with the Auth0 Authentication API.
@@ -131,15 +195,37 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * This property can only be used when `domain` is configured as a static string.
    * In resolver mode (`domain` as a function), the SDK resolves the domain per request,
-   * so use `ServerClient` methods instead.
+   * so use {@link ServerClient#getAuthClient} or the `ServerClient` methods instead.
    *
    * Important: the methods exposed on the `authClient` instance do not handle any session or state management.
+   *
+   * @category Getting Started
    */
   public get authClient(): AuthClient {
     if (!this.#authClient) {
       throw new InvalidConfigurationError('authClient is only available when using a static domain configuration.');
     }
     return this.#authClient;
+  }
+
+  /**
+   * Returns the `authClient` for the domain of the current request, in both static and resolver mode, and also
+   * with `enterpriseConnect`.
+   *
+   * In static mode this is the same instance as {@link ServerClient#authClient}. In resolver mode the
+   * domain is resolved from `storeOptions` on each call, which is why the `authClient` getter cannot
+   * provide it there.
+   *
+   * Important: like `authClient`, the returned client does not handle any session or state management.
+   *
+   * @param storeOptions Optional options passed to the domain resolver.
+   * @throws {InvalidConfigurationError} When the domain resolver returns no domain.
+   *
+   * @category Getting Started
+   */
+  public async getAuthClient(storeOptions?: TStoreOptions): Promise<AuthClient> {
+    const domain = await this.#resolveDomain(storeOptions);
+    return this.#getAuthClient(domain);
   }
 
   /**
@@ -155,6 +241,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * is available in both static and resolver (multi-tenant) domain modes. In resolver
    * mode, pass the same `storeOptions` to the MFA methods so each request resolves the
    * intended tenant.
+   *
+   * @category MFA
    */
   public get mfa(): ServerMfaClient<TStoreOptions> {
     return this.#mfaClient;
@@ -163,12 +251,19 @@ export class ServerClient<TStoreOptions = unknown> {
   /**
    * The passkey client for signing up and logging in users with WebAuthn credentials.
    *
-   * Provides `register()` and `challenge()` to request signup/login challenges, and
-   * `getToken()` to exchange the resulting credential for tokens and persist the session.
+   * Provides `startSignup()` and `startLogin()` to request signup/login challenges while keeping
+   * the `authSession` in the transaction store, and `complete()` to exchange the resulting
+   * credential for tokens and persist the session. These are the recommended methods. The
+   * lower-level `register()`, `challenge()` and `getToken()` do the same without keeping the flow,
+   * leaving the `authSession` to the application; use them only when the application keeps the
+   * flow itself.
    *
    * Unlike `mfa`, this property is available in both static and resolver (multi-tenant)
-   * domain modes. In resolver mode, pass the same `storeOptions` to `register()`/`challenge()`
-   * and `getToken()` so the credential is exchanged against the tenant that issued it.
+   * domain modes. `complete()` uses the tenant that started the flow. With `register()`/`challenge()`,
+   * the `storeOptions` passed to `getToken()` must make the domain resolver return the tenant that
+   * issued the `authSession`.
+   *
+   * @category Passkeys
    */
   public get passkey(): ServerPasskeyClient<TStoreOptions> {
     return this.#passkeyClient;
@@ -185,24 +280,92 @@ export class ServerClient<TStoreOptions = unknown> {
    * Like `passkey`, this property is available in both static and resolver
    * (multi-tenant) domain modes. In resolver mode, pass `storeOptions` so the
    * request resolves the intended tenant.
+   *
+   * @category Database
    */
   public get database(): ServerDatabaseClient<TStoreOptions> {
     return this.#databaseClient;
   }
 
+  /**
+   * The anonymous session client, for giving a visitor who has not logged in a stable
+   * identity and an access token for your API.
+   *
+   * Provides `createSession()` to establish the anonymous identity, `getAccessToken()` to
+   * obtain and renew anonymous access tokens, `getSession()` to check whether a visitor
+   * already has one, and `logout()` to discard it.
+   *
+   * Requires `anonymousStore` on the `ServerClient`, and a tenant and client configured for
+   * anonymous sessions. Anonymous sessions are kept in that store, never in the state
+   * store, so `getSession()` and `getUser()` still report no user while one is active.
+   *
+   * The anonymous session ends when the visitor logs in: every login method clears it once
+   * the user session is written, unless you set `clearAnonymousSessionOnLogin: false`.
+   * {@link ServerClient.logout} clears it too.
+   *
+   * For `/authorize` flows, `startInteractiveLogin()` links the anonymous session to
+   * the user automatically via a Session Transfer Ticket — no extra configuration needed.
+   * For logins that bypass `/authorize` (passkey, passwordless, backchannel, custom token
+   * exchange), the anonymous session is not linked. Read `anonymous.getSession()` before
+   * the login to get the anonymous `sub` for a manual merge, or set
+   * `clearAnonymousSessionOnLogin: false` and clear it yourself afterwards.
+   *
+   * Like `passkey` and `database`, this works in both static and resolver (multi-tenant)
+   * domain modes.
+   *
+   * @throws {InvalidConfigurationError} When no `anonymousStore` is configured.
+   *
+   * @category Anonymous Sessions
+   */
+  public get anonymous(): ServerAnonymousClient<TStoreOptions> {
+    if (!this.#anonymousClient) {
+      throw new InvalidConfigurationError(
+        'anonymous is only available when an `anonymousStore` is configured on the ServerClient.'
+      );
+    }
+    return this.#anonymousClient;
+  }
+
+  /** @category Getting Started */
   constructor(options: ServerClientOptions<TStoreOptions>) {
     this.#options = options;
+    this.#enterpriseConnect = !!options.enterpriseConnect;
     this.#stateStoreIdentifier = this.#options.stateIdentifier || '__a0_session';
     this.#transactionStoreIdentifier = this.#options.transactionIdentifier || '__a0_tx';
+    this.#enableParallelTransactions = !!this.#options.enableParallelTransactions;
+    this.#anonymousSessionIdentifier = this.#options.anonymousSessionIdentifier || '__a0_anon';
     this.#transactionStore = options.transactionStore;
-    this.#stateStore = options.stateStore;
 
-    if (!this.#options.stateStore) {
+    if (!this.#enterpriseConnect && !this.#options.stateStore) {
       throw new MissingRequiredArgumentError('stateStore');
     }
 
+    this.#stateStore = this.#enterpriseConnect
+      ? new NullStateStore<TStoreOptions>()
+      : this.#options.stateStore!;
+
     if (!this.#options.transactionStore) {
       throw new MissingRequiredArgumentError('transactionStore');
+    }
+
+    if (this.#enterpriseConnect) {
+      const scope = this.#options.authorizationParams?.scope ?? '';
+      if (scope.includes('offline_access')) {
+        console.warn(
+          '[Auth0] Enterprise Connect: "offline_access" in scope has no effect. ' +
+            'B2B Integration clients are not issued refresh tokens.'
+        );
+      }
+
+      if (this.#options.organization || this.#options.authorizationParams?.organization) {
+        console.warn(
+          '[Auth0] Enterprise Connect: static "organization" is set. ' +
+            'The organization is resolved per login by HRD from the login_hint email domain. ' +
+            'A static value routes all enterprise users to the same organization.'
+        );
+      }
+
+      applyEnterpriseConnectRestrictions(this);
     }
 
     if (typeof this.#options.domain !== 'string' && typeof this.#options.domain !== 'function') {
@@ -230,6 +393,19 @@ export class ServerClient<TStoreOptions = unknown> {
       });
     }
 
+    // The other store identifiers that the passkey transaction identifier must not start with, or be the start of.
+    const storeIdentifiers: StoreIdentifier[] = [
+      { option: 'transactionIdentifier', identifier: this.#transactionStoreIdentifier },
+      { option: 'stateIdentifier', identifier: this.#stateStoreIdentifier },
+    ];
+
+    if (this.#options.anonymousStore) {
+      storeIdentifiers.push({
+        option: 'anonymousSessionIdentifier',
+        identifier: this.#anonymousSessionIdentifier,
+      });
+    }
+
     // The MFA client resolves the domain per call, so it is available in both static and
     // resolver (multi-tenant) modes. In static mode `#resolveDomain` returns the normalized
     // static domain and `#getAuthClient` returns the same cached `#authClient`, so behavior is
@@ -240,6 +416,7 @@ export class ServerClient<TStoreOptions = unknown> {
       stateStore: this.#stateStore,
       stateStoreIdentifier: this.#stateStoreIdentifier,
       defaultAudience: this.#options.authorizationParams?.audience ?? 'default',
+      onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
     });
 
     // The passkey client resolves the domain per call, so it is available in both
@@ -249,8 +426,18 @@ export class ServerClient<TStoreOptions = unknown> {
       getAuthClient: (domain) => this.#getAuthClient(domain),
       stateStore: this.#stateStore,
       stateStoreIdentifier: this.#stateStoreIdentifier,
+      transaction: new TransactionSlot({
+        store: this.#transactionStore,
+        identifier: {
+          option: 'passkeyTransactionIdentifier',
+          identifier: this.#options.passkeyTransactionIdentifier || '__a0_passkey_tx',
+        },
+        otherIdentifiers: storeIdentifiers,
+        isEntry: isPasskeyTransactionData,
+      }),
       defaultScope: this.#options.authorizationParams?.scope,
       defaultAudience: this.#options.authorizationParams?.audience,
+      onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
     });
 
     // The database client resolves the domain per call (works in both static and
@@ -260,6 +447,24 @@ export class ServerClient<TStoreOptions = unknown> {
       resolveDomain: (storeOptions) => this.#resolveDomain(storeOptions),
       getAuthClient: (domain) => this.#getAuthClient(domain),
     });
+
+    // The anonymous client needs its own store, so it is only built when one is configured.
+    // Anonymous sessions deliberately never touch the state store: an anonymous visitor is
+    // not a logged-in user, and writing one there would make `getSession()` / `getUser()`
+    // report a session for someone who never authenticated.
+    if (this.#options.anonymousStore) {
+      this.#anonymousClient = new ServerAnonymousClient({
+        resolveDomain: (storeOptions) => this.#resolveDomain(storeOptions),
+        getAuthClient: (domain) => this.#getAuthClient(domain),
+        isResolverMode: () => this.#isResolverMode(),
+        anonymousStore: this.#options.anonymousStore,
+        anonymousStoreIdentifier: this.#anonymousSessionIdentifier,
+        // Only the audience is inherited from the client-level authorizationParams. The
+        // scope there is written for a user session (`openid profile email offline_access`)
+        // and none of it applies to an anonymous identity.
+        defaultAudience: this.#options.authorizationParams?.audience,
+      });
+    }
   }
 
   async #resolveDomain(storeOptions?: TStoreOptions): Promise<string> {
@@ -305,11 +510,70 @@ export class ServerClient<TStoreOptions = unknown> {
       return normalizeDomain(issuerFromClaims);
     }
 
+    // Sessions written without `domain` or `user.iss` still carry the ID token they were created with.
+    const issuerFromIdToken = stateData.idToken ? decodeIssuer(stateData.idToken) : undefined;
+    if (issuerFromIdToken && issuerFromIdToken.trim().length > 0) {
+      try {
+        return normalizeDomain(issuerFromIdToken);
+      } catch {
+        // Malformed issuer: unknown domain, treated as a mismatch by the caller.
+      }
+    }
+
     return;
   }
 
   #isResolverMode(): boolean {
     return typeof this.#options.domain === 'function';
+  }
+
+  /**
+   * Resolves the transaction store identifier (cookie name) for a login.
+   *
+   * When `enableParallelTransactions` is on and a `state` is available, the identifier is
+   * state-scoped (`${transactionIdentifier}${state}`) so concurrent in-flight logins get separate
+   * cookies instead of overwriting one. The identifier fully owns its separator: no `_` is inserted
+   * here, so a consumer passing `transactionIdentifier: "__txn_"` gets `__txn_<state>` and single
+   * mode stays `__txn_`. Otherwise (flag off, or no `state`), the fixed `#transactionStoreIdentifier`
+   * is used verbatim — preserving today's behavior exactly.
+   *
+   * On a callback the `state` comes from the URL, so it is attacker-controlled. The SDK only ever
+   * generates a UUID, so any other `state` throws `MissingTransactionError` before it can become part
+   * of a cookie name or store key.
+   */
+  #txnIdentifier(state: string | null | undefined): string {
+    if (this.#enableParallelTransactions && state) {
+      if (!isGeneratedState(state)) {
+        throw new MissingTransactionError();
+      }
+      return `${this.#transactionStoreIdentifier}${state}`;
+    }
+    return this.#transactionStoreIdentifier;
+  }
+
+  /**
+   * Finds the transaction for a callback, and the identifier it is kept under.
+   *
+   * With `enableParallelTransactions` on, a transaction started before the flag was turned on is still kept
+   * under the fixed identifier. It is used when it stored the callback's own `state`, so a callback can only
+   * complete, or clean up, the transaction it belongs to.
+   */
+  async #getTransaction(
+    state: string | null,
+    storeOptions?: TStoreOptions
+  ): Promise<{ identifier: string; transactionData: TransactionData | undefined }> {
+    const identifier = this.#txnIdentifier(state);
+    const transactionData = await this.#transactionStore.get(identifier, storeOptions);
+
+    if (transactionData || identifier === this.#transactionStoreIdentifier) {
+      return { identifier, transactionData };
+    }
+
+    const fixed = await this.#transactionStore.get(this.#transactionStoreIdentifier, storeOptions);
+    return {
+      identifier: this.#transactionStoreIdentifier,
+      transactionData: fixed && fixed.state === state ? fixed : undefined,
+    };
   }
 
   async #isSessionForCurrentDomain(stateData: StateData, storeOptions?: TStoreOptions): Promise<boolean> {
@@ -319,6 +583,96 @@ export class ServerClient<TStoreOptions = unknown> {
     }
     const resolvedDomain = await this.#resolveDomain(storeOptions);
     return sessionDomain === resolvedDomain;
+  }
+
+  /**
+   * Starts the Enterprise Connect login flow. Performs WebFinger domain discovery
+   * and, if the email domain is federated, initiates an interactive login with `login_hint`.
+   *
+   * The domain is resolved once, so the discovery and `/authorize` use the same domain.
+   *
+   * @param options Options including the user's email, an optional returnTo URL, and optional authorizationParams.
+   * @param storeOptions Optional options passed to the Transaction Store.
+   *
+   * @returns A URL to redirect to (federated domain) or null (not federated / invalid email).
+   *
+   * @category Login & Logout
+   */
+  public async startEnterpriseLogin(options: StartEnterpriseLoginOptions, storeOptions?: TStoreOptions): Promise<URL | null> {
+    const parts = options.email.split('@');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+    const emailDomain = parts[1].toLowerCase();
+
+    const domain = await this.#resolveDomain(storeOptions);
+    const isFederated = await isFederatedDomain(domain, emailDomain, {
+      customFetch: this.#options.customFetch,
+      telemetry: getTelemetryConfig(this.#options.telemetry),
+    });
+
+    if (!isFederated) return null;
+
+    return this.#startInteractiveLogin(
+      {
+        // The email always wins as `login_hint`, so `/authorize` routes the same email domain WebFinger checked.
+        authorizationParams: { ...options.authorizationParams, login_hint: options.email },
+        appState: options.returnTo ? { returnTo: options.returnTo } : undefined,
+      },
+      storeOptions,
+      domain
+    );
+  }
+
+  /**
+   * Discards the anonymous session once a login has established a user session.
+   *
+   * Called by every method that writes a user session, always AFTER the state store has been
+   * written. An anonymous session outliving the login would leave a 30-day bearer credential
+   * in a cookie on every request, and `anonymous.getAccessToken()` would keep minting
+   * anonymous tokens for a visitor who is no longer anonymous.
+   *
+   * Two deliberate properties:
+   * - **Best-effort.** The user is authenticated and their session is already persisted by
+   *   this point, so a failing anonymous store must not turn a successful login into an
+   *   error. The visitor would be unable to log in at all because of leftover state they
+   *   cannot see or clear.
+   * - **Unconditional across domains.** In resolver (multi-tenant) mode the anonymous session
+   *   is dropped even when it was created against a different Auth0 domain than the one just
+   *   logged into. The anonymous store holds a single session per visitor, and "no anonymous
+   *   session survives a login" is a rule that can be reasoned about; a domain-dependent one
+   *   cannot.
+   *
+   * Skipped entirely when no `anonymousStore` is configured, or when the application opted
+   * out with `clearAnonymousSessionOnLogin: false`.
+   */
+  async #clearAnonymousSessionAfterLogin(storeOptions?: TStoreOptions): Promise<void> {
+    if (this.#options.clearAnonymousSessionOnLogin === false) {
+      return;
+    }
+
+    await this.#discardAnonymousSession(storeOptions);
+  }
+
+  /**
+   * Drops the anonymous session, swallowing store failures.
+   *
+   * Shared by the login sites and {@link ServerClient.logout}. Both run after the user
+   * session has already been written or deleted, so the outcome the caller cares about is
+   * settled: a failing anonymous store must not fail a login the user completed, nor block a
+   * logout redirect and leave the visitor unable to log out. When the store is the
+   * cookie-backed default this cannot fail, since deleting is a `Set-Cookie` on the response.
+   *
+   * No-op when no `anonymousStore` is configured.
+   */
+  async #discardAnonymousSession(storeOptions?: TStoreOptions): Promise<void> {
+    if (!this.#anonymousClient) {
+      return;
+    }
+
+    try {
+      await this.#anonymousClient.logout(storeOptions);
+    } catch {
+      // best-effort: cleanup must not fail the login or logout that triggered it
+    }
   }
 
   /**
@@ -332,18 +686,34 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    *
    * @throws {OrganizationValidationError} If the resolved `organization` is blank.
-   * @throws {InvalidConfigurationError} If `invitation` is provided without an `organization`.
    * @throws {BuildAuthorizationUrlError} If there was an issue when building the Authorization URL.
    *
    * @returns A promise resolving to a URL object, representing the URL to redirect the user-agent to to request authorization at Auth0.
+   *
+   * @category Login & Logout
    */
   public async startInteractiveLogin(options?: StartInteractiveLoginOptions, storeOptions?: TStoreOptions) {
+    return this.#startInteractiveLogin(options, storeOptions);
+  }
+
+  /**
+   * Starts the interactive login. `resolvedDomain`, when given, is used instead of resolving the domain again, so
+   * `startEnterpriseLogin` runs the WebFinger discovery and `/authorize` against the same domain.
+   */
+  async #startInteractiveLogin(
+    options: StartInteractiveLoginOptions | undefined,
+    storeOptions: TStoreOptions | undefined,
+    resolvedDomain?: string
+  ) {
     const redirectUri = options?.authorizationParams?.redirect_uri ?? this.#options.authorizationParams?.redirect_uri;
     if (!redirectUri) {
       throw new MissingRequiredArgumentError('authorizationParams.redirect_uri');
     }
 
-    const scope = ensureOpenIdScope(options?.authorizationParams?.scope ?? this.#options.authorizationParams?.scope);
+    const rawScope = ensureOpenIdScope(options?.authorizationParams?.scope ?? this.#options.authorizationParams?.scope);
+    const scope = this.#enterpriseConnect
+      ? rawScope.split(' ').filter(s => s !== 'offline_access').join(' ')
+      : rawScope;
 
     // Resolve organization in precedence order. Per-login values always win over
     // client-level values (consistent with how audience/scope/redirect_uri resolve
@@ -373,31 +743,48 @@ export class ServerClient<TStoreOptions = unknown> {
       throw new OrganizationValidationError('organization must not be blank');
     }
 
-    // An invitation ticket is only meaningful in the context of an organization;
-    // Auth0's invitation flow requires both parameters. Fail fast rather than
-    // sending an invalid authorize request. `invitation` is supported both as the
-    // first-class option and via authorizationParams (which is spread into the
-    // request below), so both sources are guarded.
-    const hasInvitation = !!(options?.invitation || options?.authorizationParams?.invitation);
-    if (hasInvitation && !resolvedOrganization) {
-      throw new InvalidConfigurationError('organization is required when invitation is provided.');
+    // Only with `enableParallelTransactions`: an anti-forgery `state`, in addition to PKCE. It is sent in the
+    // authorize request, scopes the transaction's identifier, so concurrent logins don't overwrite one another,
+    // and is checked as `expectedState` at the token exchange. Without the flag no `state` is generated, and
+    // the authorize request and the callback check stay as they were.
+    const state = this.#enableParallelTransactions ? crypto.randomUUID() : undefined;
+
+    const domain = resolvedDomain ?? (await this.#resolveDomain(storeOptions));
+    const authClient = this.#getAuthClient(domain);
+
+    // If an anonymous session is active, mint a transfer ticket so Auth0 can link the
+    // anonymous identity to the authenticated user at /authorize. The cookie path is not
+    // viable for RWA — the auth0_anon cookie goes to Node.js, never the browser.
+    // mintTransferToken is fail-open: a null result means login proceeds without linking.
+    let anonTransferToken: string | undefined;
+    if (this.#options.anonymousStore) {
+      try {
+        const stateData = await this.#options.anonymousStore.get(this.#anonymousSessionIdentifier, storeOptions);
+        if (stateData?.sessionToken) {
+          anonTransferToken = (await authClient.anonymous.mintTransferToken(stateData.sessionToken)) ?? undefined;
+        }
+      } catch {
+        // fail-open — a store error must not block login
+      }
     }
 
-    const domain = await this.#resolveDomain(storeOptions);
-    const authClient = this.#getAuthClient(domain);
+    // The same object builds the request and resolves the audience stored for it, so the two always agree.
+    const authorizationParams = normalizeNullParams(options?.authorizationParams);
     const { codeVerifier, authorizationUrl } = await authClient.buildAuthorizationUrl({
       pushedAuthorizationRequests: options?.pushedAuthorizationRequests,
+      state,
       authorizationParams: {
-        ...options?.authorizationParams,
+        ...authorizationParams,
         redirect_uri: redirectUri,
         scope,
         ...(resolvedOrganization ? { organization: resolvedOrganization } : {}),
         ...(options?.invitation ? { invitation: options.invitation } : {}),
+        ...(anonTransferToken ? { anon_transfer_token: anonTransferToken } : {}),
       },
     });
 
     const transactionState: TransactionData = {
-      audience: options?.authorizationParams?.audience ?? this.#options.authorizationParams?.audience,
+      audience: resolveAudience(this.#options.authorizationParams, authorizationParams),
       codeVerifier,
       domain,
     };
@@ -410,7 +797,13 @@ export class ServerClient<TStoreOptions = unknown> {
       transactionState.appState = options.appState;
     }
 
-    await this.#transactionStore.set(this.#transactionStoreIdentifier, transactionState, false, storeOptions);
+    if (state) {
+      transactionState.state = state;
+      // Each login keeps its own entry, so a custom store needs to know when it can drop an abandoned one.
+      transactionState.expiresAt = Math.floor(Date.now() / 1000) + TRANSACTION_LIFETIME;
+    }
+
+    await this.#transactionStore.set(this.#txnIdentifier(state), transactionState, false, storeOptions);
 
     return authorizationUrl;
   }
@@ -422,12 +815,17 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code-for-token exchange.
    *
-   * @throws {MissingTransactionError} When no transaction was found.
-   * @throws {TokenByCodeError} If there was an issue requesting the access token.
+   * @throws {MissingTransactionError} When no transaction was found. With `enableParallelTransactions`, that
+   *   includes a callback whose `state` is missing, malformed or belongs to no stored transaction.
+   * @throws {TokenByCodeError} If there was an issue requesting the access token. With `enableParallelTransactions`,
+   *   that includes a callback whose `state` is missing or doesn't match the one the login sent, and the
+   *   transaction is then deleted.
    * @throws {OrganizationValidationError} When an organization was requested at login and the returned ID token's organization claim is missing or does not match; nothing is persisted.
-   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. Also in Enterprise Connect mode.
    *
    * @returns A promise resolving to an object, containing the original appState (if present) and the authorizationDetails (when RAR was used).
+   * In Enterprise Connect mode, also includes `idTokenClaims` and `user`, and, as nothing is stored in that mode, the issued
+   * `idToken`, the access token as `tokenSet`, and the `session_expiry` ceiling as `sessionExpiresAt` (if any).
    *
    * @remarks
    * This method does not support the `fullResponse` opt-in in v1. It accepts
@@ -435,26 +833,91 @@ export class ServerClient<TStoreOptions = unknown> {
    * `fullResponse` would require a new options parameter and is deferred to
    * a later revision.
    * TODO(#<issue-number>): add fullResponse overload to completeInteractiveLogin in a future minor.
+   *
+   * @category Login & Logout
    */
-  public async completeInteractiveLogin<TAppState = unknown>(url: URL, storeOptions?: TStoreOptions, requestOptions?: RequestOptions) {
-    const transactionData = await this.#transactionStore.get(this.#transactionStoreIdentifier, storeOptions);
+  public async completeInteractiveLogin<TAppState = unknown>(url: URL, storeOptions?: TStoreOptions, requestOptions?: RequestOptions): Promise<{
+    appState?: TAppState;
+    authorizationDetails?: AuthorizationDetails[];
+    idTokenClaims?: Record<string, unknown>;
+    user?: UserClaims;
+    idToken?: string;
+    tokenSet?: TokenSet;
+    sessionExpiresAt?: number;
+  }> {
+    // With `enableParallelTransactions` the transaction is kept under its `state`, so the callback's `state`
+    // finds it. Without it, or for the link/unlink callbacks, which carry no `state`, it is the fixed identifier.
+    const oauthState = url.searchParams.get('state');
+    const { identifier: transactionIdentifier, transactionData } = await this.#getTransaction(oauthState, storeOptions);
 
     if (!transactionData) {
       throw new MissingTransactionError();
     }
 
+    // Only with `enableParallelTransactions`, where the login sent a `state`: a callback with another one, or
+    // none, is rejected. Without the flag no `state` was sent, so none is expected back, as before. Link/unlink
+    // and logins started before the flag was turned on have none either.
+    const expectedState =
+      this.#enableParallelTransactions && typeof transactionData.state === 'string' ? transactionData.state : undefined;
     const domain = transactionData.domain ?? (await this.#resolveDomain(storeOptions));
     const authClient = this.#getAuthClient(domain);
-    const tokenEndpointResponse = await authClient.getTokenByCode(url, {
-      // TransactionData.codeVerifier is optional only to accommodate magic-link transactions.
-      codeVerifier: transactionData.codeVerifier!,
-      organization: transactionData.organization,
-    }, requestOptions);
+    let tokenEndpointResponse: TokenResponse;
+    try {
+      tokenEndpointResponse = await authClient.getTokenByCode(url, {
+        // TransactionData.codeVerifier is optional only to accommodate magic-link transactions.
+        codeVerifier: transactionData.codeVerifier!,
+        organization: transactionData.organization,
+        expectedState,
+      }, requestOptions);
+    } catch (e) {
+      // With `enableParallelTransactions`, a failed callback can't be completed again, so its transaction is
+      // deleted rather than left until it expires. Only its own, though. Without the flag, the fixed identifier
+      // holds the latest login, and nothing tells whose callback this is, so it is left as before: a callback
+      // from an earlier login (another tab) must not delete a newer one.
+      if (this.#enableParallelTransactions && (expectedState === undefined || oauthState === expectedState)) {
+        try {
+          await this.#transactionStore.delete(transactionIdentifier, storeOptions);
+        } catch {
+          // Best effort: the exchange error is the one the caller needs.
+        }
+      }
+      throw e;
+    }
 
     // The transaction (and its code_verifier) is single-use and spent once the code is exchanged.
     // Delete it now — before applySessionExpiryAtLogin, which can throw the session_expiry lockout
     // — so a born-expired login does not leave the spent transaction lingering until its TTL.
-    await this.#transactionStore.delete(this.#transactionStoreIdentifier, storeOptions);
+    await this.#transactionStore.delete(transactionIdentifier, storeOptions);
+
+    if (this.#enterpriseConnect) {
+      // No session is saved in this mode, but the application builds its own from the result,
+      // so an already-expired session_expiry is rejected here as on the other path.
+      const sessionExpiresAt = checkSessionExpiryAtLogin(tokenEndpointResponse.claims);
+
+      // That check compares the ceiling with the issued-at time, but the login can finish later, and in this mode
+      // the SDK never reads the ceiling again. So compare it with the current time too, as a read of a stored
+      // session would.
+      if (isSessionExpiryReached(sessionExpiresAt)) {
+        throw new SessionExpiredError(
+          'The upstream identity provider session_expiry has been reached; refusing to hand an expired login to the application.'
+        );
+      }
+
+      const claims = tokenEndpointResponse.claims;
+      const user = claims
+        ? (Object.fromEntries(Object.entries(claims).filter(([, v]) => v !== undefined)) as UserClaims)
+        : undefined;
+      return {
+        appState: transactionData.appState as TAppState | undefined,
+        authorizationDetails: tokenEndpointResponse.authorizationDetails,
+        idTokenClaims: claims as Record<string, unknown> | undefined,
+        user,
+        // Nothing is stored in this mode, so the issued tokens are returned to the application.
+        idToken: tokenEndpointResponse.idToken,
+        tokenSet: createUpdatedTokenSet(transactionData.audience ?? 'default', tokenEndpointResponse),
+        sessionExpiresAt,
+      };
+    }
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
     const stateData = applySessionExpiryAtLogin(
@@ -465,10 +928,11 @@ export class ServerClient<TStoreOptions = unknown> {
     );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
+    await this.#clearAnonymousSessionAfterLogin(storeOptions);
 
-    return { appState: transactionData.appState, authorizationDetails: tokenEndpointResponse.authorizationDetails } as {
-      appState?: TAppState;
-      authorizationDetails?: AuthorizationDetails[];
+    return {
+      appState: transactionData.appState as TAppState | undefined,
+      authorizationDetails: tokenEndpointResponse.authorizationDetails,
     };
   }
 
@@ -482,6 +946,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {SessionExpiredError} When the session's `session_expiry` ceiling has been reached; the session is cleared and re-authentication is required.
    *
    * @returns A promise resolving to a URL object, representing the URL to redirect the user-agent to to request authorization at Auth0.
+   *
+   * @category Account Linking
    */
   public async startLinkUser(options: StartLinkUserOptions, storeOptions?: TStoreOptions) {
     const stateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
@@ -506,15 +972,16 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const domain = this.#getSessionDomain(stateData)!;
     const authClient = this.#getAuthClient(domain);
+    const authorizationParams = normalizeNullParams(options.authorizationParams);
     const { linkUserUrl, codeVerifier } = await authClient.buildLinkUserUrl({
       connection: options.connection,
       connectionScope: options.connectionScope,
       idToken: stateData.idToken,
-      authorizationParams: options.authorizationParams,
+      authorizationParams,
     });
 
     const transactionState: TransactionData = {
-      audience: options?.authorizationParams?.audience ?? this.#options.authorizationParams?.audience,
+      audience: resolveAudience(this.#options.authorizationParams, authorizationParams),
       codeVerifier,
       domain,
     };
@@ -539,6 +1006,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {TokenByCodeError} If there was an issue requesting the access token.
    *
    * @returns A promise resolving to an object, containing the original appState (if present).
+   *
+   * @category Account Linking
    */
   public async completeLinkUser<TAppState = unknown>(url: URL, storeOptions?: TStoreOptions, requestOptions?: RequestOptions) {
     // In order to complete the link user flow, we need to exchange the code for a token in the same
@@ -561,6 +1030,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {SessionExpiredError} When the session's `session_expiry` ceiling has been reached; the session is cleared and re-authentication is required.
    *
    * @returns A promise resolving to a URL object, representing the URL to redirect the user-agent to to request authorization at Auth0.
+   *
+   * @category Account Linking
    */
   public async startUnlinkUser(options: StartUnlinkUserOptions, storeOptions?: TStoreOptions) {
     const stateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
@@ -585,14 +1056,15 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const domain = this.#getSessionDomain(stateData)!;
     const authClient = this.#getAuthClient(domain);
+    const authorizationParams = normalizeNullParams(options.authorizationParams);
     const { unlinkUserUrl, codeVerifier } = await authClient.buildUnlinkUserUrl({
       connection: options.connection,
       idToken: stateData.idToken,
-      authorizationParams: options.authorizationParams,
+      authorizationParams,
     });
 
     const transactionState: TransactionData = {
-      audience: options?.authorizationParams?.audience ?? this.#options.authorizationParams?.audience,
+      audience: resolveAudience(this.#options.authorizationParams, authorizationParams),
       codeVerifier,
       domain,
     };
@@ -617,6 +1089,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {TokenByCodeError} If there was an issue requesting the access token.
    *
    * @returns A promise resolving to an object, containing the original appState (if present).
+   *
+   * @category Account Linking
    */
   public async completeUnlinkUser<TAppState = unknown>(url: URL, storeOptions?: TStoreOptions, requestOptions?: RequestOptions) {
     // In order to complete the link user flow, we need to exchange the code for a token in the same
@@ -642,6 +1116,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
    *
    * @returns A promise resolving to an object, containing the authorizationDetails (when RAR was used).
+   *
+   * @category Login & Logout
    */
   public async loginBackchannel(
     options: LoginBackchannelOptions & { fullResponse: true },
@@ -695,6 +1171,7 @@ export class ServerClient<TStoreOptions = unknown> {
     );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
+    await this.#clearAnonymousSessionAfterLogin(storeOptions);
 
     const result: LoginBackchannelResult = {
       authorizationDetails: tokenEndpointResponse.authorizationDetails,
@@ -746,6 +1223,8 @@ export class ServerClient<TStoreOptions = unknown> {
    *   send: 'link',
    *   redirectUri: 'https://app.example.com/auth/callback',
    * });
+   *
+   * @category Passwordless
    */
   public async startPasswordless(
     options: StartPasswordlessOptions,
@@ -810,8 +1289,13 @@ export class ServerClient<TStoreOptions = unknown> {
       domain,
       state,
     };
+    if (this.#enableParallelTransactions) {
+      transactionState.expiresAt = Math.floor(Date.now() / 1000) + TRANSACTION_LIFETIME;
+    }
 
-    await this.#transactionStore.set(this.#transactionStoreIdentifier, transactionState, false, storeOptions);
+    // A magic link always carries a `state`, so in parallel mode its transaction is state-scoped like an
+    // interactive login's, and concurrent magic links do not overwrite one another.
+    await this.#transactionStore.set(this.#txnIdentifier(state), transactionState, false, storeOptions);
   }
 
   /**
@@ -834,6 +1318,8 @@ export class ServerClient<TStoreOptions = unknown> {
    *   with `isMfaRequiredError(error)` to read `cause.mfa_token`.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
+   *
+   * @category Passwordless
    */
   public async completePasswordless(
     options: CompletePasswordlessOptions & { fullResponse: true },
@@ -904,6 +1390,7 @@ export class ServerClient<TStoreOptions = unknown> {
     );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
+    await this.#clearAnonymousSessionAfterLogin(storeOptions);
 
     const result: CompletePasswordlessResult = {
       authorizationDetails: tokenEndpointResponse.authorizationDetails,
@@ -930,21 +1417,33 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param storeOptions Optional options passed to the resolver / stores.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code exchange.
    *
-   * @throws {MissingTransactionError} If no magic-link transaction was found.
-   * @throws {PasswordlessVerifyError} If the returned `state` is missing or does not match.
-   * @throws {TokenByCodeError} If the token exchange fails.
+   * @throws {MissingTransactionError} If no magic-link transaction was found. With `enableParallelTransactions`
+   *   on, the transaction is looked up by the callback's `state`, so a callback whose `state` is missing,
+   *   malformed or unknown throws this instead of `PasswordlessVerifyError`.
+   * @throws {PasswordlessVerifyError} If the returned `state` is missing or does not match the stored one. With
+   *   `enableParallelTransactions` on, only when a transaction was found under the fixed identifier.
+   * @throws {TokenByCodeError} If the token exchange fails. With `enableParallelTransactions`, the transaction is
+   *   then deleted.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
    * @example
    * const result = await serverClient.completePasswordlessMagicLink(callbackUrl, storeOptions);
+   *
+   * @category Passwordless
    */
   public async completePasswordlessMagicLink(
     url: URL,
     storeOptions?: TStoreOptions,
     requestOptions?: RequestOptions
   ): Promise<CompletePasswordlessResult> {
-    const transactionData = await this.#transactionStore.get(this.#transactionStoreIdentifier, storeOptions);
+    // With `enableParallelTransactions` the transaction is kept under its `state`, as for completeInteractiveLogin.
+    // Without it (or with no `state` on the callback) it is the fixed identifier, and the check below rejects it.
+    const returnedState = url.searchParams.get('state');
+    const { identifier: transactionIdentifier, transactionData } = await this.#getTransaction(
+      returnedState,
+      storeOptions
+    );
 
     if (!transactionData) {
       throw new MissingTransactionError();
@@ -952,9 +1451,9 @@ export class ServerClient<TStoreOptions = unknown> {
 
     // TransactionData.state is `unknown` ([key: string]: unknown); validate the type
     // rather than assert it, so a non-string state (e.g. number from a custom store)
-    // falls through to the mismatch branch instead of comparing wrongly.
+    // falls through to the mismatch branch instead of comparing wrongly. In parallel mode
+    // the identifier already binds the transaction to `returnedState`; the check stays as a guard.
     const expectedState = typeof transactionData.state === 'string' ? transactionData.state : undefined;
-    const returnedState = url.searchParams.get('state');
     if (!returnedState || !expectedState || returnedState !== expectedState) {
       throw new PasswordlessVerifyError('State mismatch on magic-link callback');
     }
@@ -965,7 +1464,21 @@ export class ServerClient<TStoreOptions = unknown> {
     // Belt-and-suspenders: `expectedState` is re-validated inside getTokenByMagicLinkCode
     // (openid-client's anti-forgery binding). This is intentionally redundant with the
     // manual check above — do not remove one without auditing the other.
-    const tokenEndpointResponse = await authClient.getTokenByMagicLinkCode(url, { expectedState }, requestOptions);
+    let tokenEndpointResponse: TokenResponse;
+    try {
+      tokenEndpointResponse = await authClient.getTokenByMagicLinkCode(url, { expectedState }, requestOptions);
+    } catch (e) {
+      // As in completeInteractiveLogin: with `enableParallelTransactions`, a failed callback can't be completed
+      // again, so its transaction goes. Without the flag it is left, as before.
+      if (this.#enableParallelTransactions) {
+        try {
+          await this.#transactionStore.delete(transactionIdentifier, storeOptions);
+        } catch {
+          // Best effort: the exchange error is the one the caller needs.
+        }
+      }
+      throw e;
+    }
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
@@ -974,7 +1487,10 @@ export class ServerClient<TStoreOptions = unknown> {
     });
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
-    await this.#transactionStore.delete(this.#transactionStoreIdentifier, storeOptions);
+    // Directly after the user session is written, as on every other login path, so a
+    // transaction store that fails to clean up cannot leave the anonymous session behind too.
+    await this.#clearAnonymousSessionAfterLogin(storeOptions);
+    await this.#transactionStore.delete(transactionIdentifier, storeOptions);
 
     return {
       authorizationDetails: tokenEndpointResponse.authorizationDetails,
@@ -991,6 +1507,8 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @returns The user, or undefined if no user found in the store.
+   *
+   * @category Session
    */
   public async getUser(storeOptions?: TStoreOptions) {
     const stateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
@@ -1018,6 +1536,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * Retrieve the user session from the store, or undefined if no session found.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @returns The session or undefined if no session found in the store.
+   *
+   * @category Session
    */
   public async getSession(storeOptions?: TStoreOptions): Promise<SessionData | undefined> {
     const stateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
@@ -1063,6 +1583,8 @@ export class ServerClient<TStoreOptions = unknown> {
    *                to the underlying `/userinfo` request.
    * @throws {UserInfoError} When the `/userinfo` request fails or the subject check fails.
    * @returns A Promise resolving to the UserInfo claims.
+   *
+   * @category Session
    */
   public async getUserInfo(
     options: GetUserInfoOptions,
@@ -1117,6 +1639,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {SessionExpiredError} When the session's `session_expiry` ceiling has been reached; the session is cleared and no refresh is attempted — the user must re-authenticate.
    *
    * @returns The Token Set when `fullResponse` is omitted, or an {@link ApiResponse} envelope when `fullResponse: true`.
+   *
+   * @category Access Tokens
    */
   public async getAccessToken(
     tokenOptionsOrStoreOptions?: (GetAccessTokenOptions & FullResponseOption) | TStoreOptions,
@@ -1210,11 +1734,15 @@ export class ServerClient<TStoreOptions = unknown> {
     }
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, resolvedStoreOptions);
-    const updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
-      domain: domainForSession,
-    });
+    // No session now means a logout deleted it during the refresh: return the tokens, but do not save
+    // a new session, which would undo the logout.
+    if (existingStateData) {
+      const updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
+        domain: domainForSession,
+      });
 
-    await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, resolvedStoreOptions);
+      await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, resolvedStoreOptions);
+    }
 
     const returnTokenSet: TokenSet = {
       accessToken: tokenEndpointResponse.accessToken,
@@ -1239,6 +1767,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * It first checks if a refresh token exists in the store.
    * If no refresh token is found, it throws an `AccessTokenForConnectionError` indicating
    * that the refresh token was not found.
+   * A call without `loginHint` only uses a cached token that has no `loginHint` either.
    *
    * @param options - Options for retrieving an access token for a connection.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
@@ -1247,6 +1776,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {TokenForConnectionError} If the refresh token was not found or there was an issue requesting the access token.
    *
    * @returns The Connection Token Set, containing the access token for the connection, as well as additional information.
+   *
+   * @category Access Tokens
    */
   public async getAccessTokenForConnection(
     options: AccessTokenForConnectionOptions & { fullResponse: true },
@@ -1285,8 +1816,8 @@ export class ServerClient<TStoreOptions = unknown> {
     // the Auth0 app-session ceiling. Gating this path would reject a connection-token fetch that
     // should still succeed. (The ceiling IS enforced on getAccessToken/getUser/getSession and the
     // link/unlink flows, which depend on the Auth0 session itself.)
-    const connectionTokenSet = stateData?.connectionTokenSets?.find(
-      (tokenSet) => tokenSet.connection === options.connection
+    const connectionTokenSet = stateData?.connectionTokenSets?.find((tokenSet) =>
+      matchesConnectionTokenSet(tokenSet, options)
     );
 
     if (connectionTokenSet && connectionTokenSet.expiresAt > Date.now() / 1000) {
@@ -1366,6 +1897,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {MissingRequiredArgumentError} If `options.token` is an empty string.
    * @throws {MissingSessionError} If no refresh token is found in the session and none was provided.
    * @throws {TokenRevocationError} If the revocation request fails.
+   *
+   * @category Access Tokens
    */
   public async revokeRefreshToken(
     options: RevokeRefreshTokenOptions = {},
@@ -1412,20 +1945,88 @@ export class ServerClient<TStoreOptions = unknown> {
 
   /**
    * Logs the user out and returns a URL to redirect the user-agent to after they log out.
+   *
+   * Clears the anonymous session as well, whenever an `anonymousStore` is configured. Logging
+   * out means the visitor is done, so leaving a 30-day anonymous credential behind in a
+   * cookie would be surprising, and `anonymous.getAccessToken()` would keep working right
+   * after the user logged out. This happens even when there is no user session to clear: a
+   * visitor who only ever had an anonymous session can log out. Unlike the automatic clearing
+   * at login, it is not affected by `clearAnonymousSessionOnLogin`, which exists so an
+   * application can finish its post-login work.
+   *
+   * In resolver (multi-tenant) mode the one exception is a stored user session belonging to a
+   * different Auth0 domain than the request resolves to. Nothing local is cleared in that
+   * case, anonymous session included, exactly as today: that state belongs to another tenant.
+   *
+   * The anonymous session is only ever cleared locally. The SDK does not call
+   * `POST /anonymous/logout`: that endpoint exists to clear the `auth0_anon` cookie in a
+   * browser, and it revokes nothing server-side. Your server never holds that cookie, so
+   * calling it would achieve nothing. If the visitor's browser created an anonymous session
+   * of its own (through `@auth0/auth0-spa-js`, for example), that cookie is not covered by
+   * this SDK and has to be cleared from the browser.
+   *
+   * Anonymous access tokens already handed out stay valid until they expire; there is no
+   * anonymous session to revoke them against.
+   *
+   * By default the returned URL carries no hint, so Auth0 asks the user to confirm the logout. Set
+   * `hint` to `'id_token_hint'` to send the session's ID token, when it has a `sid` claim and was
+   * issued to this application, or else the session's `sid` as `logout_hint`. Set it to
+   * `'logout_hint'` to always send the `sid`. When no `sid` is known, no hint is sent. With a hint,
+   * the SDK reads the session before it clears it, because the hint comes from it, and revokes the
+   * refresh token from that same read. In single domain mode a session that can't be read doesn't block the logout:
+   * the user is logged out, and Auth0 asks them to confirm. No hint is sent when the session
+   * belongs to another Auth0 domain than the logout URL, so a token is never sent to a different
+   * tenant. Hints are only used by the RP-Initiated Logout endpoint, not by `/v2/logout`. With a
+   * hint, Auth0 ends its session without asking the user, so make sure only the user can trigger
+   * your logout route.
+   *
    * @param options Options used to configure the logout process.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the token revocation ONLY. Building the logout URL is local string work and issues no request, so nothing here can affect it.
+   * @throws {NotSupportedError} With `strategy: 'oidc'` when the tenant offers no `end_session_endpoint`
+   *   (code `rp_initiated_logout_not_supported_error`). It is thrown after the local session is cleared, so the user
+   *   is logged out of your app but not of Auth0.
    * @returns {URL}
+   *
+   * @category Login & Logout
    */
   public async logout(options: LogoutOptions, storeOptions?: TStoreOptions, requestOptions?: RequestOptions) {
+    if (this.#enterpriseConnect) {
+      if (options.federated === false) {
+        console.warn(
+          '[Auth0] Enterprise Connect: logout() called with federated=false. ' +
+            'The enterprise IdP session will remain active; the user may silently re-authenticate on the next login.'
+        );
+      }
+      const authClient = this.#isResolverMode()
+        ? this.#getAuthClient(await this.#resolveDomain(storeOptions))
+        : this.authClient;
+      // Enterprise Connect keeps no session, so no hint is sent. `state` and `strategy` still apply.
+      return authClient.buildLogoutUrl(
+        this.#toBuildLogoutUrlOptions({ ...options, federated: options.federated ?? true })
+      );
+    }
+
+
     if (!this.#isResolverMode()) {
+      // The hint comes from the session, so read it before the session is cleared. When that read works, the refresh
+      // token to revoke comes from it too, so the store is read once, as without a hint.
+      const read = hintToSend(options.hint) ? await this.#readStateForLogout(storeOptions) : undefined;
+      const sessionToLogout = read?.stateData;
       try {
-        await this.revokeRefreshToken({}, storeOptions, requestOptions);
+        if (!read) {
+          await this.revokeRefreshToken({}, storeOptions, requestOptions);
+        } else if (sessionToLogout?.refreshToken) {
+          await this.revokeRefreshToken({ token: sessionToLogout.refreshToken }, storeOptions, requestOptions);
+        }
       } catch {
         // best-effort: revocation failure must not block logout
       }
       await this.#stateStore.delete(this.#stateStoreIdentifier, storeOptions);
-      return this.authClient.buildLogoutUrl(options);
+      await this.#discardAnonymousSession(storeOptions);
+      return this.authClient.buildLogoutUrl(
+        this.#toBuildLogoutUrlOptions(options, this.#sessionOfDomain(sessionToLogout, this.#staticDomain))
+      );
     }
 
     const resolvedDomain = await this.#resolveDomain(storeOptions);
@@ -1433,8 +2034,10 @@ export class ServerClient<TStoreOptions = unknown> {
     const stateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
     if (!stateData) {
-      // No local session, still return a logout URL for the current domain.
-      return authClient.buildLogoutUrl(options);
+      // No local session to clear, but an anonymous one can still exist on its own: a visitor
+      // who never logged in can log out. Still return a logout URL for the current domain.
+      await this.#discardAnonymousSession(storeOptions);
+      return authClient.buildLogoutUrl(this.#toBuildLogoutUrlOptions(options));
     }
 
     const sessionDomain = this.#getSessionDomain(stateData);
@@ -1447,9 +2050,56 @@ export class ServerClient<TStoreOptions = unknown> {
         // best-effort: revocation failure must not block logout
       }
       await this.#stateStore.delete(this.#stateStoreIdentifier, storeOptions);
+      await this.#discardAnonymousSession(storeOptions);
     }
 
-    return authClient.buildLogoutUrl(options);
+    // A session of another domain was issued by a different tenant, so it must not provide the hint.
+    return authClient.buildLogoutUrl(this.#toBuildLogoutUrlOptions(options, domainMatches ? stateData : undefined));
+  }
+
+  /**
+   * Reads the session that is about to be logged out, so the logout URL can carry its hint.
+   * Best-effort: a session that can't be read must not block the logout. Auth0 then asks the user to confirm.
+   * Resolves `undefined` only when the read fails, and `{ stateData: undefined }` when there is no session.
+   */
+  async #readStateForLogout(storeOptions?: TStoreOptions): Promise<{ stateData: StateData | undefined } | undefined> {
+    try {
+      return { stateData: await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions) };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Returns the session when it belongs to the given Auth0 domain. A session of another domain was issued by a
+   * different tenant, so it must not provide the hint for the logout URL of this one.
+   */
+  #sessionOfDomain(stateData: StateData | undefined, domain: string | undefined): StateData | undefined {
+    if (!stateData || !domain) {
+      return undefined;
+    }
+
+    try {
+      return this.#getSessionDomain(stateData) === domain ? stateData : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Builds the options for `AuthClient.buildLogoutUrl()`. When the session that is being logged out is given, it
+   * adds the hint that lets Auth0 end the session without asking the user to confirm the logout.
+   */
+  #toBuildLogoutUrlOptions(options: LogoutOptions, stateData?: StateData): BuildLogoutUrlOptions {
+    const hint = hintToSend(options.hint);
+
+    return {
+      returnTo: options.returnTo,
+      federated: options.federated,
+      state: options.state,
+      strategy: options.strategy,
+      ...(hint ? selectLogoutHint(hint, stateData, this.#options.clientId) : {}),
+    };
   }
 
   /**
@@ -1471,6 +2121,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {MissingClientAuthError} If client credentials are not configured.
    *
    * @returns A promise resolving to an object containing `authorizationDetails` when RAR was used.
+   *
+   * @category Token Exchange
    */
   public async loginWithCustomTokenExchange(
     options: LoginWithCustomTokenExchangeOptions & { fullResponse: true },
@@ -1519,6 +2171,7 @@ export class ServerClient<TStoreOptions = unknown> {
     );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
+    await this.#clearAnonymousSessionAfterLogin(storeOptions);
 
     const result: LoginWithCustomTokenExchangeResult = {
       authorizationDetails: tokenEndpointResponse.authorizationDetails,
@@ -1551,6 +2204,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {MissingClientAuthError} If client credentials are not configured.
    *
    * @returns A promise resolving to the token response from Auth0.
+   *
+   * @category Token Exchange
    */
   public async customTokenExchange(
     options: CustomTokenExchangeOptions & { fullResponse: true },
@@ -1617,6 +2272,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {OrganizationValidationError} When `organization` is provided but blank (raised before any session read or network call).
    *
    * @returns A promise resolving to a {@link SessionTransferTokenResult} containing the STT and its metadata.
+   *
+   * @category Token Exchange
    */
   public async requestSessionTransferToken(
     options: RequestSessionTransferTokenOptions,
@@ -1698,6 +2355,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {InvalidConfigurationError} When `targetLoginUrl` is not an absolute URL, or does not use `https:` (except for loopback hosts).
    *
    * @returns A {@link URL} with the STT (and optional organization) as query parameters.
+   *
+   * @category Token Exchange
    */
   public buildSessionTransferRedirect(
     targetLoginUrl: string,
@@ -1813,10 +2472,14 @@ export class ServerClient<TStoreOptions = unknown> {
     // agent session — it does not persist anything about the STT.
     const audience = this.#options.authorizationParams?.audience ?? 'default';
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
-    const updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
-      domain: sessionDomain,
-    });
-    await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, storeOptions);
+    // No session now means a logout deleted it during the refresh: do not save a new session, which
+    // would undo the logout.
+    if (existingStateData) {
+      const updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
+        domain: sessionDomain,
+      });
+      await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, storeOptions);
+    }
 
     return { token: tokenEndpointResponse.idToken, type: ID_TOKEN_TYPE };
   }
@@ -1833,6 +2496,8 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @throws {BackchannelLogoutError} If the logout token is missing.
    * @throws {VerifyLogoutTokenError} If the logout token is invalid.
+   *
+   * @category Backchannel Logout
    */
   public async handleBackchannelLogout(logoutToken: string, storeOptions?: TStoreOptions) {
     if (!logoutToken) {

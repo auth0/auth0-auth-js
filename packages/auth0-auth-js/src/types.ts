@@ -3,6 +3,11 @@ import { IDToken, TokenEndpointResponse, TokenEndpointResponseHelpers } from 'op
 import type { TelemetryConfig } from './telemetry.js';
 export type { TelemetryConfig } from './telemetry.js';
 
+/**
+ * Options for creating an {@link AuthClient}.
+ *
+ * @category Configuration
+ */
 export interface AuthClientOptions {
   /**
    * The Auth0 domain to use for authentication.
@@ -35,6 +40,18 @@ export interface AuthClientOptions {
   customFetch?: typeof fetch;
 
   /**
+   * Optional time limit, in milliseconds, for each HTTP request the client makes to Auth0: discovery, token
+   * endpoint and other API requests, and the JWKS fetch used to verify logout tokens.
+   *
+   * When not set, this library adds no limit and the underlying libraries keep their own behavior.
+   * The limit applies to every individual request, not to a whole operation, so a retried request (for
+   * example a DPoP nonce retry) gets a new limit. It is not applied to a request made with a per-request
+   * `customFetch`. Must be a positive integer. On runtimes without `AbortSignal.any` (Node before 18.17 or 20.3), the limit
+   * covers the time until the response headers arrive, not reading the body.
+   */
+  httpTimeout?: number;
+
+  /**
    * Optional cache configuration for discovery and JWKS lookups.
    *
    * Allows:
@@ -49,9 +66,12 @@ export interface AuthClientOptions {
   discoveryCache?: DiscoveryCacheOptions;
 
   /**
-   * Indicates whether the SDK should use the mTLS endpoints if they are available.
+   * Indicates whether the SDK should use the mTLS endpoints.
    *
-   * When set to `true`, using a `customFetch` is required.
+   * When set to `true`, using a `customFetch` is required, and the discovery document must advertise
+   * `mtls_endpoint_aliases.token_endpoint` (the alias must use `https` for anonymous sessions). Otherwise the client throws a
+   * `NotSupportedError` with the code `mtls_endpoint_aliases_missing` and sends nothing to the token endpoint.
+   * The exception is `anonymous.mintTransferToken()`, which returns `null` instead of throwing.
    */
   useMtls?: boolean;
 
@@ -78,6 +98,8 @@ export interface AuthClientOptions {
  * `buildUnlinkUserUrl`, `buildLogoutUrl`) do not perform a token-endpoint request
  * and therefore do not accept `RequestOptions`. (They may still trigger a one-time
  * OIDC discovery fetch on a cold cache.)
+ *
+ * @category Configuration
  */
 export interface RequestOptions {
   /**
@@ -115,6 +137,11 @@ export interface RequestOptions {
   customFetch?: typeof fetch;
 }
 
+/**
+ * Options for the in-memory cache of OIDC discovery metadata.
+ *
+ * @category Configuration
+ */
 export interface DiscoveryCacheOptions {
   /**
    * Cache time-to-live in seconds.
@@ -133,6 +160,14 @@ export interface DiscoveryCacheOptions {
   maxEntries?: number;
 }
 
+/**
+ * Parameters sent with the authorization request. A parameter set to `undefined` or `null` is not sent.
+ * Set in the parameters of a call, it also removes the value set in the client's `authorizationParams`.
+ *
+ * The exception is `scope`. Without one, the SDK sends its default, `openid profile email offline_access`, which
+ * includes `offline_access`. Setting `scope` to `undefined` or `null` therefore does not leave it out, and in a call
+ * it replaces the client's `scope` with that default.
+ */
 export interface AuthorizationParameters {
   /**
    * The scope to use for the authentication request.
@@ -147,6 +182,16 @@ export interface AuthorizationParameters {
    * @example 'https://example.com/callback'
    */
   redirect_uri?: string;
+  /**
+   * A short-lived (30 s) single-use JWE that links an active anonymous session to the
+   * login flow. Minted via `POST /anonymous/token` with
+   * `audience: "urn:auth0:anon_transfer"` and appended to the `/authorize` URL so the
+   * platform can associate the anonymous identity with the authenticated user.
+   *
+   * SDKs that support anonymous sessions set this automatically — you do not need to
+   * pass it manually.
+   */
+  anon_transfer_token?: string;
 
   [key: string]: unknown;
 }
@@ -160,6 +205,19 @@ export interface BuildAuthorizationUrlOptions {
    * Authorization Parameters to be sent with the authorization request.
    */
   authorizationParams?: AuthorizationParameters;
+  /**
+   * An optional anti-forgery `state` value to embed in the authorization request, as a check in
+   * addition to PKCE. Use an unpredictable value that is new for every login, for example
+   * `crypto.randomUUID()`, and keep it for the browser that started the login, together with the
+   * `codeVerifier`. A fixed or guessable `state` gives no protection. Auth0 sends it back on the
+   * callback; pass the same value as {@link TokenByCodeOptions.expectedState} to `getTokenByCode`,
+   * which then rejects a callback that carries another `state`.
+   *
+   * When both this and `authorizationParams.state` are set, this one is sent. When this is omitted or
+   * an empty string, it adds no `state`: a `state` in `authorizationParams` is then sent as is, and
+   * without one no `state` is sent and PKCE alone binds the callback to the request, as before.
+   */
+  state?: string;
 }
 
 export interface BuildAuthorizationUrlResult {
@@ -244,6 +302,25 @@ export interface TokenByClientCredentialsOptions {
    * The organization for which the token should be requested.
    */
   organization?: string;
+  /**
+   * Space-separated list of OAuth 2.0 scopes to request.
+   *
+   * In Auth0 this is checked against the scopes granted to the client for the
+   * audience. If any requested scope is not granted, the token endpoint
+   * responds with `403 access_denied`. It does not narrow the token: a
+   * successful response still carries the client's full grant for the
+   * audience, so do not rely on this option for least privilege. Check
+   * `TokenResponse.scope` for what was actually granted.
+   *
+   * Omit the property to send no `scope` parameter. `null` is treated as
+   * omitted. The value is split on whitespace and rejoined with single
+   * spaces before sending. A blank (empty or whitespace only) or non-string
+   * value throws an `InvalidScopeError`, because Auth0 treats an empty
+   * `scope` as omitted and would silently return the full grant.
+   *
+   * @example "read:data write:data"
+   */
+  scope?: string | null;
 }
 
 export interface TokenByRefreshTokenOptions {
@@ -289,10 +366,13 @@ export interface TokenByPasswordOptions {
   /**
    * The realm to use for the authentication request.
    * 
-   * Specifies which database connection or identity provider to authenticate against
-   * when using the password-realm grant type. This is useful when your tenant has
-   * multiple database connections and you need to authenticate against a specific one
-   * instead of using the tenant's default directory.
+   * Specifies which database connection or identity provider to authenticate against.
+   * This is useful when your tenant has multiple database connections and you need to
+   * authenticate against a specific one instead of using the tenant's default directory.
+   *
+   * When set, the SDK sends the `http://auth0.com/oauth/grant-type/password-realm` grant type,
+   * so the application must have that grant type enabled. When omitted (or empty), the plain
+   * `password` grant type is sent and Auth0 authenticates against the tenant's default directory.
    * 
    * @see {@link https://auth0.com/docs/api/authentication/resource-owner-password-flow/get-token Resource Owner Password Flow}
    * @see {@link https://auth0.com/docs/authenticate/database-connections Database Connections}
@@ -378,6 +458,15 @@ export interface TokenByCodeOptions {
    * A mismatch (or a missing claim) throws {@link OrganizationValidationError}.
    */
   organization?: string;
+  /**
+   * The expected `state` value, originally generated and embedded in the authorization URL when
+   * login was started. When provided, it is validated against the `state` returned on the callback
+   * URL (anti-forgery binding). When omitted, `openid-client` expects no `state` on the response —
+   * this is the default and matches flows that send no `state`. If a `state` was sent on the
+   * request, this MUST be provided, or the exchange is rejected. An empty string counts as omitted,
+   * matching {@link BuildAuthorizationUrlOptions.state}, which sends no `state` for it.
+   */
+  expectedState?: string;
 }
 
 /**
@@ -677,6 +766,36 @@ export interface BuildLogoutUrlOptions {
    * Used by Enterprise Connect to terminate the enterprise IdP session.
    */
   federated?: boolean;
+  /**
+   * The user's ID token, sent as `id_token_hint`, so Auth0 can skip the logout confirmation prompt.
+   * Only send one that has a `sid` claim. With a hint, Auth0 ends the session without asking the user,
+   * so make sure only the user can trigger the route that redirects to this URL.
+   * Ignored for the `/v2/logout` endpoint.
+   *
+   * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
+   */
+  idTokenHint?: string;
+  /**
+   * The `sid` of the user's Auth0 session, sent as `logout_hint`. Use it instead of `idTokenHint` to
+   * keep the ID token out of the URL. Ignored for the `/v2/logout` endpoint.
+   *
+   * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
+   */
+  logoutHint?: string;
+  /**
+   * Opaque value returned by Auth0 to `returnTo` after logout. It is part of the URL, so don't put
+   * secrets in it. Ignored for the `/v2/logout` endpoint.
+   */
+  state?: string;
+  /**
+   * Which Auth0 logout endpoint to use.
+   * - `'auto'` (default): `end_session_endpoint` when the tenant offers it, else `/v2/logout`
+   * - `'oidc'`: always `end_session_endpoint`; throws `NotSupportedError` when the tenant does not offer it
+   * - `'v2'`: always `/v2/logout`
+   *
+   * Any other value is treated as `'auto'`.
+   */
+  strategy?: 'auto' | 'oidc' | 'v2';
 }
 
 export interface VerifyLogoutTokenOptions {
@@ -695,6 +814,10 @@ export interface VerifyLogoutTokenResult {
    * The sub claim of the logout token.
    */
   sub: string;
+  /**
+   * The verified iss claim of the logout token.
+   */
+  iss?: string;
 }
 
 export interface AuthorizationDetails {
