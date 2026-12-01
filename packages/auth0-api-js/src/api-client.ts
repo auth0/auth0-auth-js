@@ -295,6 +295,9 @@ export class ApiClient {
    * @param options Options containing the access token and optional required claims.
    * @see README.md and EXAMPLES.md for usage in allowed/required/disabled modes.
    * @returns Promise resolving to the verified token payload containing all JWT claims.
+   * @throws {AuthServerUnavailableError} When the discovery document or JWKS cannot be reached
+   *                                   (network error, `5xx`, `429`, or a JWKS request timeout). Check for it
+   *                                   before `VerifyAccessTokenError`, which it extends.
    * @throws {VerifyAccessTokenError} When verification fails due to invalid signature,
    *                                   expired token, mismatched audience, or missing required claims.
    * @category Token Verification
@@ -930,6 +933,8 @@ export class ApiClient {
    * neither a client secret nor a client assertion signing key. This is checked first,
    * before any verification or cache access, even when a client id is set.
    * @throws {TokenExchangeError} When the exchange fails
+   * @throws {AuthServerUnavailableError} When a store is supplied, `context.verified` is not given, and the
+   *   authorization server cannot be reached while verifying the subject token.
    * @throws {VerifyAccessTokenError} When a store is supplied and the subject token does not verify
    * @throws {MissingOrganizationError} When a store is supplied, `organizationPolicy` is
    * `'required'` and the subject token carries no organization

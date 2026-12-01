@@ -70,14 +70,15 @@ export class VerifyAccessTokenError extends AuthError {
 /**
  * Error thrown when the authorization server's discovery document or JWKS
  * cannot be reached while verifying an access token: a network error, a
- * timeout, or an HTTP 5xx or 429 response. `code` is `auth_server_unavailable`
+ * timeout, or an HTTP 5xx or 429 response. Anything thrown by a configured
+ * `customFetch` also counts as an outage. `code` is `auth_server_unavailable`
  * and `statusCode` is 503.
  *
  * The token was not judged. Respond with 503 and retry later instead of telling
  * the client its token is invalid. The error extends {@link VerifyAccessTokenError}
  * so existing `instanceof` checks still match it; check for this class first
- * when you need to tell an outage from a rejected token. It carries no
- * `WWW-Authenticate` challenge and no `Retry-After` header, because an outage
+ * when you need to tell an outage from a rejected token. It carries empty
+ * `headers`, so no `WWW-Authenticate` challenge and no `Retry-After` header, because an outage
  * is not a credential problem and the library has no safe retry interval.
  *
  * @category Errors
@@ -88,6 +89,7 @@ export class AuthServerUnavailableError extends VerifyAccessTokenError {
     this.name = 'AuthServerUnavailableError';
     this.code = 'auth_server_unavailable';
     this.statusCode = 503;
+    this.headers = {};
   }
 }
 

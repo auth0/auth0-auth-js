@@ -40,7 +40,7 @@ function expectUnavailable(err: (Error & { statusCode?: number; code?: string; h
   expect(err?.statusCode).toBe(503);
   expect(err?.code).toBe('auth_server_unavailable');
   expect(err?.name).toBe('AuthServerUnavailableError');
-  expect(err?.headers).toBeUndefined();
+  expect(err?.headers).toEqual({});
 }
 
 function expectRejected(err: (Error & { statusCode?: number; code?: string }) | undefined) {

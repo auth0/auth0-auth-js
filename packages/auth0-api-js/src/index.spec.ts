@@ -53,12 +53,12 @@ describe('index exports', () => {
     expect(pkg.AuthServerUnavailableError).toBe(AuthServerUnavailableError);
   });
 
-  test('AuthServerUnavailableError carries a 503 status and no headers', () => {
+  test('AuthServerUnavailableError carries a 503 status and empty headers', () => {
     const err = new AuthServerUnavailableError();
     expect(err).toBeInstanceOf(VerifyAccessTokenError);
     expect(err.statusCode).toBe(503);
     expect(err.code).toBe('auth_server_unavailable');
-    expect(err.headers).toBeUndefined();
+    expect(err.headers).toEqual({});
     expect(err.message).toBe('The authorization server is unavailable.');
   });
 
