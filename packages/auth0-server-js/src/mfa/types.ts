@@ -1,5 +1,20 @@
 import type { StateStore } from '../types.js';
-import type { AuthClient } from '@auth0/auth0-auth-js';
+import type { AuthClient, MfaVerifyOptions } from '@auth0/auth0-auth-js';
+
+/**
+ * Options for {@link ServerMfaClient.verify}: the MFA token, factor type and code, plus the scope that was
+ * asked for.
+ */
+export type ServerMfaVerifyOptions = MfaVerifyOptions & {
+  /**
+   * The `scope` passed to the `getAccessToken()` call that Auth0 answered with `mfa_required`. Not sent to
+   * Auth0: the MFA token carries the request. The SDK merges it with the configured scope, as
+   * `getAccessToken()` does, and saves it with the new token, so the next `getAccessToken()` for the same
+   * scope finds the token even when Auth0 granted fewer scopes. When omitted, the token is matched on its
+   * granted scope.
+   */
+  scope?: string;
+};
 
 /**
  * Response from a successful MFA verification.
@@ -31,6 +46,8 @@ export interface ServerMfaClientOptions<TStoreOptions = unknown> {
   stateStore: StateStore<TStoreOptions>;
   stateStoreIdentifier: string;
   defaultAudience: string;
+  /** The configured scope, merged with the `scope` of `verify` as `getAccessToken()` merges it. */
+  defaultScope?: string;
   /**
    * Called after a successful verification has written the user session, so the parent client
    * can clear the anonymous session. Must never throw: a login has already succeeded by the

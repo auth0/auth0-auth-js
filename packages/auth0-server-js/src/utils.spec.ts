@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import type { AuthorizationParameters } from './types.js';
-import { compareScopes, normalizeNullParams, resolveAudience } from './utils.js';
+import { cacheKeyScope, compareScopes, mergeScopes, normalizeNullParams, resolveAudience } from './utils.js';
 
 test('should match scopes when more scopes are available', () => {
   const scopes = 'a b';
@@ -155,4 +155,36 @@ test('resolveAudience - an inherited audience key, dropped by normalizeNullParam
   const params = Object.create({ audience: undefined }) as AuthorizationParameters;
 
   expect(resolveAudience({ audience: '<client_audience>' }, normalizeNullParams(params))).toBe('<client_audience>');
+});
+
+test('compareScopes - splits on any whitespace and ignores duplicates', () => {
+  expect(compareScopes('a\tb  c', 'c\nb')).toBe(true);
+  expect(compareScopes('a b', 'a a b')).toBe(true);
+});
+
+test.each([
+  ['the same scopes in another order', 'a b', 'b a', true],
+  ['the same scopes with a duplicate', 'a b b', 'a b', true],
+  ['more scopes', 'a b c', 'a b', false],
+  ['fewer scopes', 'a', 'a b', false],
+  ['an empty side', '', 'a', false],
+  ['two undefined sides', undefined, undefined, true],
+])('compareScopes - strict: %s', (_, scopes, requiredScopes, expected) => {
+  expect(compareScopes(scopes, requiredScopes, { strict: true })).toBe(expected);
+});
+
+test.each([
+  ['both', 'openid profile', 'read write', 'openid profile read write'],
+  ['without duplicates, keeping first-seen order', 'b a', 'a c b', 'b a c'],
+  ['a missing first side', undefined, 'a', 'a'],
+  ['a missing second side', 'a  b', undefined, 'a b'],
+  ['two missing sides', undefined, undefined, ''],
+])('mergeScopes - merges %s', (_, scopes1, scopes2, expected) => {
+  expect(mergeScopes(scopes1, scopes2)).toBe(expected);
+});
+
+test('cacheKeyScope - is the requested scope, else the granted scope', () => {
+  expect(cacheKeyScope({ scope: 'a', requestedScope: 'a b' })).toBe('a b');
+  expect(cacheKeyScope({ scope: 'a' })).toBe('a');
+  expect(cacheKeyScope({ scope: undefined })).toBeUndefined();
 });

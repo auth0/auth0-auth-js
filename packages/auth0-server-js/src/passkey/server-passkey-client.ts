@@ -162,7 +162,7 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
       audience,
     }, requestOptions);
 
-    return this.#persistSession(domain, audience, tokenEndpointResponse, storeOptions);
+    return this.#persistSession(domain, audience, scope, tokenEndpointResponse, storeOptions);
   }
 
   /**
@@ -367,7 +367,7 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
       // see above
     }
 
-    return this.#persistSession(transaction.domain, audience, tokenEndpointResponse, storeOptions);
+    return this.#persistSession(transaction.domain, audience, scope, tokenEndpointResponse, storeOptions);
   }
 
   async #register(options: PasskeyRegisterOptions, storeOptions?: TStoreOptions, requestOptions?: RequestOptions) {
@@ -436,13 +436,17 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
   async #persistSession(
     domain: string,
     audience: string | undefined,
+    scope: string,
     tokenEndpointResponse: TokenResponse,
     storeOptions?: TStoreOptions
   ): Promise<PasskeyGetTokenResult> {
     const existingStateData = await this.#options.stateStore.get(this.#options.stateStoreIdentifier, storeOptions);
 
     const stateData = applySessionExpiryAtLogin(
-      updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, { domain }),
+      updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, {
+        domain,
+        requestedScope: scope,
+      }),
       tokenEndpointResponse.claims
     );
 

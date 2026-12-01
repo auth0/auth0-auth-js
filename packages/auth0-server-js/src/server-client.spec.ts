@@ -22,6 +22,7 @@ import {
   SessionStore,
   StateData,
   StateStore,
+  TokenSet,
   TransactionStore,
 } from './types.js';
 import { DefaultStateStore } from './test-utils/default-state-store.js';
@@ -3672,7 +3673,7 @@ test('getAccessToken - should throw when nothing in cache', async () => {
   mockStateStore.get.mockResolvedValue(null);
 
   await expect(serverClient.getAccessToken()).rejects.toThrowError(
-    'The access token has expired and a refresh token was not provided. The user needs to re-authenticate.'
+    'No access token found and a refresh token was not provided. The user needs to re-authenticate.'
   );
 });
 
@@ -3842,7 +3843,7 @@ test('getAccessToken - should throw when no refresh token but access token expir
     refreshToken: '',
     tokenSets: [
       {
-        audience: '<audience>',
+        audience: 'default',
         accessToken: '<access_token>',
         expiresAt: 0,
         scope: '<scope>',
@@ -6896,6 +6897,7 @@ describe('passwordless (session layer)', () => {
     expect(transactionStore.set).toHaveBeenCalledTimes(1);
     const persisted = transactionStore.set.mock.calls[0]![1];
     expect(persisted.state).toBe(authParams.state);
+    expect(persisted.scope).toBe(authParams.scope);
     expect(persisted).not.toHaveProperty('codeVerifier');
   });
 
@@ -6914,6 +6916,19 @@ describe('passwordless (session layer)', () => {
     expect(stateStore.set).toHaveBeenCalledTimes(1);
     expect(transactionStore.delete).toHaveBeenCalledTimes(1);
     expect(result).toBeDefined();
+  });
+
+  test('completePasswordlessMagicLink saves the transaction scope with the token', async () => {
+    captureCodeGrant();
+    const { transactionStore, stateStore } = mockStores();
+    transactionStore.get.mockResolvedValue({ state: 's1', domain, scope: 'openid profile offline_access read:orders' });
+    const serverClient = newServerClient({ transactionStore, stateStore });
+
+    await serverClient.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=s1`));
+
+    expect(stateStore.set.mock.calls[0]![1].tokenSets).toEqual([
+      expect.objectContaining({ requestedScope: 'openid profile offline_access read:orders' }),
+    ]);
   });
 
   test('FT-13: completePasswordlessMagicLink throws MissingTransactionError when no transaction', async () => {
@@ -13469,5 +13484,226 @@ describe('session domain from the ID token iss (resolver mode)', () => {
     const serverClient = createClient(tenant, mockStateStore(stateData));
 
     expect(await serverClient.getSession()).toBeDefined();
+  });
+});
+
+describe('getAccessToken - requested scope', () => {
+  const configuredScope = 'openid profile offline_access read:orders';
+  const now = () => Math.floor(Date.now() / 1000);
+
+  // A state store whose `set` is seen by the next `get`, as a real store's is.
+  const createStateStore = (initial: StateData) => {
+    let current: StateData | undefined = initial;
+    return {
+      get: vi.fn(async () => current),
+      set: vi.fn(async (_identifier: string, stateData: StateData) => {
+        current = stateData;
+      }),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+      current: () => current,
+    };
+  };
+
+  const createClient = (stateStore: ReturnType<typeof createStateStore>, { scope = configuredScope as string | undefined } = {}) =>
+    new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      authorizationParams: { scope },
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+
+  const session = (tokenSet: Partial<TokenSet>, { refreshToken = '<refresh_token>' as string | undefined } = {}): StateData => ({
+    user: { sub: '<sub>' },
+    idToken: '<id_token>',
+    refreshToken,
+    tokenSets: [
+      {
+        audience: 'default',
+        accessToken: '<access_token>',
+        scope: 'openid profile read:orders',
+        expiresAt: now() + 3600,
+        ...tokenSet,
+      },
+    ],
+    internal: { sid: '<sid>', createdAt: now() },
+  });
+
+  const refreshResponse = (scope: string) =>
+    ({ accessToken: '<new_access_token>', expiresAt: now() + 3600, scope }) as TokenResponse;
+
+  test('serves a token Auth0 granted without a requested scope, with no refresh token, and returns the granted scope only', async () => {
+    const stateStore = createStateStore(session({ requestedScope: configuredScope }, { refreshToken: '' }));
+    const serverClient = createClient(stateStore);
+
+    const tokenSet = await serverClient.getAccessToken();
+
+    expect(tokenSet).toEqual({
+      audience: 'default',
+      accessToken: '<access_token>',
+      scope: 'openid profile read:orders',
+      expiresAt: expect.any(Number),
+    });
+  });
+
+  test('a token saved before requested scopes existed is matched on its granted scope', async () => {
+    const stateStore = createStateStore(session({}, { refreshToken: '' }));
+    const serverClient = createClient(stateStore);
+
+    await expect(serverClient.getAccessToken()).rejects.toThrowError(
+      'No access token found and a refresh token was not provided. The user needs to re-authenticate.'
+    );
+  });
+
+  test('sends the call scope merged with the configured scope, and serves the saved token for the same ask', async () => {
+    const stateStore = createStateStore(session({ requestedScope: configuredScope }));
+    const serverClient = createClient(stateStore);
+    const spy = vi
+      .spyOn(serverClient.authClient, 'getTokenByRefreshToken')
+      .mockResolvedValue(refreshResponse('openid profile read:orders write:orders'));
+
+    await serverClient.getAccessToken({ scope: 'write:orders' });
+    await serverClient.getAccessToken({ scope: 'write:orders' });
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith(
+      { refreshToken: '<refresh_token>', scope: 'openid profile offline_access read:orders write:orders' },
+      undefined
+    );
+    expect(stateStore.current()!.tokenSets).toEqual([
+      expect.objectContaining({ accessToken: '<access_token>', requestedScope: configuredScope }),
+      expect.objectContaining({
+        accessToken: '<new_access_token>',
+        scope: 'openid profile read:orders write:orders',
+        requestedScope: 'openid profile offline_access read:orders write:orders',
+      }),
+    ]);
+  });
+
+  test('a later ask covered by the saved requested scope does not refresh again', async () => {
+    const stateStore = createStateStore(session({ requestedScope: configuredScope }));
+    const serverClient = createClient(stateStore);
+    const spy = vi
+      .spyOn(serverClient.authClient, 'getTokenByRefreshToken')
+      .mockResolvedValue(refreshResponse('openid profile read:orders write:orders'));
+
+    await serverClient.getAccessToken({ scope: 'write:orders' });
+    await serverClient.getAccessToken({ scope: 'read:orders write:orders' });
+
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  test('mergeScopes: false asks for and sends the call scope alone', async () => {
+    const stateStore = createStateStore(session({ requestedScope: configuredScope }));
+    const serverClient = createClient(stateStore);
+    const spy = vi
+      .spyOn(serverClient.authClient, 'getTokenByRefreshToken')
+      .mockResolvedValue(refreshResponse('write:orders'));
+
+    await serverClient.getAccessToken({ scope: 'write:orders', mergeScopes: false });
+
+    expect(spy).toHaveBeenCalledWith({ refreshToken: '<refresh_token>', scope: 'write:orders' }, undefined);
+    expect(stateStore.current()!.tokenSets[1]).not.toHaveProperty('requestedScope');
+  });
+
+  test('without a configured scope, sends the call scope alone', async () => {
+    const stateStore = createStateStore(session({}));
+    const serverClient = createClient(stateStore, { scope: '' });
+    const spy = vi
+      .spyOn(serverClient.authClient, 'getTokenByRefreshToken')
+      .mockResolvedValue(refreshResponse('write:orders'));
+
+    await serverClient.getAccessToken({ scope: 'write:orders' });
+
+    expect(spy).toHaveBeenCalledWith({ refreshToken: '<refresh_token>', scope: 'write:orders' }, undefined);
+  });
+
+  test('a refresh of an expired token keeps it in place, keyed on the requested scope', async () => {
+    const stateStore = createStateStore(session({ requestedScope: configuredScope, expiresAt: now() - 10 }));
+    const serverClient = createClient(stateStore);
+    const spy = vi
+      .spyOn(serverClient.authClient, 'getTokenByRefreshToken')
+      .mockResolvedValue(refreshResponse('openid profile read:orders'));
+
+    await serverClient.getAccessToken();
+    const tokenSet = await serverClient.getAccessToken();
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith({ refreshToken: '<refresh_token>' }, undefined);
+    expect(tokenSet.accessToken).toBe('<new_access_token>');
+    expect(stateStore.current()!.tokenSets).toEqual([
+      expect.objectContaining({ accessToken: '<new_access_token>', requestedScope: configuredScope }),
+    ]);
+  });
+
+  test('fullResponse still bypasses a cached token', async () => {
+    const stateStore = createStateStore(session({ requestedScope: configuredScope }));
+    const serverClient = createClient(stateStore);
+    const spy = vi.spyOn(serverClient.authClient, 'getTokenByRefreshToken');
+
+    await serverClient.getAccessToken({ fullResponse: true });
+
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ fullResponse: true }), undefined);
+  });
+});
+
+describe('login - requested scope', () => {
+  test('startInteractiveLogin saves the scope it sends in the transaction', async () => {
+    const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      authorizationParams: { redirect_uri: '/test_redirect_uri', scope: 'profile read:orders' },
+      transactionStore,
+      stateStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() },
+    });
+
+    await serverClient.startInteractiveLogin();
+
+    expect(transactionStore.set).toHaveBeenCalledWith(
+      '__a0_tx',
+      expect.objectContaining({ scope: 'openid profile read:orders' }),
+      false,
+      undefined
+    );
+  });
+
+  test('completeInteractiveLogin saves the transaction scope with the token', async () => {
+    const stateStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: {
+        get: vi.fn().mockResolvedValue({ scope: 'openid profile offline_access read:orders' }),
+        set: vi.fn(),
+        delete: vi.fn(),
+      },
+      stateStore,
+    });
+
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+
+    expect(stateStore.set.mock.calls[0]![1].tokenSets).toEqual([
+      expect.objectContaining({ scope: '<scope>', requestedScope: 'openid profile offline_access read:orders' }),
+    ]);
+  });
+
+  test('completeInteractiveLogin of a transaction saved without a scope saves the token without one', async () => {
+    const stateStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn().mockResolvedValue({}), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+
+    expect(stateStore.set.mock.calls[0]![1].tokenSets[0]).not.toHaveProperty('requestedScope');
   });
 });

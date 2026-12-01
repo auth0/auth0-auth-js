@@ -1,3 +1,45 @@
+### Modifying Token Scopes
+
+When retrieving an access token, you can ask for more scopes by passing the `scope` parameter. The SDK merges it with the configured scope (`authorizationParams.scope`), without duplicates, and sends the merged scope to Auth0:
+
+```ts
+// With authorizationParams.scope set to 'openid profile email offline_access read:profile',
+// this asks Auth0 for 'openid profile email offline_access read:profile delete:profile'
+const accessToken = await serverClient.getAccessToken({
+  scope: 'delete:profile'
+});
+```
+
+Depending on your application's refresh token policies, Auth0 can grant scopes beyond those in the original access token.
+
+To ask for fewer permissions than configured (downscoping), pass `mergeScopes: false`. The SDK then asks for, and sends, the `scope` you pass and nothing else:
+
+```ts
+// Downscope: if the original access token had 'read:profile write:profile',
+// you can request only 'read:profile'
+const accessToken = await serverClient.getAccessToken({
+  scope: 'read:profile',
+  mergeScopes: false
+});
+```
+
+> [!NOTE]
+> Downscoping (requesting fewer permissions) is always permitted. However, requesting scopes beyond those in the original grant depends on your application's refresh token policies.
+
+### Granted scopes and the token cache
+
+Auth0 can grant fewer scopes than were asked for without returning an error. For example, it leaves out `offline_access` for an API that does not allow offline access. The `scope` of the returned token set is always what Auth0 granted, so check it before using the token:
+
+```ts
+const tokenSet = await serverClient.getAccessToken({ scope: 'write:profile' });
+
+if (!tokenSet.scope?.split(' ').includes('write:profile')) {
+  // Auth0 did not grant write:profile
+}
+```
+
+The SDK caches each token under the scope it asked for, not only under the scope Auth0 granted. A later call that asks for the same scopes, or for fewer, is served from the cache until the token expires, even when the granted scope lacks some of them. Changes to what Auth0 would grant (permissions, Actions, API settings) are picked up when the token is next refreshed.
+
 # Examples
 
 - [Configuration](#configuration)

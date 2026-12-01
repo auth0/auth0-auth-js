@@ -1,7 +1,7 @@
 import { decodeJwt } from 'jose';
 import { AnonymousSessionError } from '@auth0/auth0-auth-js';
 import { AnonymousSessionExpiredError, MissingAnonymousSessionError } from '../errors.js';
-import { compareScopes } from '../utils.js';
+import { cacheKeyScope, compareScopes } from '../utils.js';
 import type {
   CreateAnonymousSessionOptions,
   GetAnonymousAccessTokenOptions,
@@ -33,17 +33,6 @@ const readAnonymousSub = (accessToken: string): string | undefined => {
     return undefined;
   }
 };
-
-/**
- * The scope a cached token is keyed on: what was asked for, falling back to what was granted
- * when Auth0 granted exactly that.
- *
- * Keying on the request is what makes a trimmed grant cacheable. Auth0 answers a request for
- * a scope an anonymous caller is not entitled to with a success and a narrower `scope`, so
- * looking the token up by its granted scope would miss for ever and re-mint on every call.
- */
-const cacheKeyScope = (tokenSet: AnonymousTokenSet): string | undefined =>
-  tokenSet.requestedScope ?? tokenSet.scope;
 
 /**
  * Inserts or replaces the token set for an audience/scope pair, leaving token sets for

@@ -1,5 +1,6 @@
 import { updateStateData, applySessionExpiryAtLogin } from '../state/utils.js';
-import type { ServerMfaClientOptions, MfaVerifyResponse } from './types.js';
+import { mergeScopes } from '../utils.js';
+import type { ServerMfaClientOptions, MfaVerifyResponse, ServerMfaVerifyOptions } from './types.js';
 import type {
   ListAuthenticatorsOptions,
   AuthenticatorResponse,
@@ -7,7 +8,6 @@ import type {
   EnrollmentResponse,
   ChallengeOptions,
   ChallengeResponse,
-  MfaVerifyOptions,
   RequestOptions,
 } from '@auth0/auth0-auth-js';
 
@@ -61,13 +61,19 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * Exchanges the MFA token and verification code for access, ID, and refresh tokens,
    * then saves them into the user's session automatically.
    *
-   * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify
+   * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify. Pass the
+   *   `scope` of the `getAccessToken()` call that Auth0 answered with `mfa_required`, so the new token is found
+   *   again for it.
    * @param storeOptions - Optional options forwarded to the session store. Can be omitted when
    *   using the built-in stores; required if your custom store needs extra context (e.g. a request object).
    * @returns The tokens returned by Auth0 after successful verification
    * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code)
    */
-  async verify(options: MfaVerifyOptions, storeOptions?: TStoreOptions, requestOptions?: RequestOptions): Promise<MfaVerifyResponse> {
+  async verify(
+    options: ServerMfaVerifyOptions,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<MfaVerifyResponse> {
     const tokenResponse = await this.#options.authClient.mfa.verify(options, requestOptions);
 
     const audience = options.audience ?? this.#options.defaultAudience;
@@ -79,6 +85,7 @@ export class ServerMfaClient<TStoreOptions = unknown> {
     const updatedStateData = applySessionExpiryAtLogin(
       updateStateData(audience, existingStateData, tokenResponse, {
         domain: this.#options.domain,
+        requestedScope: options.scope ? mergeScopes(this.#options.defaultScope, options.scope) : undefined,
       }),
       tokenResponse.claims
     );
