@@ -139,6 +139,7 @@ export enum NotSupportedErrorCode {
   PAR_NOT_SUPPORTED = 'par_not_supported_error',
   MTLS_WITHOUT_CUSTOMFETCH_NOT_SUPPORT = 'mtls_without_custom_fetch_not_supported',
   RP_INITIATED_LOGOUT_NOT_SUPPORTED = 'rp_initiated_logout_not_supported_error',
+  MTLS_ENDPOINT_ALIASES_MISSING = 'mtls_endpoint_aliases_missing',
 }
 
 /**
@@ -382,6 +383,10 @@ export class BuildUnlinkUserUrlError extends ApiError {
  * The `cause` will also contain:
  * - `mfa_token` — the token needed to proceed with enrollment or challenge MFA APIs
  * - `mfa_requirements` — (optional) describes which factors to challenge or enroll
+ *
+ * `mfa.verify()` can also answer with a chained `mfa_required` when the user must complete another
+ * factor. It then throws an `MfaVerifyError` for which this guard is also `true`, and
+ * `error.cause.mfa_token` is the token for the next step.
  *
  * This type guard checks whether an error was caused by an `mfa_required` response and
  * narrows the type so that `cause` and `cause.mfa_token` are guaranteed to be defined.

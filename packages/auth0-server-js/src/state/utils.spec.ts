@@ -5,6 +5,7 @@ import { SessionExpiredError } from '../errors.js';
 import {
   updateStateData,
   updateStateDataForConnectionTokenSet,
+  matchesConnectionTokenSet,
   extractSessionExpiry,
   isSessionExpiryReached,
   isSessionExpiryInPast,
@@ -493,6 +494,14 @@ test('updateStateDataForConnectionTokenSet - should update when connectionTokenS
 
   expect(updatedConnectionTokenSet!.connection).toBe('<connection>');
   expect(updatedConnectionTokenSet!.accessToken).toBe('<access_token_for_connection_2>');
+});
+
+test('matchesConnectionTokenSet - an empty loginHint is treated as no hint', () => {
+  const unhinted = { connection: '<connection>', accessToken: '<access_token>', expiresAt: 0, scope: '<scope>' };
+  const hinted = { ...unhinted, loginHint: '<login_hint>' };
+
+  expect(matchesConnectionTokenSet(unhinted, { connection: '<connection>', loginHint: '' })).toBe(true);
+  expect(matchesConnectionTokenSet(hinted, { connection: '<connection>', loginHint: '' })).toBe(false);
 });
 
 test('updateStateData - should persist domain for new sessions', () => {
