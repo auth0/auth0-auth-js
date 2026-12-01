@@ -40,6 +40,18 @@ export interface AuthClientOptions {
   customFetch?: typeof fetch;
 
   /**
+   * Optional time limit, in milliseconds, for each HTTP request the client makes to Auth0: discovery, token
+   * endpoint and other API requests, and the JWKS fetch used to verify logout tokens.
+   *
+   * When not set, this library adds no limit and the underlying libraries keep their own behavior.
+   * The limit applies to every individual request, not to a whole operation, so a retried request (for
+   * example a DPoP nonce retry) gets a new limit. It is not applied to a request made with a per-request
+   * `customFetch`. Must be a positive integer. On runtimes without `AbortSignal.any` (Node before 18.17 or 20.3), the limit
+   * covers the time until the response headers arrive, not reading the body.
+   */
+  httpTimeout?: number;
+
+  /**
    * Optional cache configuration for discovery and JWKS lookups.
    *
    * Allows:
@@ -54,9 +66,12 @@ export interface AuthClientOptions {
   discoveryCache?: DiscoveryCacheOptions;
 
   /**
-   * Indicates whether the SDK should use the mTLS endpoints if they are available.
+   * Indicates whether the SDK should use the mTLS endpoints.
    *
-   * When set to `true`, using a `customFetch` is required.
+   * When set to `true`, using a `customFetch` is required, and the discovery document must advertise
+   * `mtls_endpoint_aliases.token_endpoint` (the alias must use `https` for anonymous sessions). Otherwise the client throws a
+   * `NotSupportedError` with the code `mtls_endpoint_aliases_missing` and sends nothing to the token endpoint.
+   * The exception is `anonymous.mintTransferToken()`, which returns `null` instead of throwing.
    */
   useMtls?: boolean;
 

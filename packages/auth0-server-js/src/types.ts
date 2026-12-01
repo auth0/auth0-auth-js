@@ -184,9 +184,12 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
   clearAnonymousSessionOnLogin?: boolean;
 
   /**
-   * Indicates whether the SDK should use the mTLS endpoints if they are available.
+   * Indicates whether the SDK should use the mTLS endpoints.
    *
-   * When set to `true`, using a `customFetch` is required.
+   * When set to `true`, using a `customFetch` is required, and the discovery document must advertise
+   * `mtls_endpoint_aliases.token_endpoint`. Otherwise the underlying `AuthClient` throws a `NotSupportedError`
+   * with the code `mtls_endpoint_aliases_missing` and sends nothing to the token endpoint; for example,
+   * `completeInteractiveLogin()` rejects with that error and saves no session.
    */
   useMtls?: boolean;
 
@@ -521,8 +524,11 @@ export interface StartInteractiveLoginOptions<TAppState = unknown> {
   organization?: string;
   /**
    * The organization invitation ticket, when handling an invitation-acceptance flow.
-   * Requires `organization` to be set (per-login, client-level default, or via
-   * `authorizationParams`); providing `invitation` without an organization throws.
+   * Forward it together with `organization`, as the invitation link carries both. When only
+   * `invitation` is given, it is sent as is. An organization that resolves from another source
+   * (the per-login `authorizationParams.organization`, or the client-wide `organization` or
+   * `authorizationParams.organization`) is still sent and validated in `completeInteractiveLogin`;
+   * when none resolves, no organization claim is validated.
    */
   invitation?: string;
 }
