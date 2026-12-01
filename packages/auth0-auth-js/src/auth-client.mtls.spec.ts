@@ -101,6 +101,30 @@ describe('mTLS token endpoint alias', () => {
     expect(tenant.urls()).toEqual([`${tenant.plain}/.well-known/openid-configuration`]);
   });
 
+  test('with useMtls and aliases without a token_endpoint, a token request throws before reaching the token endpoint', async () => {
+    const domain = nextDomain();
+    const tenant = useTenant(domain, false);
+    server.use(
+      http.get(`${tenant.plain}/.well-known/openid-configuration`, ({ request }) => {
+        tenant.requests.push({ url: request.url, body: '' });
+        return HttpResponse.json({
+          issuer: `${tenant.plain}/`,
+          authorization_endpoint: `${tenant.plain}/authorize`,
+          token_endpoint: `${tenant.plain}/oauth/token`,
+          jwks_uri: `${tenant.plain}/.well-known/jwks.json`,
+          mtls_endpoint_aliases: { revocation_endpoint: `${tenant.mtls}/oauth/revoke` },
+        });
+      })
+    );
+    const authClient = makeClient(domain, true);
+
+    const call = () => authClient.getTokenByRefreshToken({ refreshToken: '<refresh_token>' });
+    await expect(call()).rejects.toBeInstanceOf(NotSupportedError);
+    await expect(call()).rejects.toMatchObject({ code: 'mtls_endpoint_aliases_missing' });
+
+    expect(tenant.urls()).toEqual([`${tenant.plain}/.well-known/openid-configuration`]);
+  });
+
   test.each([true, false])('without useMtls, a token request goes to the plain endpoint (alias advertised: %s)', async (withAlias) => {
     const domain = nextDomain();
     const tenant = useTenant(domain, withAlias);
