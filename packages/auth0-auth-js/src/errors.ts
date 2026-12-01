@@ -384,6 +384,10 @@ export class BuildUnlinkUserUrlError extends ApiError {
  * - `mfa_token` — the token needed to proceed with enrollment or challenge MFA APIs
  * - `mfa_requirements` — (optional) describes which factors to challenge or enroll
  *
+ * `mfa.verify()` can also answer with a chained `mfa_required` when the user must complete another
+ * factor. It then throws an `MfaVerifyError` for which this guard is also `true`, and
+ * `error.cause.mfa_token` is the token for the next step.
+ *
  * This type guard checks whether an error was caused by an `mfa_required` response and
  * narrows the type so that `cause` and `cause.mfa_token` are guaranteed to be defined.
  *

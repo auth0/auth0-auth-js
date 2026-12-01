@@ -44,6 +44,7 @@ import {
 import {
   updateStateData,
   updateStateDataForConnectionTokenSet,
+  matchesConnectionTokenSet,
   isSessionExpiryReached,
   applySessionExpiryAtLogin,
   checkSessionExpiryAtLogin,
@@ -682,7 +683,6 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    *
    * @throws {OrganizationValidationError} If the resolved `organization` is blank.
-   * @throws {InvalidConfigurationError} If `invitation` is provided without an `organization`.
    * @throws {BuildAuthorizationUrlError} If there was an issue when building the Authorization URL.
    *
    * @returns A promise resolving to a URL object, representing the URL to redirect the user-agent to to request authorization at Auth0.
@@ -738,16 +738,6 @@ export class ServerClient<TStoreOptions = unknown> {
     // validation) or only surfacing the error after the round-trip to Auth0.
     if (resolvedOrganization !== undefined && !resolvedOrganization.trim()) {
       throw new OrganizationValidationError('organization must not be blank');
-    }
-
-    // An invitation ticket is only meaningful in the context of an organization;
-    // Auth0's invitation flow requires both parameters. Fail fast rather than
-    // sending an invalid authorize request. `invitation` is supported both as the
-    // first-class option and via authorizationParams (which is spread into the
-    // request below), so both sources are guarded.
-    const hasInvitation = !!(options?.invitation || options?.authorizationParams?.invitation);
-    if (hasInvitation && !resolvedOrganization) {
-      throw new InvalidConfigurationError('organization is required when invitation is provided.');
     }
 
     // Only with `enableParallelTransactions`: an anti-forgery `state`, in addition to PKCE. It is sent in the
@@ -1774,6 +1764,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * It first checks if a refresh token exists in the store.
    * If no refresh token is found, it throws an `AccessTokenForConnectionError` indicating
    * that the refresh token was not found.
+   * A call without `loginHint` only uses a cached token that has no `loginHint` either.
    *
    * @param options - Options for retrieving an access token for a connection.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
@@ -1822,8 +1813,8 @@ export class ServerClient<TStoreOptions = unknown> {
     // the Auth0 app-session ceiling. Gating this path would reject a connection-token fetch that
     // should still succeed. (The ceiling IS enforced on getAccessToken/getUser/getSession and the
     // link/unlink flows, which depend on the Auth0 session itself.)
-    const connectionTokenSet = stateData?.connectionTokenSets?.find(
-      (tokenSet) => tokenSet.connection === options.connection
+    const connectionTokenSet = stateData?.connectionTokenSets?.find((tokenSet) =>
+      matchesConnectionTokenSet(tokenSet, options)
     );
 
     if (connectionTokenSet && connectionTokenSet.expiresAt > Date.now() / 1000) {
