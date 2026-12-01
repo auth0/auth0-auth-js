@@ -26,7 +26,12 @@ import type {
 } from '../types.js';
 import type { RequestOptions, TokenResponse } from '@auth0/auth0-auth-js';
 
-/** @category Sub-clients */
+/**
+ * Sub-client for passkeys, available as `serverClient.passkey`: sign-up, login and token retrieval
+ * with a passkey.
+ *
+ * @category Sub-clients
+ */
 export class ServerPasskeyClient<TStoreOptions = unknown> {
   readonly #options: ServerPasskeyClientOptions<TStoreOptions>;
 

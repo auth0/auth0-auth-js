@@ -25,7 +25,11 @@ export const TokenExchangeErrorCode = {
   SESSION_TRANSFER_DISABLED: 'session_transfer_disabled',
 } as const;
 
-/** @category Errors */
+/**
+ * The union of the values of {@link TokenExchangeErrorCode}.
+ *
+ * @category Errors
+ */
 export type TokenExchangeErrorCode = (typeof TokenExchangeErrorCode)[keyof typeof TokenExchangeErrorCode];
 
 /**
@@ -34,6 +38,7 @@ export type TokenExchangeErrorCode = (typeof TokenExchangeErrorCode)[keyof typeo
  * @category Errors
  */
 export class MissingTransactionError extends Error {
+  /** The machine-readable error code, `'missing_transaction_error'`. */
   public code: string = 'missing_transaction_error';
 
   constructor(message?: string) {
@@ -49,6 +54,7 @@ export class MissingTransactionError extends Error {
  * @category Errors
  */
 export class BackchannelLogoutError extends Error {
+  /** The machine-readable error code, `'backchannel_logout_error'`. */
   public code: string = 'backchannel_logout_error';
 
   constructor(message: string) {
@@ -63,6 +69,7 @@ export class BackchannelLogoutError extends Error {
  * @category Errors
  */
 export class StartLinkUserError extends Error {
+  /** The machine-readable error code, `'start_link_user_error'`. */
   public code: string = 'start_link_user_error';
 
   constructor(message: string) {
@@ -77,6 +84,7 @@ export class StartLinkUserError extends Error {
  * @category Errors
  */
 export class MissingRequiredArgumentError extends Error {
+  /** The machine-readable error code, `'missing_required_argument_error'`. */
   public code: string = 'missing_required_argument_error';
 
   constructor(argument: string) {
@@ -91,6 +99,7 @@ export class MissingRequiredArgumentError extends Error {
  * @category Errors
  */
 export class MissingSessionError extends Error {
+  /** The machine-readable error code, `'missing_session_error'`. */
   public code: string = 'missing_session_error';
 
   constructor(message: string) {
@@ -105,6 +114,7 @@ export class MissingSessionError extends Error {
  * @category Errors
  */
 export class InvalidConfigurationError extends Error {
+  /** The machine-readable error code, `'invalid_configuration_error'`. */
   public code: string = 'invalid_configuration_error';
 
   constructor(message: string) {
@@ -119,6 +129,7 @@ export class InvalidConfigurationError extends Error {
  * @category Errors
  */
 export class IssuerValidationError extends Error {
+  /** The machine-readable error code, `'issuer_validation_error'`. */
   public code: string = 'issuer_validation_error';
 
   constructor(message: string) {
@@ -137,6 +148,7 @@ export class IssuerValidationError extends Error {
  * @category Errors
  */
 export class MissingAnonymousSessionError extends Error {
+  /** The machine-readable error code, `'missing_anonymous_session_error'`. */
   public code: string = 'missing_anonymous_session_error';
 
   constructor(message?: string) {
@@ -164,6 +176,7 @@ export class MissingAnonymousSessionError extends Error {
  * @category Errors
  */
 export class AnonymousSessionExpiredError extends Error {
+  /** The machine-readable error code, `'anonymous_session_expired'`. */
   public code: string = 'anonymous_session_expired';
 
   constructor(message?: string) {
@@ -182,6 +195,7 @@ export class AnonymousSessionExpiredError extends Error {
  * @category Errors
  */
 export class SessionExpiredError extends Error {
+  /** The machine-readable error code, `'session_expired'`. */
   public code: string = 'session_expired';
 
   constructor(message?: string) {

@@ -31,7 +31,9 @@ export interface MfaApiErrorResponse {
  * Optionally surfaces HTTP metadata (`statusCode`, `headers`, `body`) from the error response.
  */
 abstract class MfaError extends Error {
+  /** The error response from Auth0 that caused this error, when there is one. */
   public cause?: MfaApiErrorResponse;
+  /** A stable, machine-readable error code. */
   public code: string;
   /**
    * HTTP status code from the error response, when available.

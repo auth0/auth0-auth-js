@@ -3,8 +3,15 @@ import { createTelemetryFetch, type TelemetryConfig } from './telemetry.js';
 
 const cache = new LruCache<string, boolean>(1000, 60_000);
 
+/**
+ * Options for {@link isFederatedDomain}.
+ *
+ * @category Utilities
+ */
 export interface IsFederatedDomainOptions {
+  /** A custom Fetch implementation to use for the WebFinger request. */
   customFetch?: typeof fetch;
+  /** Telemetry configuration. Telemetry is enabled by default and sends the Auth0-Client header. */
   telemetry?: TelemetryConfig;
 }
 

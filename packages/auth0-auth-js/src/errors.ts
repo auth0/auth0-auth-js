@@ -12,9 +12,13 @@ export type MfaRequiredFactorType =
 
 /**
  * Describes which MFA factors the user must challenge or enroll.
+ *
+ * @category MFA
  */
 export interface MfaRequirements {
+  /** The factors the user can challenge, because they are already enrolled. */
   challenge?: Array<{ type: MfaRequiredFactorType }>;
+  /** The factors the user can enroll. */
   enroll?: Array<{ type: MfaRequiredFactorType }>;
 }
 
@@ -148,6 +152,7 @@ export enum NotSupportedErrorCode {
  * @category Errors
  */
 export class NotSupportedError extends Error {
+  /** A stable, machine-readable error code. */
   public code: string;
 
   constructor(code: string, message: string) {
@@ -165,7 +170,9 @@ export class NotSupportedError extends Error {
  * optional fields — existing `catch` / `instanceof` handling is unaffected.
  */
 abstract class ApiError extends Error {
+  /** The error response from Auth0 that caused this error, when there is one. */
   public cause?: OAuth2Error;
+  /** A stable, machine-readable error code. */
   public code: string;
   /**
    * HTTP status code from the error response, when available.
@@ -310,6 +317,7 @@ export class UserInfoError extends ApiError {
  * @category Errors
  */
 export class VerifyLogoutTokenError extends Error {
+  /** The machine-readable error code, `'verify_logout_token_error'`. */
   public code: string = 'verify_logout_token_error';
 
   constructor(message: string) {
@@ -324,6 +332,7 @@ export class VerifyLogoutTokenError extends Error {
  * @category Errors
  */
 export class BackchannelAuthenticationError extends ApiError {
+  /** The machine-readable error code, `'backchannel_authentication_error'`. */
   public code: string = 'backchannel_authentication_error';
 
   constructor(cause?: OAuth2Error) {
@@ -434,6 +443,7 @@ export function isMfaRequiredError(error: unknown): error is MfaRequiredError {
  * @category Errors
  */
 export class EnterpriseConnectNotSupportedError extends Error {
+  /** The machine-readable error code, `'enterprise_connect_not_supported'`. */
   public code: string = 'enterprise_connect_not_supported';
 
   constructor(methodName: string) {
@@ -451,6 +461,7 @@ export class EnterpriseConnectNotSupportedError extends Error {
  * @category Errors
  */
 export class MissingClientAuthError extends Error {
+  /** The machine-readable error code, `'missing_client_auth_error'`. */
   public code: string = 'missing_client_auth_error';
 
   constructor() {
@@ -470,6 +481,7 @@ export class MissingClientAuthError extends Error {
  * @category Errors
  */
 export class OrganizationValidationError extends Error {
+  /** The machine-readable error code, `'organization_validation_error'`. */
   public code: string = 'organization_validation_error';
 
   constructor(message: string) {
@@ -486,6 +498,7 @@ export class OrganizationValidationError extends Error {
  * @category Errors
  */
 export class MissingCapturedResponseError extends Error {
+  /** The machine-readable error code, `'missing_captured_response_error'`. */
   public code: string = 'missing_captured_response_error';
 
   constructor(message?: string) {
@@ -505,6 +518,7 @@ export class MissingCapturedResponseError extends Error {
  * silently widening the request. Omit the option to get the default grant.
  */
 export class InvalidScopeError extends Error {
+  /** The machine-readable error code, `'invalid_scope_error'`. */
   public code: string = 'invalid_scope_error';
 
   constructor(message?: string) {

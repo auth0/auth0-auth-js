@@ -47,17 +47,23 @@ export interface MfaClientOptions {
 /**
  * Supported authenticator types returned by Auth0 API.
  * Note: Email authenticators use 'oob' type with oob_channel: 'email'
+ *
+ * @category MFA
  */
 export type AuthenticatorType = 'otp' | 'oob' | 'recovery-code';
 
 /**
  * Out-of-band delivery channels.
  * Includes 'email' which is also delivered out-of-band.
+ *
+ * @category MFA
  */
 export type OobChannel = 'sms' | 'voice' | 'auth0' | 'email';
 
 /**
  * Represents an MFA authenticator enrolled by a user.
+ *
+ * @category MFA
  */
 export interface AuthenticatorResponse {
   /** Unique identifier for the authenticator */
@@ -76,6 +82,8 @@ export interface AuthenticatorResponse {
 
 /**
  * Options for listing MFA authenticators.
+ *
+ * @category MFA
  */
 export interface ListAuthenticatorsOptions {
   /** MFA token from authentication response */
@@ -95,6 +103,8 @@ export interface DeleteAuthenticatorOptions {
 /**
  * Options for enrolling an OTP authenticator (TOTP apps like Google Authenticator).
  * * Refer - https://auth0.com/docs/secure/multi-factor-authentication/authenticate-using-ropg-flow-with-mfa/enroll-and-challenge-otp-authenticators
+ *
+ * @category MFA
  */
 export interface EnrollOtpOptions {
   /** Must be ['otp'] for OTP enrollment */
@@ -105,6 +115,8 @@ export interface EnrollOtpOptions {
 
 /**
  * Options for enrolling an out-of-band authenticator (SMS, Voice, Push).
+ *
+ * @category MFA
  */
 export interface EnrollOobOptions {
   /** Must be ['oob'] for OOB enrollment */
@@ -120,6 +132,8 @@ export interface EnrollOobOptions {
 /**
  * Options for enrolling an email authenticator.
  * Refer - https://auth0.com/docs/secure/multi-factor-authentication/authenticate-using-ropg-flow-with-mfa/enroll-and-challenge-email-authenticators
+ *
+ * @category MFA
  */
 export interface EnrollEmailOptions {
   /** Must be ['oob'] for email enrollment */
@@ -134,11 +148,15 @@ export interface EnrollEmailOptions {
 
 /**
  * Union type for all enrollment options types.
+ *
+ * @category MFA
  */
 export type EnrollAuthenticatorOptions = EnrollOtpOptions | EnrollOobOptions | EnrollEmailOptions;
 
 /**
  * Response when enrolling an OTP authenticator.
+ *
+ * @category MFA
  */
 export interface OtpEnrollmentResponse {
   /** Authenticator type */
@@ -155,6 +173,8 @@ export interface OtpEnrollmentResponse {
 
 /**
  * Response when enrolling an OOB authenticator.
+ *
+ * @category MFA
  */
 export interface OobEnrollmentResponse {
   /** Authenticator type */
@@ -176,11 +196,15 @@ export interface OobEnrollmentResponse {
 /**
  * Union type for all enrollment response types.
  * Note: Email enrollments return OobEnrollmentResponse with oobChannel: 'email'
+ *
+ * @category MFA
  */
 export type EnrollmentResponse = OtpEnrollmentResponse | OobEnrollmentResponse;
 
 /**
  * Options for initiating an MFA challenge.
+ *
+ * @category MFA
  */
 export interface ChallengeOptions {
   /** Type of challenge to initiate */
@@ -193,6 +217,8 @@ export interface ChallengeOptions {
 
 /**
  * Response from initiating an MFA challenge.
+ *
+ * @category MFA
  */
 export interface ChallengeResponse {
   /** Type of challenge created */
@@ -205,11 +231,15 @@ export interface ChallengeResponse {
 
 /**
  * MFA factor types for verifying MFA challenges.
+ *
+ * @category MFA
  */
 export type MfaFactorType = 'otp' | 'oob' | 'recovery-code';
 
 /**
  * Options for verifying an MFA challenge with an OTP code.
+ *
+ * @category MFA
  */
 export interface MfaVerifyOtpOptions {
   /** MFA token from authentication response */
@@ -224,6 +254,8 @@ export interface MfaVerifyOtpOptions {
 
 /**
  * Options for verifying an MFA challenge with an out-of-band code.
+ *
+ * @category MFA
  */
 export interface MfaVerifyOobOptions {
   /** MFA token from authentication response */
@@ -240,6 +272,8 @@ export interface MfaVerifyOobOptions {
 
 /**
  * Options for verifying an MFA challenge with a recovery code.
+ *
+ * @category MFA
  */
 export interface MfaVerifyRecoveryCodeOptions {
   /** MFA token from authentication response */
@@ -254,6 +288,8 @@ export interface MfaVerifyRecoveryCodeOptions {
 
 /**
  * Union type for all MFA verify options.
+ *
+ * @category MFA
  */
 export type MfaVerifyOptions = MfaVerifyOtpOptions | MfaVerifyOobOptions | MfaVerifyRecoveryCodeOptions;
 

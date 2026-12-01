@@ -38,7 +38,7 @@ export class DatabaseClient {
    *
    * @param options - Sign-up options. `email`, `password`, and `connection` are required.
    *   Pass `fullResponse: true` to receive an {@link ApiResponse} envelope containing the
-   *   parsed result alongside the raw HTTP {@link Response}.
+   *   parsed result alongside the raw HTTP `Response`.
    * @param requestOptions - Optional per-request options (abort signal, extra headers, one-off fetch).
    * @throws {SignUpError} When required fields are missing, the request fails, or the server
    *   returns a non-2xx response. On an HTTP failure the error carries `statusCode`, `headers`, and `body`.
@@ -75,7 +75,7 @@ export class DatabaseClient {
    * @param options - Change-password options. `connection` is required, plus at least one of
    *   `email` or `username` (`username` is for username-only database connections). Pass
    *   `fullResponse: true` to receive an {@link ApiResponse} envelope containing the confirmation
-   *   string alongside the raw HTTP {@link Response}.
+   *   string alongside the raw HTTP `Response`.
    * @param requestOptions - Optional per-request options (abort signal, extra headers, one-off fetch).
    * @throws {ChangePasswordError} When required fields are missing, the request fails, or the server
    *   returns a non-2xx response. On an HTTP failure the error carries `statusCode`, `headers`, and `body`.

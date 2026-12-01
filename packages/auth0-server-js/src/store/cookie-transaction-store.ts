@@ -41,6 +41,10 @@ const getMaxAge = (transactionData: TransactionData): number => {
 export class CookieTransactionStore<TStoreOptions> extends AbstractTransactionStore<TStoreOptions> {
   readonly #cookieHandler: CookieHandler<TStoreOptions>;
 
+  /**
+   * @param options The secret(s) used for encryption.
+   * @param cookieHandler Reads and writes cookies for the framework in use.
+   */
   constructor(options: EncryptedStoreOptions, cookieHandler: CookieHandler<TStoreOptions>) {
     super(options);
     this.#cookieHandler = cookieHandler;

@@ -11,7 +11,12 @@ import type {
   RequestOptions,
 } from '@auth0/auth0-auth-js';
 
-/** @category Sub-clients */
+/**
+ * Sub-client for multi-factor authentication, available as `serverClient.mfa`: list, enroll and challenge
+ * authenticators and verify a challenge, using the MFA token of an `mfa_required` error.
+ *
+ * @category Sub-clients
+ */
 export class ServerMfaClient<TStoreOptions = unknown> {
   readonly #options: ServerMfaClientOptions<TStoreOptions>;
 
@@ -26,6 +31,7 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * Lists all MFA authenticators enrolled by the user.
    *
    * @param options - Options for listing authenticators
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to an array of enrolled authenticators
    * @throws {MfaListAuthenticatorsError} When the request fails
    */
@@ -37,6 +43,7 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * Enrolls a new MFA authenticator for the user.
    *
    * @param options - Enrollment options
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to enrollment response with authenticator details
    * @throws {MfaEnrollmentError} When enrollment fails
    */
@@ -48,6 +55,7 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * Initiates an MFA challenge for user verification.
    *
    * @param options - Challenge options
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to challenge response with challenge details
    * @throws {MfaChallengeError} When the challenge fails
    */
@@ -64,6 +72,7 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify
    * @param storeOptions - Optional options forwarded to the session store. Can be omitted when
    *   using the built-in stores; required if your custom store needs extra context (e.g. a request object).
+   * @param requestOptions - Optional per-request options (signal, headers, customFetch)
    * @returns The tokens returned by Auth0 after successful verification
    * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code)
    */
