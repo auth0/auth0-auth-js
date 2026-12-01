@@ -539,6 +539,21 @@ export class AuthClient {
 
     this.anonymous = new AnonymousSessionClient({
       domain: this.#options.domain,
+      // Under mTLS the anonymous endpoints are reached through the origin of the mTLS token endpoint alias,
+      // which only discovery knows. `#discover()` throws the missing-alias error when none is advertised.
+      ...(this.#options.useMtls && {
+        resolveBaseUrl: async () => {
+          const alias = new URL((await this.#discover()).serverMetadata.mtls_endpoint_aliases!.token_endpoint!);
+          // The session token goes to this origin, so it must not be sent over plain http.
+          if (alias.protocol !== 'https:') {
+            throw new NotSupportedError(
+              NotSupportedErrorCode.MTLS_ENDPOINT_ALIASES_MISSING,
+              'The mtls_endpoint_aliases.token_endpoint of the discovery document must use https.'
+            );
+          }
+          return alias.origin;
+        },
+      }),
       clientId: this.#options.clientId,
       clientSecret: this.#options.clientSecret,
       clientAssertionSigningKey: this.#options.clientAssertionSigningKey,
@@ -558,6 +573,15 @@ export class AuthClient {
     fetchImpl?: typeof fetch,
     clientAuthOptional = false
   ): Promise<client.Configuration> {
+    // With mTLS the token requests must go to the mTLS alias, but the HTTP library falls back to the plain
+    // token endpoint when none is advertised. Every configuration is built here from the server metadata,
+    // so checking here stops every grant before it reaches the token endpoint.
+    if (this.#options.useMtls && !serverMetadata.mtls_endpoint_aliases?.token_endpoint) {
+      throw new NotSupportedError(
+        NotSupportedErrorCode.MTLS_ENDPOINT_ALIASES_MISSING,
+        'useMtls is enabled, but the discovery document does not advertise mtls_endpoint_aliases.token_endpoint. Ensure mTLS is enabled on the Auth0 tenant and that requests use its custom domain.'
+      );
+    }
     const clientAuth = await this.#getClientAuth(clientAuthOptional);
     const configuration = new client.Configuration(
       serverMetadata,
@@ -2355,7 +2379,7 @@ export class AuthClient {
    *
    * @throws {VerifyLogoutTokenError} If there was an issue verifying the logout token.
    *
-   * @returns An object containing the `sid` and `sub` claims from the logout token.
+   * @returns An object containing the `sid` and `sub` claims from the logout token, and `iss`, the verified issuer of the logout token.
    *
    * @category Backchannel Logout
    */
@@ -2419,6 +2443,7 @@ export class AuthClient {
     return {
       sid: payload.sid as string,
       sub: payload.sub as string,
+      iss: payload.iss as string,
     };
   }
 
