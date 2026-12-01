@@ -151,6 +151,7 @@ How it works:
 - It is not applied to a request made with a per-request `customFetch`, which replaces the client's fetch for that call.
 - When it is not set, the SDK adds no limit. The underlying libraries keep their own limits: openid-client puts a default limit of 30 seconds on its requests (on all of them from openid-client 6.8.8, before that only on discovery), and jose puts 5 seconds on the JWKS fetch. The other requests (MFA, passkeys, passwordless, database connections and anonymous sessions) have no limit. When it is set, it replaces those limits, so it can be shorter or longer than them.
 - It must be a positive integer; anything else throws a `TypeError` when the client is created.
+- On runtimes without `AbortSignal.any` (Node before 18.17 or 20.3), the limit covers the time until the response headers arrive, not reading the body.
 
 `isFederatedDomain` does not use the client, so it takes its own `httpTimeout` option. See [Enterprise Connect](./enterprise-connect.md).
 

@@ -470,6 +470,24 @@ describe('createTimeoutFetch', () => {
     ).rejects.toThrow('caller cancelled');
   });
 
+  it('keeps the signal of a Request input, so aborting it still cancels the request', async () => {
+    const caller = new AbortController();
+    setTimeout(() => caller.abort(new Error('caller cancelled')), 20);
+    const request = new Request('https://auth0.local/x', { signal: caller.signal });
+
+    await expect(createTimeoutFetch(slowFetch(1000), 500)(request)).rejects.toThrow('caller cancelled');
+  });
+
+  it('an explicit init.signal of null detaches the signal of a Request input', async () => {
+    const caller = new AbortController();
+    caller.abort(new Error('caller cancelled'));
+    const request = new Request('https://auth0.local/x', { signal: caller.signal });
+
+    const response = await createTimeoutFetch(slowFetch(10), 500)(request, { signal: null });
+
+    expect(await response.text()).toBe('ok');
+  });
+
   it('the limit wins over a caller signal that is still pending', async () => {
     const caller = new AbortController();
 

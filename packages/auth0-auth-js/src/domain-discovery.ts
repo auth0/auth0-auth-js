@@ -10,7 +10,8 @@ export interface IsFederatedDomainOptions {
   /**
    * Optional time limit for the WebFinger request, in milliseconds. A request that takes longer is aborted
    * and the function returns `false`, as for any other network error. Not set: no limit. Must be a positive
-   * integer; any other value throws a `TypeError`.
+   * integer; any other value throws a `TypeError`. On runtimes without `AbortSignal.any` (Node before 18.17 or 20.3), the
+   * limit covers the time until the response headers arrive, not reading the body.
    */
   httpTimeout?: number;
 }
