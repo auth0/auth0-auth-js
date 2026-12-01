@@ -771,7 +771,7 @@ const cachedApiClient = new ApiClient({
 
 ## Telling an outage from an invalid token
 
-`verifyAccessToken` throws `AuthServerUnavailableError` when the discovery document or JWKS cannot be reached: a network error, a JWKS request timeout, or an HTTP `5xx` or `429` response. Anything thrown by a configured `customFetch` counts as a network error. The SDK sets no timeout on the discovery request, so if your `customFetch` can hang, pass your own `AbortSignal` timeout to it. The JWKS request is stopped after 5 seconds by `jose`. The error has `statusCode` `503` and `code` `auth_server_unavailable`, and it carries no `WWW-Authenticate` header, because the client's token is not at fault. It extends `VerifyAccessTokenError`, so catch it first.
+`verifyAccessToken` throws `AuthServerUnavailableError` when the discovery document or JWKS cannot be reached: a network error, a JWKS request timeout, or an HTTP `5xx` or `429` response. Anything thrown by a configured `customFetch` counts as a network error. The SDK sets no timeout on the discovery request, so if your `customFetch` can hang, pass your own `AbortSignal` timeout to it. `jose` gives the JWKS request a 5 second timeout by passing an `AbortSignal` to the fetch, so a `customFetch` must honor that signal for the request to stop; one that ignores it can stay pending. A response body that fails or times out while being read counts as a network error too. The error has `statusCode` `503` and `code` `auth_server_unavailable`, and it carries no `WWW-Authenticate` header, because the client's token is not at fault. It extends `VerifyAccessTokenError`, so catch it first.
 
 ```ts
 import { ApiClient, AuthServerUnavailableError, VerifyAccessTokenError } from '@auth0/auth0-api-js';

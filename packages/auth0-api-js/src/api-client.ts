@@ -50,6 +50,24 @@ function isOutageStatus(status: number): boolean {
   return status >= 500 || status === 429;
 }
 
+/**
+ * Reads the response body inside the transport-error boundary. A body that fails or times out after
+ * the headers arrived is an outage; a body that arrived in full but is malformed is not.
+ */
+async function bufferResponse(response: Response, message: string): Promise<Response> {
+  let body: ArrayBuffer;
+  try {
+    body = await response.arrayBuffer();
+  } catch {
+    throw new AuthServerUnavailableError(message);
+  }
+  return new Response(body.byteLength > 0 ? body : null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
 const OBO_ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token';
 
 /**
@@ -271,7 +289,7 @@ export class ApiClient {
               `Failed to fetch OIDC discovery metadata (HTTP ${res.status})`
             );
           }
-          return res;
+          return bufferResponse(res, 'Failed to fetch OIDC discovery metadata');
         },
       });
       return oauth.processDiscoveryResponse(issuer, response);
@@ -696,7 +714,7 @@ export class ApiClient {
       if (!response.ok) {
         throw new Error('JWKS request failed');
       }
-      return response;
+      return bufferResponse(response, 'JWKS request failed');
     };
   }
 

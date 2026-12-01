@@ -79,6 +79,26 @@ for (const [name, handler] of outageRows) {
   });
 }
 
+const failingBody = () =>
+  new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.error(new TypeError('terminated'));
+      },
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } }
+  );
+
+test('verifyAccessToken - a discovery body that fails mid-read raises AuthServerUnavailableError', async () => {
+  const { client } = makeClient({ discovery: failingBody });
+  expectUnavailable(await outcome(client, await generateToken(domain, '<sub>', audience)));
+});
+
+test('verifyAccessToken - a JWKS body that fails mid-read raises AuthServerUnavailableError', async () => {
+  const { client } = makeClient({ jwks: failingBody });
+  expectUnavailable(await outcome(client, await generateToken(domain, '<sub>', audience)));
+});
+
 test('verifyAccessToken - discovery outage is not cached and the next request recovers', async () => {
   const { client, state } = makeClient({ discovery: () => new Response('down', { status: 503 }) });
   const accessToken = await generateToken(domain, '<sub>', audience);
