@@ -284,7 +284,8 @@ A few behaviors to know before you rely on it:
   spread, round-tripped through JSON, returned by a different `ApiClient` instance or sent across a
   process or worker boundary are rejected with an `InvalidConfigurationError`. The `accessToken`
   must equal the token being exchanged, and the claims must not be expired: an `exp` at or within
-  30 seconds of the current time is rejected. These two checks throw a `VerifyAccessTokenError`
+  30 seconds of the current time is rejected. This is the same buffer used to reuse cached tokens,
+  so a token that is about to expire is not exchanged or cached. These two checks throw a `VerifyAccessTokenError`
   (`invalid_token`, with the usual challenge headers), because they concern the caller's token and
   not the integration. The restriction exists because the cache key is
   derived from these claims. If unverified claims were accepted, a caller could read or overwrite

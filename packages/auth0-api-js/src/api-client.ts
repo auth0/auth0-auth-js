@@ -885,7 +885,9 @@ export class ApiClient {
    * - `verified.accessToken` equals `accessToken`, and is the token those claims were
    *   verified from.
    * - The claims have not expired: `exp` must be later than the current time plus 30
-   *   seconds.
+   *   seconds. The 30 seconds match the buffer used to reuse cached tokens: a token that
+   *   close to expiry could expire before the exchanged or cached token is used downstream,
+   *   so it is rejected with `invalid_token` and the caller should obtain a fresh token.
    *
    * The cache key is derived from a copy of the claims taken when `verifyAccessToken`
    * returned them, not from the object you pass in. Adding to or changing the claims object
