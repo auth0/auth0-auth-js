@@ -5821,6 +5821,62 @@ test('getAccessTokenForConnection - no-hint call still returns a single cached e
   expect(mockStateStore.set).not.toHaveBeenCalled();
 });
 
+test('getAccessTokenForConnection - empty loginHint is treated as no hint and returns the unhinted cached entry', async () => {
+  let tokenEndpointCalls = 0;
+  server.use(
+    http.post(mockOpenIdConfiguration.token_endpoint, () => {
+      tokenEndpointCalls++;
+      return HttpResponse.json({
+        access_token: '<new_access_token_for_connection>',
+        expires_in: 86400,
+        scope: '<scope>',
+        token_type: 'Bearer',
+      });
+    })
+  );
+
+  const mockStateStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+    stateStore: mockStateStore,
+  });
+
+  const stateData: StateData = {
+    user: { sub: '<sub>' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets: [],
+    connectionTokenSets: [
+      {
+        connection: '<connection>',
+        expiresAt: (Date.now() + 500) / 1000,
+        accessToken: '<access_token_for_connection>',
+        scope: '<scope>',
+      },
+    ],
+    internal: { sid: '<sid>', createdAt: Date.now() },
+  };
+  mockStateStore.get.mockResolvedValue(stateData);
+
+  const accessTokenResult = await serverClient.getAccessTokenForConnection({
+    connection: '<connection>',
+    loginHint: '',
+  });
+
+  expect(accessTokenResult.accessToken).toBe('<access_token_for_connection>');
+  expect(tokenEndpointCalls).toBe(0);
+  expect(mockStateStore.set).not.toHaveBeenCalled();
+});
+
 test('getAccessTokenForConnection - miss on loginHint falls through to a fresh exchange and appends a new entry', async () => {
   let capturedLoginHint: string | null = null;
   server.use(
