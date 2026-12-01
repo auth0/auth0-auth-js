@@ -54,9 +54,11 @@ export interface AuthClientOptions {
   discoveryCache?: DiscoveryCacheOptions;
 
   /**
-   * Indicates whether the SDK should use the mTLS endpoints if they are available.
+   * Indicates whether the SDK should use the mTLS endpoints.
    *
-   * When set to `true`, using a `customFetch` is required.
+   * When set to `true`, using a `customFetch` is required, and the discovery document must advertise
+   * `mtls_endpoint_aliases.token_endpoint` (the alias must use `https` for anonymous sessions). Otherwise the client throws a
+   * `NotSupportedError` with the code `mtls_endpoint_aliases_missing` and sends nothing to the token endpoint.
    */
   useMtls?: boolean;
 
