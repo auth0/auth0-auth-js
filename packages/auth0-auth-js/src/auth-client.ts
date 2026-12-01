@@ -2327,7 +2327,7 @@ export class AuthClient {
    *
    * @throws {VerifyLogoutTokenError} If there was an issue verifying the logout token.
    *
-   * @returns An object containing the `sid` and `sub` claims from the logout token.
+   * @returns An object containing the `sid` and `sub` claims from the logout token, and `iss`, the verified issuer of the logout token.
    *
    * @category Backchannel Logout
    */

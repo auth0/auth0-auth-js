@@ -6071,6 +6071,41 @@ test('handleBackchannelLogout - should delete session by logout token in resolve
   );
 });
 
+test('handleBackchannelLogout - should fall back to the decoded issuer in resolver mode when verifyLogoutToken returns no iss', async () => {
+  const mockStateStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+
+  const domainResolver = vi.fn().mockResolvedValue(domain);
+  const serverClient = new ServerClient({
+    domain: domainResolver,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    stateStore: mockStateStore,
+    transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+  });
+
+  const logoutToken = await generateToken(domain, '<sub>', '<client_id>');
+  // An older @auth0/auth0-auth-js (allowed by the ^1.17.0 range) returns only `sid` and `sub`.
+  const verifyLogoutTokenSpy = vi
+    .spyOn(AuthClient.prototype, 'verifyLogoutToken')
+    .mockResolvedValue({ sid: '<sid>', sub: '<sub>' });
+
+  try {
+    await serverClient.handleBackchannelLogout(logoutToken);
+  } finally {
+    verifyLogoutTokenSpy.mockRestore();
+  }
+
+  expect(mockStateStore.deleteByLogoutToken).toHaveBeenCalledWith(
+    { sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` },
+    undefined
+  );
+});
+
 test('handleBackchannelLogout - cross-issuer isolation: only the matching-issuer session is deleted', async () => {
   const sessions = [
     { id: 'A', sub: '<sub>', sid: '<sid>', iss: `https://${domain}/` },

@@ -308,8 +308,11 @@ class PostgresSessionStore implements SessionStore<StoreOptions> {
     await this.pool.query('DELETE FROM sessions WHERE id = $1', [identifier]);
   }
 
-  // A logout token carries `sid`, `sub` or both (and `iss` in resolver mode). Delete the sessions that
-  // match every claim it carries: only `sub` logs the user out of all their sessions.
+  // A logout token carries `sid`, `sub` or both, and the SDK passes its verified `iss` in both static and
+  // resolver mode. Delete the sessions that match every claim it carries: only `sub` logs the user out of
+  // all their sessions. `iss` is the full issuer URL, `https://<domain>/` (the same form as `user.iss`),
+  // not the bare host kept in the session's `domain`: compare it with `user.iss` as below, or normalise
+  // before comparing it with `domain`, otherwise nothing matches and no session is deleted.
   async deleteByLogoutToken(claims: LogoutTokenClaims): Promise<void> {
     if (!claims.sid && !claims.sub) {
       return; // Never run the DELETE without a filter.

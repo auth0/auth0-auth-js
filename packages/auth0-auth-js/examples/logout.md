@@ -81,4 +81,4 @@ const logoutToken = '...';
 const { sid, sub, iss } = await authClient.verifyLogoutToken({ logoutToken });
 ```
 
-When the verification is successful, the `sid`, `sub` and `iss` claims will be returned. `iss` is the verified issuer, so a session store can delete only the sessions of the issuer that sent the logout. If not, an error will be thrown. A logout token only has to carry one of the two, so either claim can be `undefined`, and the token is rejected when both are missing. Verification also checks the signature, issuer, audience, and the `events` claim, and rejects a token that carries a `nonce`.
+When the verification is successful, the `sid` and `sub` claims will be returned. If not, an error will be thrown. A logout token only has to carry one of the two, so either claim can be `undefined`, and the token is rejected when both are missing. Verification also checks the signature, issuer, audience, and the `events` claim, and rejects a token that carries a `nonce`. The verified `iss` claim is returned as well, so a session store can delete only the sessions of the issuer that sent the logout.
