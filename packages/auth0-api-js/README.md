@@ -11,7 +11,8 @@ Using this SDK as-is in your API may not be trivial, as it is not a plug-and-pla
 ## Documentation
 
 - [Docs Site](https://auth0.com/docs) - explore our docs site and learn more about Auth0.
-- [Auth0 AI for JavaScript](https://github.com/auth0/auth0-ai-js) - `@auth0/ai-mcp` (Beta) builds on this package to secure Model Context Protocol servers, and `@auth0/ai-fastmcp` (Beta) adapts it to FastMCP.
+- [`@auth0/ai-mcp`](https://github.com/auth0/auth0-ai-js/tree/main/packages/ai-mcp) (Beta) - builds on this package to secure Model Context Protocol servers.
+- [`@auth0/ai-fastmcp`](https://github.com/auth0/auth0-ai-js/tree/main/packages/ai-fastmcp) (Beta) - adapts `@auth0/ai-mcp` to FastMCP.
 
 ## Getting Started
 
