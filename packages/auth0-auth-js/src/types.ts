@@ -59,6 +59,7 @@ export interface AuthClientOptions {
    * When set to `true`, using a `customFetch` is required, and the discovery document must advertise
    * `mtls_endpoint_aliases.token_endpoint` (the alias must use `https` for anonymous sessions). Otherwise the client throws a
    * `NotSupportedError` with the code `mtls_endpoint_aliases_missing` and sends nothing to the token endpoint.
+   * The exception is `anonymous.mintTransferToken()`, which returns `null` instead of throwing.
    */
   useMtls?: boolean;
 
