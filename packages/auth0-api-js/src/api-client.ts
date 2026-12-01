@@ -650,6 +650,20 @@ export class ApiClient {
       );
     }
 
+    let jwksProtocol: string | undefined;
+    try {
+      jwksProtocol = new URL(serverMetadata.jwks_uri).protocol;
+    } catch {
+      jwksProtocol = undefined;
+    }
+    if (jwksProtocol !== 'https:' && jwksProtocol !== 'http:') {
+      throw this.#addChallenges(
+        new VerifyAccessTokenError('invalid "jwks_uri" in discovery metadata'),
+        mode,
+        scheme
+      );
+    }
+
     return { issuer: serverMetadata.issuer, jwksUri: serverMetadata.jwks_uri };
   }
 

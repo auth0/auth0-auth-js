@@ -1,3 +1,4 @@
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, expect, test, vi } from 'vitest';
 import { ApiClient } from './api-client.js';
 import { AuthServerUnavailableError, VerifyAccessTokenError } from './errors.js';
@@ -19,6 +20,8 @@ function makeClient(handlers: { discovery?: Handler; jwks?: Handler }, extra: ob
   const state = { discovery: handlers.discovery ?? (() => json(metadata)), jwks: handlers.jwks ?? (() => json({ keys: jwks })) };
   const customFetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input.toString();
+    // Like the global fetch, reject schemes other than http and https without contacting a server.
+    if (!/^https?:/.test(url)) throw new TypeError('fetch failed: unsupported protocol');
     if (url === discoveryUrl) return state.discovery();
     if (url === jwksUrl) return state.jwks();
     return new Response('not found', { status: 404 });
@@ -148,29 +151,54 @@ test('verifyAccessToken - an expired token stays a VerifyAccessTokenError', asyn
   expectRejected(await outcome(client, await generateToken(domain, '<sub>', audience, undefined, past - 60, past)));
 });
 
-function withKid(token: string, kid: string) {
-  const [header = '', payload, signature] = token.split('.');
-  const decoded = JSON.parse(Buffer.from(header, 'base64url').toString());
-  const next = Buffer.from(JSON.stringify({ ...decoded, kid })).toString('base64url');
-  return `${next}.${payload}.${signature}`;
+async function makeKidFixture() {
+  const { publicKey, privateKey } = await generateKeyPair('RS256');
+  const publicJwk = { ...(await exportJWK(publicKey)), kid: 'known', alg: 'RS256', use: 'sig' };
+  const sign = (kid: string) =>
+    new SignJWT({})
+      .setProtectedHeader({ alg: 'RS256', kid })
+      .setIssuer(`https://${domain}/`)
+      .setAudience(audience)
+      .setSubject('<sub>')
+      .setIssuedAt()
+      .setExpirationTime('2h')
+      .sign(privateKey);
+  return { publicJwk, sign };
 }
 
+test('verifyAccessToken - a token whose kid matches the key set verifies', async () => {
+  const { publicJwk, sign } = await makeKidFixture();
+  const { client } = makeClient({ jwks: () => json({ keys: [publicJwk] }) });
+  expect(await outcome(client, await sign('known'))).toBeUndefined();
+});
+
 test('verifyAccessToken - an unknown kid after a successful JWKS fetch stays a VerifyAccessTokenError', async () => {
-  const { client } = makeClient({ jwks: () => json({ keys: jwks.map((k) => ({ ...k, kid: 'known' })) }) });
-  const token = await generateToken(domain, '<sub>', audience);
-  expectRejected(await outcome(client, withKid(token, 'unknown')));
+  const { publicJwk, sign } = await makeKidFixture();
+  const { client } = makeClient({ jwks: () => json({ keys: [publicJwk] }) });
+  expectRejected(await outcome(client, await sign('unknown')));
 });
 
 test('verifyAccessToken - an unknown kid whose JWKS refetch fails raises AuthServerUnavailableError', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
-  const { client, state } = makeClient({ jwks: () => json({ keys: jwks.map((k) => ({ ...k, kid: 'known' })) }) });
-  const token = await generateToken(domain, '<sub>', audience);
-  expectRejected(await outcome(client, withKid(token, 'unknown')));
+  const { publicJwk, sign } = await makeKidFixture();
+  const { client, state } = makeClient({ jwks: () => json({ keys: [publicJwk] }) });
+  const token = await sign('unknown');
+  expectRejected(await outcome(client, token));
 
   // Past the 30 second refetch cooldown the key set is fetched again, and the fetch fails.
   vi.setSystemTime(Date.now() + 31_000);
   state.jwks = () => new Response('down', { status: 503 });
-  expectUnavailable(await outcome(client, withKid(token, 'unknown')));
+  expectUnavailable(await outcome(client, token));
+});
+
+test('verifyAccessToken - a jwks_uri with an unsupported scheme stays a VerifyAccessTokenError', async () => {
+  const { client } = makeClient({ discovery: () => json({ ...metadata, jwks_uri: 'ftp://auth0.local/jwks.json' }) });
+  expectRejected(await outcome(client, await generateToken(domain, '<sub>', audience)));
+});
+
+test('verifyAccessToken - a malformed jwks_uri stays a VerifyAccessTokenError', async () => {
+  const { client } = makeClient({ discovery: () => json({ ...metadata, jwks_uri: 'not a url' }) });
+  expectRejected(await outcome(client, await generateToken(domain, '<sub>', audience)));
 });
 
 test('verifyAccessToken - a cached JWKS keeps serving known keys during an outage', async () => {
