@@ -2374,6 +2374,9 @@ const accessTokenForGoogle = await serverClient.getAccessTokenForConnection({ co
 - `connection`: The connection for which an access token should be retrieved, e.g. `google-oauth2` for Google.
 - `loginHint`: Optional login hint to inform which connection account to use, can be useful when multiple accounts for the connection exist for the same user.
 
+> [!NOTE]
+> The cache is kept per `connection` and `loginHint`. A call without `loginHint` does not reuse a token cached for a hint, so an app that passes `loginHint` in one place and not in another gets two cached tokens and makes one more exchange.
+
 The SDK will cache the token internally, and return it from the cache when not expired. When no token is found in the cache, or the token is expired, calling `getAccessTokenForConnection()` will call Auth0 to retrieve a new token and update the cache.
 
 In order to do this, the SDK needs access to a Refresh Token. By default, the SDK is configured to request the `offline_access` scope. If you override the scopes, ensure to always include `offline_access` if you want to be able to retrieve and refresh an access token for a connection.
