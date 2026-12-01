@@ -1489,6 +1489,16 @@ export class ServerClient<TStoreOptions = unknown> {
       throw e;
     }
 
+    // The transaction is single-use and spent once the code is exchanged. Delete it now, before the
+    // session-expiry check below can throw, so a born-expired login does not leave it behind until its
+    // TTL. Best effort, as in the passkey client: the tokens are already issued, so a failing store must
+    // not cost the user this login.
+    try {
+      await this.#transactionStore.delete(transactionIdentifier, storeOptions);
+    } catch {
+      // see above
+    }
+
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
     // Stamp the session-expiry ceiling at login for parity with completeInteractiveLogin and
@@ -1501,10 +1511,8 @@ export class ServerClient<TStoreOptions = unknown> {
     );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
-    // Directly after the user session is written, as on every other login path, so a
-    // transaction store that fails to clean up cannot leave the anonymous session behind too.
+    // Directly after the user session is written, as on every other login path.
     await this.#clearAnonymousSessionAfterLogin(storeOptions);
-    await this.#transactionStore.delete(transactionIdentifier, storeOptions);
 
     return {
       authorizationDetails: tokenEndpointResponse.authorizationDetails,
@@ -1591,37 +1599,37 @@ export class ServerClient<TStoreOptions = unknown> {
     // The core exchange does not inject `openid`; ensure it here so an ID token (and its claims) always
     // comes back, otherwise a login could be merged into another user's existing session.
     const scope = ensureOpenIdScope(options.scope);
+    // Request and store the same audience, like the passkey client does: the one given on the call, else the
+    // client's. The request must carry it, because the token endpoint only adds it when it is set.
+    const audience = options.audience ?? this.#options.authorizationParams?.audience;
     let response: Response | undefined;
     let tokenEndpointResponse: TokenResponse;
 
     if (options.fullResponse) {
       const res = await authClient.passwordless.getTokenByPasswordlessDbConnection(
-        { ...options, scope, fullResponse: true as const },
+        { ...options, scope, audience, fullResponse: true as const },
         requestOptions
       );
       tokenEndpointResponse = res.data;
       response = res.response;
     } else {
       tokenEndpointResponse = await authClient.passwordless.getTokenByPasswordlessDbConnection(
-        { ...options, scope },
+        { ...options, scope, audience },
         requestOptions
       );
     }
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
-    // The token was requested for `options.audience` when given, so store it under that audience
-    // (as mfa.verify does) rather than under the client-level one.
-    const audience = options.audience ?? this.#options.authorizationParams?.audience ?? 'default';
-
     // Stamp the session-expiry ceiling at login, like completeInteractiveLogin and mfa.verify do
-    // (this is a fresh login).
+    // (this is a fresh login). `'default'` only labels the stored token set; it is never sent.
     const stateData = applySessionExpiryAtLogin(
-      updateStateData(audience, existingStateData, tokenEndpointResponse, { domain }),
+      updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, { domain }),
       tokenEndpointResponse.claims
     );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
+    await this.#clearAnonymousSessionAfterLogin(storeOptions);
 
     const result: CompletePasswordlessResult = {
       authorizationDetails: tokenEndpointResponse.authorizationDetails,

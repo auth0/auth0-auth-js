@@ -6997,6 +6997,39 @@ describe('passwordless (session layer)', () => {
 
       expect(stateStore.set).not.toHaveBeenCalled();
     });
+
+    test('completePasswordlessMagicLink deletes the spent transaction even when the session is already past at login', async () => {
+      const { idToken } = await idTokenWithSessionExpiry(0);
+      captureCodeGrant(() => tokenResponse(idToken));
+      const { transactionStore, stateStore } = mockStores();
+      transactionStore.get.mockResolvedValue({ state: 's1', domain });
+
+      await expect(
+        newServerClient({ transactionStore, stateStore }).completePasswordlessMagicLink(
+          new URL(`https://${domain}/cb?code=123&state=s1`)
+        )
+      ).rejects.toBeInstanceOf(SessionExpiredError);
+
+      expect(transactionStore.delete).toHaveBeenCalledTimes(1);
+    });
+
+    test('completePasswordlessMagicLink still completes the login when the transaction store fails to delete', async () => {
+      const { sessionExpiry, idToken } = await idTokenWithSessionExpiry(3600);
+      captureCodeGrant(() => tokenResponse(idToken));
+      const { transactionStore, stateStore } = mockStores();
+      transactionStore.get.mockResolvedValue({ state: 's1', domain });
+      transactionStore.delete.mockRejectedValue(new Error('transaction store is down'));
+
+      await expect(
+        newServerClient({ transactionStore, stateStore }).completePasswordlessMagicLink(
+          new URL(`https://${domain}/cb?code=123&state=s1`)
+        )
+      ).resolves.toBeDefined();
+
+      expect(transactionStore.delete).toHaveBeenCalledTimes(1);
+      const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+      expect(persisted.sessionExpiresAt).toBe(sessionExpiry);
+    });
   });
 
   test('FT-13: completePasswordlessMagicLink throws MissingTransactionError when no transaction', async () => {
@@ -12254,7 +12287,16 @@ describe('database-connection passwordless (session layer)', () => {
   });
 
   test('exchange posts auth_session + otp and persists a fresh session', async () => {
-    captureOtp();
+    const idToken = await generateToken(domain, 'user_123', '<client_id>');
+    captureOtp(() =>
+      HttpResponse.json({
+        access_token: accessToken,
+        id_token: idToken,
+        expires_in: 86400,
+        token_type: 'Bearer',
+        scope: 'openid profile email offline_access',
+      })
+    );
     const { stateStore } = mockStores();
     const serverClient = newServerClient({ stateStore });
 
@@ -12266,6 +12308,14 @@ describe('database-connection passwordless (session layer)', () => {
     // Fresh login regenerates the session (removeIfExists = true).
     expect(stateStore.set).toHaveBeenCalledTimes(1);
     expect(stateStore.set.mock.calls[0]![2]).toBe(true);
+
+    // The persisted session carries the user and the tokens the token endpoint returned.
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.user?.sub).toBe('user_123');
+    expect(persisted.idToken).toBe(idToken);
+    expect(persisted.domain).toBe(domain);
+    expect(persisted.tokenSets).toHaveLength(1);
+    expect(persisted.tokenSets[0]).toMatchObject({ accessToken, scope: 'openid profile email offline_access' });
   });
 
   test('exchange adds openid to a caller scope that lacks it', async () => {
@@ -12338,7 +12388,7 @@ describe('database-connection passwordless (session layer)', () => {
     expect(persisted.tokenSets.map((t) => t.audience)).toEqual(['https://api.b']);
   });
 
-  test('session is stored under the client-level audience when options.audience is absent', async () => {
+  test('the client-level audience is sent and stored when options.audience is absent', async () => {
     captureOtp();
     const { stateStore } = mockStores();
     const serverClient = newServerClient({
@@ -12348,8 +12398,57 @@ describe('database-connection passwordless (session layer)', () => {
 
     await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
 
+    expect(lastOtpForm!.get('audience')).toBe('https://api.default');
     const persisted = stateStore.set.mock.calls[0]![1] as StateData;
     expect(persisted.tokenSets.map((t) => t.audience)).toEqual(['https://api.default']);
+  });
+
+  test('options.audience wins over the client-level audience, for the request and the stored session', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({
+      stateStore,
+      authorizationParams: { audience: 'https://api.default' },
+    });
+
+    await serverClient.completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      audience: 'https://api.b',
+    });
+
+    expect(lastOtpForm!.get('audience')).toBe('https://api.b');
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.tokenSets.map((t) => t.audience)).toEqual(['https://api.b']);
+  });
+
+  test('with no audience anywhere, none is sent and the session is labelled default', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ stateStore });
+
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(lastOtpForm!.has('audience')).toBe(false);
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.tokenSets.map((t) => t.audience)).toEqual(['default']);
+  });
+
+  test('fullResponse sends the client-level audience too', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({
+      stateStore,
+      authorizationParams: { audience: 'https://api.default' },
+    });
+
+    await serverClient.completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      fullResponse: true,
+    });
+
+    expect(lastOtpForm!.get('audience')).toBe('https://api.default');
   });
 
   test('mfa_required propagates as PasswordlessDbGetTokenError with cause.mfa_token', async () => {
@@ -12533,6 +12632,40 @@ describe('anonymous session clearing', () => {
     });
 
     expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('completePasswordlessDbConnection - clears the anonymous session', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore });
+
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(await serverClient.getUser()).toBeDefined();
+    expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('completePasswordlessDbConnection - keeps the anonymous session when clearAnonymousSessionOnLogin is false', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore, clearAnonymousSessionOnLogin: false });
+
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(await serverClient.getUser()).toBeDefined();
+    expect((await serverClient.anonymous.getSession())?.sub).toBe('anon@2f1c1b7e');
+  });
+
+  test('completePasswordlessDbConnection - a failing anonymous store does not fail the login', async () => {
+    const anonymousStore = brokenAnonymousStore();
+    const serverClient = newServerClient({ anonymousStore });
+
+    await expect(
+      serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' })
+    ).resolves.toBeDefined();
+
+    expect(anonymousStore.delete).toHaveBeenCalled();
+    expect(await serverClient.getUser()).toBeDefined();
   });
 
   test('completePasswordlessMagicLink - clears the anonymous session', async () => {
