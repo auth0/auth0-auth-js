@@ -221,8 +221,32 @@ describe('MfaClient', () => {
         active: true,
         name: 'SMS',
         oobChannels: ['sms'],
+        oobChannel: 'sms',
         type: undefined,
       });
+    });
+
+    test.each([
+      { shape: 'oob_channel only', fields: { oob_channel: 'sms' }, expected: 'sms' },
+      { shape: 'oob_channels array only (first element)', fields: { oob_channels: ['voice', 'sms'] }, expected: 'voice' },
+      { shape: 'oob_channels string only', fields: { oob_channels: 'email' }, expected: 'email' },
+      {
+        shape: 'both present (oob_channel wins)',
+        fields: { oob_channel: 'auth0', oob_channels: ['sms'] },
+        expected: 'auth0',
+      },
+      { shape: 'neither present', fields: {}, expected: undefined },
+    ])('should map oobChannel from $shape', async ({ fields, expected }) => {
+      server.use(
+        http.get(`https://${domain}/mfa/authenticators`, () =>
+          HttpResponse.json([{ id: 'oob|dev_1', authenticator_type: 'oob', active: true, ...fields }])
+        )
+      );
+      const client = new MfaClient({ domain, clientId });
+
+      const authenticators = await client.listAuthenticators({ mfaToken });
+
+      expect(authenticators[0]?.oobChannel).toBe(expected);
     });
 
     test('should return oob_channel as oobChannel (shape of a Guardian push authenticator)', async () => {
