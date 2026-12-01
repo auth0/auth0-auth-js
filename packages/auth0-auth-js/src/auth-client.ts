@@ -16,13 +16,14 @@ import {
   OAuth2Error,
   toOAuth2Error,
   TokenByClientCredentialsError,
+  InvalidScopeError,
   TokenByCodeError,
   TokenByPasswordError,
   TokenByRefreshTokenError,
   TokenForConnectionError,
   VerifyLogoutTokenError,
 } from './errors.js';
-import { stripUndefinedProperties, assertValidOrganization, validateOrganizationClaim, filterSensitiveHeaders, attachHttpMetadata } from './utils.js';
+import { stripNullishProperties, assertValidOrganization, validateOrganizationClaim, filterSensitiveHeaders, attachHttpMetadata } from './utils.js';
 import { MfaClient } from './mfa/mfa-client.js';
 import { PasskeyClient, PASSKEY_GRANT_TYPE } from './passkey/passkey-client.js';
 import type { GrantRequestFn } from './passkey/types.js';
@@ -139,6 +140,28 @@ const PARAM_DENYLIST = Object.freeze(
 );
 
 /**
+ * Normalizes the `scope` option of the client credentials grant.
+ *
+ * Returns `undefined` for `null` or `undefined` so no `scope` parameter is
+ * sent. Otherwise splits on whitespace, drops empty parts and joins with a
+ * single space, because Auth0 splits `scope` on one space and does not trim.
+ * A blank or non-string value throws, since Auth0 would treat it as omitted
+ * and return the full grant.
+ */
+function normalizeClientCredentialsScope(scope: unknown): string | undefined {
+  if (scope == null) {
+    return undefined;
+  }
+
+  const scopes = typeof scope === 'string' ? scope.split(/\s+/).filter(Boolean) : [];
+  if (scopes.length === 0) {
+    throw new InvalidScopeError();
+  }
+
+  return scopes.join(' ');
+}
+
+/**
  * Validates subject token input to fail fast with clear error messages.
  * Detects common footguns like whitespace, Bearer prefix, and empty values.
  */
@@ -205,6 +228,14 @@ const GRANT_TYPE_FEDERATED_CONNECTION_ACCESS_TOKEN =
 const TOKEN_EXCHANGE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:token-exchange' as const;
 
 /**
+ * Auth0 grant type for the Resource Owner Password Grant against a specific realm (connection).
+ * With the plain `password` grant, `realm` does not select the connection: Auth0 uses the tenant's Default Directory.
+ *
+ * @see {@link https://auth0.com/docs/api/authentication/resource-owner-password-flow/get-token Resource Owner Password Flow}
+ */
+const PASSWORD_REALM_GRANT_TYPE = 'http://auth0.com/oauth/grant-type/password-realm' as const;
+
+/**
  * Constant representing the subject type for a refresh token.
  * This is used in OAuth 2.0 token exchange to specify that the token being exchanged is a refresh token.
  *
@@ -253,9 +284,10 @@ function createPasskeyFetch(customFetch: typeof fetch, grantType: string): typeo
 
     const jsonBody: Record<string, unknown> = {};
     for (const [key, value] of body) {
-      // `authn_response` is serialized by PasskeyClient (JSON.stringify) to fit
-      // through URLSearchParams; restore it to a nested object for the JSON body.
-      jsonBody[key] = key === 'authn_response' ? JSON.parse(value) : value;
+      // `authn_response` and `verification` are serialized by PasskeyClient
+      // (JSON.stringify) to fit through URLSearchParams; restore them to nested
+      // objects for the JSON body.
+      jsonBody[key] = (key === 'authn_response' || key === 'verification') ? JSON.parse(value) : value;
     }
 
     const headers = new Headers(init?.headers);
@@ -275,6 +307,8 @@ function createPasskeyFetch(customFetch: typeof fetch, grantType: string): typeo
  * Provides methods for authorization, token exchange, token refresh, and verification
  * of tokens issued by Auth0. Supports multiple authentication methods including
  * client_secret_post, private_key_jwt, and mTLS.
+ *
+ * @category Getting Started
  */
 export class AuthClient {
   #configuration: client.Configuration | undefined;
@@ -293,14 +327,31 @@ export class AuthClient {
   readonly #discoveryCache: DiscoveryCache<string, DiscoveryCacheEntry>;
   readonly #inFlightDiscovery: Map<string, Promise<DiscoveryCacheEntry>>;
   readonly #jwksCache: JWKSCacheInput;
+  /**
+   * Sub-client for the Auth0 MFA API.
+   *
+   * @category MFA
+   */
   public mfa: MfaClient;
+  /**
+   * Sub-client for passkey sign-up and login.
+   *
+   * @category Passkeys
+   */
   public passkey: PasskeyClient;
   /**
    * Sub-client for the Auth0 Passwordless `/passwordless/start` endpoint
    * (`sendEmail`, `sendSms`). Token exchange for the codes it sends is done via
    * {@link AuthClient#getTokenByPasswordlessEmail} / {@link AuthClient#getTokenByPasswordlessSms}.
+   *
+   * @category Passwordless
    */
   public passwordless: PasswordlessClient;
+  /**
+   * Sub-client for database connection sign-up and password changes.
+   *
+   * @category Database
+   */
   public database: DatabaseClient;
   /**
    * Sub-client for Auth0 Anonymous Sessions.
@@ -310,9 +361,12 @@ export class AuthClient {
    * and `authClient.anonymous.logout()` to end the session.
    *
    * Requires the tenant and client to be configured for anonymous sessions.
+   *
+   * @category Anonymous Sessions
    */
   public anonymous: AnonymousSessionClient;
 
+  /** @category Getting Started */
   constructor(options: AuthClientOptions) {
     this.#options = options;
 
@@ -637,6 +691,8 @@ export class AuthClient {
    * This does not accept `RequestOptions`: its only network call is OIDC
    * discovery, which runs through the client's configured fetch and is cached,
    * so a per-request `signal`/`headers`/`customFetch` could not take effect here.
+   *
+   * @category Getting Started
    */
   public async getServerMetadata(): Promise<client.ServerMetadata> {
     const { serverMetadata } = await this.#discover();
@@ -650,6 +706,8 @@ export class AuthClient {
    * @throws {BuildAuthorizationUrlError} If there was an issue when building the Authorization URL.
    *
    * @returns A promise resolving to an object, containing the authorizationUrl and codeVerifier.
+   *
+   * @category Login & Logout
    */
   async buildAuthorizationUrl(options?: BuildAuthorizationUrlOptions): Promise<BuildAuthorizationUrlResult> {
     const { serverMetadata } = await this.#discover();
@@ -675,6 +733,8 @@ export class AuthClient {
    * @throws {BuildLinkUserUrlError} If there was an issue when building the Link User URL.
    *
    * @returns A promise resolving to an object, containing the linkUserUrl and codeVerifier.
+   *
+   * @category Account Linking
    */
   public async buildLinkUserUrl(options: BuildLinkUserUrlOptions): Promise<BuildLinkUserUrlResult> {
     try {
@@ -704,6 +764,8 @@ export class AuthClient {
    * @throws {BuildUnlinkUserUrlError} If there was an issue when building the Unlink User URL.
    *
    * @returns A promise resolving to an object, containing the unlinkUserUrl and codeVerifier.
+   *
+   * @category Account Linking
    */
   public async buildUnlinkUserUrl(options: BuildUnlinkUserUrlOptions): Promise<BuildUnlinkUserUrlResult> {
     try {
@@ -745,6 +807,8 @@ export class AuthClient {
    * for bc-authorize failures.
    *
    * @returns A Promise, resolving to the TokenResponse as returned from Auth0.
+   *
+   * @category Backchannel Authentication
    */
   async backchannelAuthentication(
     options: BackchannelAuthenticationOptions & { fullResponse: true },
@@ -760,7 +824,7 @@ export class AuthClient {
   ): Promise<TokenResponse | ApiResponse<TokenResponse>> {
     const { configuration, serverMetadata } = await this.#discoverForRequest(requestOptions);
 
-    const additionalParams = stripUndefinedProperties({
+    const additionalParams = stripNullishProperties({
       ...this.#options.authorizationParams,
       ...options?.authorizationParams,
     });
@@ -847,11 +911,13 @@ export class AuthClient {
    * @throws {BackchannelAuthenticationError} If there was an issue when initiating backchannel authentication.
    *
    * @returns An object containing `authReqId`, `expiresIn`, and `interval` for polling.
+   *
+   * @category Backchannel Authentication
    */
   async initiateBackchannelAuthentication(options: BackchannelAuthenticationOptions, requestOptions?: RequestOptions) {
     const { configuration, serverMetadata } = await this.#discoverForRequest(requestOptions);
 
-    const additionalParams = stripUndefinedProperties({
+    const additionalParams = stripNullishProperties({
       ...this.#options.authorizationParams,
       ...options?.authorizationParams,
     });
@@ -913,6 +979,8 @@ export class AuthClient {
    * would require introducing a new options type and is deferred to a later
    * revision.
    * TODO(#<issue-number>): add fullResponse overload to backchannelAuthenticationGrant in a future minor.
+   *
+   * @category Backchannel Authentication
    */
   async backchannelAuthenticationGrant({ authReqId }: { authReqId: string }, requestOptions?: RequestOptions) {
     const { configuration } = await this.#discoverForRequest(requestOptions);
@@ -981,6 +1049,8 @@ export class AuthClient {
    *   refreshToken: auth0RefreshToken
    * });
    * ```
+   *
+   * @category Access Tokens
    */
   public async getTokenForConnection(
     options: TokenForConnectionOptions & { fullResponse: true },
@@ -1311,6 +1381,8 @@ export class AuthClient {
    * });
    * // The resulting access token will include the organization ID in its payload
    * ```
+   *
+   * @category Token Exchange
    */
   public exchangeToken(options: ExchangeProfileOptions, requestOptions?: RequestOptions): Promise<TokenResponse>;
 
@@ -1410,6 +1482,8 @@ export class AuthClient {
    * @throws {OrganizationValidationError} If `organization` is blank, or if an ID token is returned whose organization claim is missing or does not match.
    *
    * @returns A Promise, resolving to the TokenResponse as returned from Auth0.
+   *
+   * @category Login & Logout
    */
   public async getTokenByCode(
     url: URL,
@@ -1440,6 +1514,8 @@ export class AuthClient {
       try {
         const tokenEndpointResponse = await client.authorizationCodeGrant(captureConfig, url, {
           pkceCodeVerifier: options.codeVerifier,
+          // An empty string is unset, as on the authorize side, which sends no `state` for it.
+        expectedState: options.expectedState || undefined,
         });
         data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         capturedResponse = capturingFetch.getCapturedResponse();
@@ -1470,6 +1546,8 @@ export class AuthClient {
     try {
       const tokenEndpointResponse = await client.authorizationCodeGrant(bareCaptureConfig, url, {
         pkceCodeVerifier: options.codeVerifier,
+        // An empty string is unset, as on the authorize side, which sends no `state` for it.
+        expectedState: options.expectedState || undefined,
       });
 
       tokenResponse = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
@@ -1515,6 +1593,8 @@ export class AuthClient {
    *   expectedState: persistedState,
    * });
    * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   *
+   * @category Passwordless
    */
   public async getTokenByMagicLinkCode(
     url: URL,
@@ -1590,6 +1670,8 @@ export class AuthClient {
    * @throws {TokenByRefreshTokenError} If there was an issue requesting the access token.
    *
    * @returns A Promise, resolving to the TokenResponse as returned from Auth0.
+   *
+   * @category Access Tokens
    */
   public async getTokenByRefreshToken(
     options: TokenByRefreshTokenOptions & { fullResponse: true },
@@ -1679,6 +1761,8 @@ export class AuthClient {
    * @param requestOptions Optional per-request options (signal, headers, customFetch).
    *
    * @throws {TokenRevocationError} If the revocation request fails.
+   *
+   * @category Access Tokens
    */
   public async revokeToken(options: RevokeTokenOptions, requestOptions?: RequestOptions): Promise<void> {
     const { configuration } = await this.#discoverForRequest(requestOptions);
@@ -1754,6 +1838,8 @@ export class AuthClient {
    *   expectedSubject: knownSubjectId
    * });
    * ```
+   *
+   * @category Session
    */
   public async getUserInfo(
     options: GetUserInfoOptions,
@@ -1780,12 +1866,17 @@ export class AuthClient {
 
   /**
    * Retrieves a token using Resource Owner Password Grant.
+   *
+   * When `options.realm` is set, the `http://auth0.com/oauth/grant-type/password-realm` grant type is used
+   * and the application must have it enabled. Otherwise the `password` grant type is used.
    * @param options Options for authenticating with username and password.
    * @param requestOptions Optional per-request options (signal, headers, customFetch).
    *
    * @throws {TokenByPasswordError} If there was an issue requesting the access token.
    *
    * @returns A Promise, resolving to the TokenResponse as returned from Auth0.
+   *
+   * @category Access Tokens
    */
   public async getTokenByPassword(
     options: TokenByPasswordOptions & { fullResponse: true },
@@ -1813,6 +1904,9 @@ export class AuthClient {
     if (options.scope) {
       params.append('scope', options.scope);
     }
+
+    // `realm` is only honoured by the password-realm grant, so switch to it when a realm is given.
+    const grantType = options.realm ? PASSWORD_REALM_GRANT_TYPE : 'password';
 
     if (options.realm) {
       params.append('realm', options.realm);
@@ -1854,7 +1948,7 @@ export class AuthClient {
       const capturingFetch = createCapturingFetch(baseFetch);
       const captureConfig = await this.#createConfiguration(requestConfig.serverMetadata(), capturingFetch);
       try {
-        const tokenEndpointResponse = await client.genericGrantRequest(captureConfig, 'password', params);
+        const tokenEndpointResponse = await client.genericGrantRequest(captureConfig, grantType, params);
         const data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         const capturedResponse = capturingFetch.getCapturedResponse();
         if (!capturedResponse) {
@@ -1878,7 +1972,7 @@ export class AuthClient {
     try {
       const tokenEndpointResponse = await client.genericGrantRequest(
         captureConfig,
-        'password',
+        grantType,
         params
       );
 
@@ -1923,6 +2017,8 @@ export class AuthClient {
    *   scope: 'openid profile', // include 'openid' for an id_token; SDK does not inject it
    * });
    * ```
+   *
+   * @category Passwordless
    */
   public async getTokenByPasswordlessEmail(
     options: TokenByPasswordlessEmailOptions & { fullResponse: true },
@@ -1974,6 +2070,8 @@ export class AuthClient {
    *   code: '123456',
    * });
    * ```
+   *
+   * @category Passwordless
    */
   public async getTokenByPasswordlessSms(
     options: TokenByPasswordlessSmsOptions & { fullResponse: true },
@@ -2085,6 +2183,8 @@ export class AuthClient {
    * @throws {TokenByClientCredentialsError} If there was an issue requesting the access token.
    *
    * @returns A Promise, resolving to the TokenResponse as returned from Auth0.
+   *
+   * @category Access Tokens
    */
   public async getTokenByClientCredentials(
     options: TokenByClientCredentialsOptions & { fullResponse: true },
@@ -2098,6 +2198,7 @@ export class AuthClient {
     options: TokenByClientCredentialsOptions & FullResponseOption,
     requestOptions?: RequestOptions
   ): Promise<TokenResponse | ApiResponse<TokenResponse>> {
+    const scope = normalizeClientCredentialsScope(options.scope);
     const { configuration } = await this.#discoverForRequest(requestOptions);
 
     if (options.fullResponse) {
@@ -2110,6 +2211,10 @@ export class AuthClient {
 
       if (options.organization) {
         params.append('organization', options.organization);
+      }
+
+      if (scope !== undefined) {
+        params.append('scope', scope);
       }
 
       try {
@@ -2143,6 +2248,10 @@ export class AuthClient {
         params.append('organization', options.organization);
       }
 
+      if (scope !== undefined) {
+        params.append('scope', scope);
+      }
+
       const tokenEndpointResponse = await client.clientCredentialsGrant(captureConfig, params);
 
       return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
@@ -2157,16 +2266,33 @@ export class AuthClient {
 
   /**
    * Builds the URL to redirect the user-agent to to request logout at Auth0.
+   *
+   * Uses the OIDC `end_session_endpoint` when the tenant offers it, else `/v2/logout`; set
+   * `options.strategy` to choose. `idTokenHint`, `logoutHint` and `state` are sent only to the
+   * OIDC endpoint, and only when they are non-empty strings.
+   *
    * @param options Options used to configure the logout URL.
    * @returns A promise resolving to the URL to redirect the user-agent to.
+   * @throws {NotSupportedError} With code `rp_initiated_logout_not_supported_error` when `strategy` is `'oidc'` and the tenant does not offer an `end_session_endpoint`.
+   *
+   * @category Login & Logout
    */
   public async buildLogoutUrl(options: BuildLogoutUrlOptions): Promise<URL> {
     const { configuration, serverMetadata } = await this.#discover();
+    const strategy = options.strategy ?? 'auto';
+
+    if (strategy === 'oidc' && !serverMetadata.end_session_endpoint) {
+      throw new NotSupportedError(
+        NotSupportedErrorCode.RP_INITIATED_LOGOUT_NOT_SUPPORTED,
+        'RP-Initiated Logout is not supported by the authorization server. Enable it on the tenant or use a different logout strategy.'
+      );
+    }
 
     // We should not call `client.buildEndSessionUrl` when we do not have an `end_session_endpoint`
     // In that case, we rely on the v2 logout endpoint.
     // This can happen for tenants that do not have RP-Initiated Logout enabled.
-    if (!serverMetadata.end_session_endpoint) {
+    // The v2 endpoint takes none of `id_token_hint`, `logout_hint` or `state`.
+    if (strategy === 'v2' || !serverMetadata.end_session_endpoint) {
       const url = new URL(`https://${this.#options.domain}/v2/logout`);
       url.searchParams.set('returnTo', options.returnTo);
       url.searchParams.set('client_id', this.#options.clientId);
@@ -2182,6 +2308,15 @@ export class AuthClient {
     if (options.federated) {
       params.federated = '';
     }
+    if (options.idTokenHint) {
+      params.id_token_hint = options.idTokenHint;
+    }
+    if (options.logoutHint) {
+      params.logout_hint = options.logoutHint;
+    }
+    if (options.state) {
+      params.state = options.state;
+    }
 
     return client.buildEndSessionUrl(configuration, params);
   }
@@ -2193,6 +2328,8 @@ export class AuthClient {
    * @throws {VerifyLogoutTokenError} If there was an issue verifying the logout token.
    *
    * @returns An object containing the `sid` and `sub` claims from the logout token.
+   *
+   * @category Backchannel Logout
    */
   async verifyLogoutToken(options: VerifyLogoutTokenOptions): Promise<VerifyLogoutTokenResult> {
     const { serverMetadata } = await this.#discover();
@@ -2321,7 +2458,7 @@ export class AuthClient {
     const codeVerifier = client.randomPKCECodeVerifier();
     const codeChallenge = await client.calculatePKCECodeChallenge(codeVerifier);
 
-    const additionalParams = stripUndefinedProperties({
+    const additionalParams = stripNullishProperties({
       ...this.#options.authorizationParams,
       ...options?.authorizationParams,
     });
@@ -2333,6 +2470,12 @@ export class AuthClient {
       code_challenge: codeChallenge,
       code_challenge_method: codeChallengeMethod,
     });
+
+    // Optional anti-forgery `state`, in addition to PKCE. It overrides `authorizationParams.state`, and the caller must
+    // pass it back as `expectedState` to `getTokenByCode`. An empty string sends no `state`.
+    if (options?.state) {
+      params.set('state', options.state);
+    }
 
     const authorizationUrl = options?.pushedAuthorizationRequests
       ? await client.buildAuthorizationUrlWithPAR(configuration, params)

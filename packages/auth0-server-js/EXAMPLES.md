@@ -4,8 +4,10 @@
   - [Configuring the Store](#configuring-the-store)
     - [Stateless Store](#stateless-store)
     - [Stateful Store](#stateful-store)
+    - [Writing a session store](#writing-a-session-store)
   - [Configuring Cookies Secret Rotation](#configuring-cookies-secret-rotation)
   - [Configuring the Store Identifier](#configuring-the-store-identifier)
+  - [Running parallel logins](#running-parallel-logins)
   - [Configuring the Scopes](#configuring-the-scopes)
   - [Configuring PrivateKeyJwt](#configuring-privatekeyjwt)
   - [Configuring mTLS (Mutual TLS)](#configuring-mtls-mutual-tls)
@@ -18,10 +20,22 @@
   - [Redirect URI Requirements](#redirect-uri-requirements)
   - [Legacy Sessions and Migration](#legacy-sessions-and-migration)
   - [Security Requirements](#security-requirements)
+- [Anonymous Sessions](#anonymous-sessions)
+  - [Configuring the anonymous store](#configuring-the-anonymous-store)
+  - [Creating an anonymous session](#creating-an-anonymous-session)
+  - [Getting an access token](#getting-an-access-token)
+  - [Reading the session](#reading-the-session)
+  - [Ending the anonymous session](#ending-the-anonymous-session)
+  - [Merging what the visitor did before they logged in](#merging-what-the-visitor-did-before-they-logged-in)
+  - [Handling errors](#handling-errors)
+  - [Linking the anonymous session to the user created at login](#linking-the-anonymous-session-to-the-user-created-at-login)
+  - [Prerequisites for anonymous sessions](#prerequisites-for-anonymous-sessions)
+  - [Passing `StoreOptions` to the anonymous methods](#passing-storeoptions-to-the-anonymous-methods)
 - [Starting Interactive Login](#starting-interactive-login)
   - [Passing `authorizationParams`](#passing-authorization-params)
   - [Passing `appState` to track state during login](#passing-appstate-to-track-state-during-login)
   - [Logging in to an Organization](#logging-in-to-an-organization)
+  - [Using Experiment Center](#using-experiment-center)
   - [Using Pushed Authorization Requests](#using-pushed-authorization-requests)
   - [Using Pushed Authorization Requests and Rich Authorization Requests](#using-pushed-authorization-requests-and-rich-authorization-requests)
   - [Passing `StoreOptions`](#passing-storeoptions)
@@ -40,10 +54,15 @@
   - [Using Rich Authorization Requests](#using-rich-authorization-requests)
   - [Passing `StoreOptions`](#passing-storeoptions-4)
 - [Login and Signup using Passkeys](#login-and-signup-using-passkeys)
-  - [Requesting a Signup Challenge](#requesting-a-signup-challenge)
-  - [Requesting a Login Challenge](#requesting-a-login-challenge)
+  - [Choosing the Passkey Methods](#choosing-the-passkey-methods)
+  - [Starting a Signup](#starting-a-signup)
+  - [Starting a Login](#starting-a-login)
   - [Completing the Passkey Flow](#completing-the-passkey-flow)
+  - [Example: Server Routes and Browser Code](#example-server-routes-and-browser-code)
+  - [Verifying the Email or Phone Number at Signup](#verifying-the-email-or-phone-number-at-signup)
   - [Passing `StoreOptions`](#passing-storeoptions-5)
+  - [Using a custom Transaction Store](#using-a-custom-transaction-store)
+  - [Keeping the `authSession` yourself](#keeping-the-authsession-yourself)
 - [Login using Custom Token Exchange](#login-using-custom-token-exchange)
   - [Performing a delegation exchange without a session](#performing-a-delegation-exchange-without-a-session)
   - [Using actor tokens for delegation](#using-actor-tokens-for-delegation)
@@ -71,6 +90,9 @@
   - [Revoking on logout](#revoking-on-logout)
 - [Logout](#logout)
   - [Passing the `returnTo` parameter](#passing-the-returnto-parameter)
+  - [Skipping the logout confirmation prompt](#skipping-the-logout-confirmation-prompt)
+  - [Passing `state`](#passing-state)
+  - [Choosing the logout endpoint](#choosing-the-logout-endpoint)
   - [Passing `StoreOptions`](#passing-storeoptions-12)
 - [Handle Backchannel Logout](#handle-backchannel-logout)
   - [Passing `StoreOptions`](#passing-storeoptions-13)
@@ -83,6 +105,17 @@
   - [`logout()` applies `RequestOptions` to revocation only](#logout-applies-requestoptions-to-revocation-only)
   - [Sub-client argument shapes](#sub-client-argument-shapes)
   - [Methods that do not accept `RequestOptions`](#methods-that-do-not-accept-requestoptions)
+- [Enterprise Connect](#enterprise-connect)
+  - [Domain Discovery](#enterprise-connect-domain-discovery)
+  - [Handling the Callback](#enterprise-connect-callback)
+  - [App-Owned Session](#enterprise-connect-session)
+  - [Protecting Routes](#enterprise-connect-protecting-routes)
+  - [Logout](#enterprise-connect-logout)
+  - [Back-Channel Logout](#enterprise-connect-back-channel-logout)
+  - [Token Expiry](#enterprise-connect-token-expiry)
+  - [EC for Identity Only](#enterprise-connect-identity-only)
+  - [Allowed Logout URLs](#enterprise-connect-allowed-logout-urls)
+  - [Blocked Methods](#enterprise-connect-blocked-methods)
 
 ## Configuration
 
@@ -204,6 +237,119 @@ fastify.get('/auth/login', async (request, reply) => {
 
 Because storage systems in Web Applications are mostly cookie-based, the `storeOptions` object is used to pass the `request` and `reply` (in the case of Fastify, as per the example) objects to the storage methods, allowing to control cookies in the storage layer. It's expected to pass this to every interaction with the SDK.
 
+#### Writing a session store
+
+With `StatefulStateStore`, the SDK keeps only a session ID in an encrypted cookie. Your store holds the session data. It implements the `SessionStore` interface and is passed as the `store` option. The `update` method is optional.
+
+The store also has to expire sessions: the SDK only removes a row on logout. Every write (`set` and `update`) renews the expiry, as the session cookie does. The example below uses this table, with `StoreOptions` and `FastifyCookieHandler` from the [Fastify example above](#configuring-the-store):
+
+```sql
+CREATE TABLE sessions (
+  id         text PRIMARY KEY,
+  data       jsonb NOT NULL,
+  expires_at timestamptz NOT NULL
+);
+CREATE INDEX sessions_expires_at ON sessions (expires_at);
+```
+
+```ts
+import {
+  ServerClient,
+  StatefulStateStore,
+  type LogoutTokenClaims,
+  type SessionStore,
+  type StateData,
+} from '@auth0/auth0-server-js';
+import { Pool } from 'pg';
+
+// The `inactivityDuration` and `absoluteDuration` passed to `StatefulStateStore` below (these are the defaults).
+const INACTIVITY_DURATION = 24 * 60 * 60;
+const ABSOLUTE_DURATION = 3 * 24 * 60 * 60;
+
+// When the session expires, in seconds: the same limits the SDK applies to the session cookie.
+function expiresAt(stateData: StateData): number {
+  const now = Math.floor(Date.now() / 1000);
+  return Math.min(
+    now + INACTIVITY_DURATION,
+    stateData.internal.createdAt + ABSOLUTE_DURATION,
+    stateData.sessionExpiresAt ?? Infinity
+  );
+}
+
+class PostgresSessionStore implements SessionStore<StoreOptions> {
+  constructor(private readonly pool: Pool) {}
+
+  async get(identifier: string): Promise<StateData | undefined> {
+    const result = await this.pool.query('SELECT data FROM sessions WHERE id = $1 AND expires_at > now()', [
+      identifier,
+    ]);
+    return result.rows[0]?.data;
+  }
+
+  async set(identifier: string, stateData: StateData): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO sessions (id, data, expires_at) VALUES ($1, $2, to_timestamp($3))
+       ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, expires_at = EXCLUDED.expires_at`,
+      [identifier, JSON.stringify(stateData), expiresAt(stateData)]
+    );
+  }
+
+  // One conditional write: it never creates a row, and it renews the expiry like `set`.
+  // Postgres counts matched rows in `rowCount`, also when the data did not change.
+  async update(identifier: string, stateData: StateData): Promise<boolean> {
+    const result = await this.pool.query(
+      'UPDATE sessions SET data = $2, expires_at = to_timestamp($3) WHERE id = $1 AND expires_at > now()',
+      [identifier, JSON.stringify(stateData), expiresAt(stateData)]
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async delete(identifier: string): Promise<void> {
+    await this.pool.query('DELETE FROM sessions WHERE id = $1', [identifier]);
+  }
+
+  // A logout token carries `sid`, `sub` or both (and `iss` in resolver mode). Delete the sessions that
+  // match every claim it carries: only `sub` logs the user out of all their sessions.
+  async deleteByLogoutToken(claims: LogoutTokenClaims): Promise<void> {
+    if (!claims.sid && !claims.sub) {
+      return; // Never run the DELETE without a filter.
+    }
+    await this.pool.query(
+      `DELETE FROM sessions
+       WHERE ($1::text IS NULL OR data->'internal'->>'sid' = $1)
+         AND ($2::text IS NULL OR data->'user'->>'sub' = $2)
+         AND ($3::text IS NULL OR data->'user'->>'iss' = $3)`,
+      [claims.sid ?? null, claims.sub ?? null, claims.iss ?? null]
+    );
+  }
+}
+
+const pool = new Pool();
+
+const auth0 = new ServerClient<StoreOptions>({
+  // ...
+  stateStore: new StatefulStateStore(
+    {
+      secret: options.secret,
+      store: new PostgresSessionStore(pool),
+      inactivityDuration: INACTIVITY_DURATION,
+      absoluteDuration: ABSOLUTE_DURATION,
+    },
+    new FastifyCookieHandler()
+  ),
+});
+```
+
+Expired rows are never read again, but they stay in the table. Delete them on a schedule, for example with `DELETE FROM sessions WHERE expires_at <= now()`.
+
+A session save can run at the same time as a logout, for example from another browser tab. If the save writes the row again after the logout, the user is logged in again.
+
+The SDK calls `update` only when it saves an existing session, for example after it refreshes tokens in `getAccessToken()`. A new login always uses `set` with a fresh session ID.
+
+- **With `update`:** Write the data in one conditional statement, not as a `get` followed by a `set`. The write must only change an existing row, and must renew its expiry like `set` does (with Redis, `SET key value XX EX <seconds>`; plain `XX` removes the TTL). It resolves `true` if a row matched and `false` if there was none. Count matched rows, not modified ones: with MongoDB, `modifiedCount` is `0` when the data did not change, so use `matchedCount`. When it resolves `false`, the SDK skips both the row write and the cookie write, so the logout holds. The tokens are still returned to the caller. Only the save is skipped.
+  The SDK calls any method named `update` on your store and treats a falsy result (`false`, `undefined`, `0`) as "no row", so the session cookie is not extended. If your store already has an `update` method with another meaning, rename it.
+- **Without `update`:** The SDK calls `get`, then writes with `set` only if the row is still there. These two calls are not atomic, so a logout that lands between them can still be undone. Only `update` closes that gap.
+
 ### Configuring Cookies Secret Rotation
 
 The SDK supports secret rotation for enhanced security, allowing you to change the encryption secret used for cookies without invalidating existing sessions. This is achieved by providing an array of secrets instead of a single string.
@@ -293,6 +439,33 @@ const serverClient = new ServerClient({
 });
 ```
 
+A passkey flow started with `passkey.startSignup()` or `passkey.startLogin()` is kept in the Transaction Store under its own identifier, `__a0_passkey_tx`, which `passkeyTransactionIdentifier` changes. No identifier may be the start of another one, so that the cookies of the stores can never share a name. The passkey methods throw an `InvalidConfigurationError` when `passkeyTransactionIdentifier` starts with, or is the start of, `transactionIdentifier`, `stateIdentifier` or, when an `anonymousStore` is configured, `anonymousSessionIdentifier`. If you use your own transaction store, see [Using a custom Transaction Store](#using-a-custom-transaction-store).
+
+### Running parallel logins
+
+By default, a login keeps its transaction under one fixed identifier (`transactionIdentifier`, `__a0_tx` by default). A login started in a second browser tab overwrites the first, and the first tab's callback then fails. Set `enableParallelTransactions` to give every login its own transaction:
+
+```ts
+const serverClient = new ServerClient({
+  // ...
+  enableParallelTransactions: true,
+});
+```
+
+With it on:
+
+- Every `startInteractiveLogin()` sends a random `state` in the authorize request, in addition to PKCE, and keeps its transaction under `${transactionIdentifier}${state}`. The identifier owns its separator: the SDK adds none, so `transactionIdentifier: '__my_tx_'` gives `__my_tx_<state>`.
+- The callback finds the transaction by the `state` it carries, and checks that `state` again at the token exchange. A callback with a `state` the SDK did not generate, or with one that has no stored transaction, throws `MissingTransactionError`. A callback without a `state` looks under `transactionIdentifier`, so it only finds a transaction kept there: a link-user or unlink-user flow, or a login started before the flag was turned on.
+- A passwordless magic link, which always carries a `state`, is kept the same way. The link-user and unlink-user flows carry no `state`, so they keep using `transactionIdentifier` as is.
+- The generated `state` replaces any `authorizationParams.state` you pass. With the flag off, no `state` is generated, and an `authorizationParams.state` is handled as before.
+- A custom [Transaction Store](#using-a-custom-transaction-store) must accept these dynamic identifiers. Each entry carries an `expiresAt`, an hour after the login started, after which it can be dropped.
+
+Things to plan for:
+
+- **Transaction cookies.** With `CookieTransactionStore`, every login start adds a cookie that lives for up to an hour. To keep the `Cookie` header small, which servers otherwise reject (often with `431`), the store keeps the state-scoped cookies of one `transactionIdentifier` under 3,500 bytes, about six logins in flight, and deletes the oldest first when a new login starts. A new cookie that is over 3,500 bytes on its own (a very large `appState`, for example) is still written, and the other ones are deleted. A callback that fails, an Auth0 `?error=` callback for example, deletes its transaction. With the flag off, a failed callback leaves its transaction, as before. A login that is abandoned keeps its cookie until it expires, or until newer logins push it out.
+- **Turning it on.** A login or magic link started before keeps its transaction under `transactionIdentifier`. Its callback still completes. A login started before sent no `state`, so its callback finds that transaction directly. A magic link carries a `state`: when no transaction is found under it, the SDK uses the one under `transactionIdentifier` if it was started with that same `state`.
+- **Turning it off.** A login started while it was on is kept under a state-scoped identifier, so its callback fails with `MissingTransactionError` once it is off. Users who were in the middle of logging in have to start again.
+
 ### Configuring the Scopes
 
 By default, the SDK will request an Access Token using `'openid profile email offline_access'` as the scope. This can be changed by configuring `authorizationParams.scope`:
@@ -367,7 +540,7 @@ const authorizationUrl = await serverClient.startInteractiveLogin();
 
 - **Client Certificate**: Your application must have a valid client certificate issued by a Certificate Authority (CA) that Auth0 trusts.
 - **Domain Configuration**: Your Auth0 tenant must be configured to support mTLS endpoints.
-- **No Additional Auth**: When `useMtls: true`, you don't need `clientSecret` or `clientAssertionSigningKey`. The one exception is `passkey.register()` / `passkey.challenge()`, which are not served on the mTLS endpoint aliases and accept only a `clientSecret`. See [Login and Signup using Passkeys](#login-and-signup-using-passkeys).
+- **No Additional Auth**: When `useMtls: true`, you don't need `clientSecret` or `clientAssertionSigningKey`. The one exception is `passkey.startSignup()` / `passkey.startLogin()` (and the lower-level `passkey.register()` / `passkey.challenge()`), which are not served on the mTLS endpoint aliases and accept only a `clientSecret`. See [Login and Signup using Passkeys](#login-and-signup-using-passkeys).
 - **Custom Fetch Required**: You must provide a `customFetch` implementation that includes the client certificate in the TLS handshake.
 - **Store Configuration**: mTLS works with both stateless and stateful store configurations.
 
@@ -530,6 +703,7 @@ fastify.get('/auth/callback', async (request, reply) => {
   reply.redirect('/');
 });
 
+// With a hint, Auth0 ends the session without asking the user. In a production app, only let the user trigger this route.
 fastify.get('/auth/logout', async (request, reply) => {
   const storeOptions = { request, reply };
   const returnTo = resolveReturnTo(request);
@@ -565,6 +739,8 @@ In the [Fastify example](#mcd-fastify-example) above, the `/auth/login` handler 
 
 When moving from a static domain setup to [Resolver Mode](#resolver-mode), existing sessions can continue to work if the resolver returns the same Auth0 `custom domain` that was used for those legacy sessions.
 
+In Resolver Mode the SDK finds the domain of a stored session in this order: the session's `domain`, then the `iss` of its `user` claims, then the `iss` of its stored ID token. The ID token is only used when neither `domain` nor `user.iss` is present; if its `iss` is then missing, does not decode or is invalid, the session has no known domain and is treated as missing.
+
 If the resolver returns a different `domain`, the SDK treats the session as missing and requires the user to sign in again. This is intentional to keep sessions isolated per domain.
 
 ### Security Requirements
@@ -580,6 +756,255 @@ The proxy must be configured to sanitize and overwrite `Host` and `X-Forwarded-H
 
 Without a trusted proxy layer to validate these headers, an attacker can manipulate the domain resolution process.
 This can result in malicious redirects, where users are sent to `unauthorized` or `fraudulent` endpoints during the login and logout flows.
+
+## Anonymous Sessions
+
+> [!NOTE]
+> Anonymous Sessions are in Early Access. The feature has to be enabled on your tenant before any of the calls below work.
+
+An anonymous session gives a visitor an identity before they log in. Auth0 issues an access token whose subject looks like `anon@<uuid>`, so your own API can accept calls from a visitor who does not have an account yet. You can attach `metadata` when you create the session, for example the campaign the visitor arrived from.
+
+The `ServerClient` exposes this as the `anonymous` sub-client:
+
+| Method | What it does |
+| --- | --- |
+| `anonymous.createSession(options?, storeOptions?)` | Creates the anonymous session and returns the first access token. |
+| `anonymous.getAccessToken(options?, storeOptions?)` | Returns the cached access token, or asks Auth0 for a new one. |
+| `anonymous.getSession(storeOptions?)` | Returns the stored anonymous session. |
+| `anonymous.logout(storeOptions?)` | Drops the anonymous session from your store. |
+
+An anonymous session holds no refresh token. Auth0 returns an opaque `session token` once at creation, which the SDK keeps in your store and uses to mint short lived access tokens. The `session token` is never exposed to your application code.
+
+### Configuring the anonymous store
+
+`anonymous` is only available once an `anonymousStore` is configured. Reading `serverClient.anonymous` without one throws an `InvalidConfigurationError`.
+
+The anonymous session lives in its own store, separate from the user session. An anonymous visitor is not logged in, so `getSession()` and `getUser()` keep returning `undefined` until a real login happens.
+
+`StatelessAnonymousStore` is the built in store. It takes the same `CookieHandler` you already pass to the other stores:
+
+```ts
+import {
+  StatelessAnonymousStore,
+  CookieTransactionStore,
+  ServerClient,
+  StatelessStateStore,
+} from '@auth0/auth0-server-js';
+
+const serverClient = new ServerClient<StoreOptions>({
+  domain: '<AUTH0_DOMAIN>',
+  clientId: '<AUTH0_CLIENT_ID>',
+  clientSecret: '<AUTH0_CLIENT_SECRET>',
+  transactionStore: new CookieTransactionStore({ secret }, new FastifyCookieHandler()),
+  stateStore: new StatelessStateStore({ secret }, new FastifyCookieHandler()),
+  anonymousStore: new StatelessAnonymousStore({ secret }, new FastifyCookieHandler()),
+});
+```
+
+The cookie is `HttpOnly` and encrypted with your `secret`, and is split into chunks when the value outgrows a single cookie. It accepts:
+
+- `sessionTokenLifetime`: the lifetime of an anonymous session in seconds, used to work out the cookie's `Max-Age`. Defaults to 30 days, which matches the Auth0 default. Set it to match `sessions.anonymous.lifetime_in_minutes` on your tenant.
+- `cookie.sameSite` (default `lax`), `cookie.secure` (default `true`) and `cookie.path` (default `/`).
+
+The cookie lifetime is anchored to the moment the session was created. Auth0 hands out the `session token` once and never reissues it, so a rolling expiry would keep a 30 day session alive forever.
+
+The cookie name comes from `anonymousSessionIdentifier`, which defaults to `__a0_anon`. To keep the anonymous session somewhere else, extend `AbstractAnonymousStore`, which gives you the same encryption helpers as the other stores.
+
+One more option lives on the `ServerClient` itself:
+
+- `clearAnonymousSessionOnLogin`: whether the anonymous session is dropped once the visitor logs in. Defaults to `true`. See [Ending the anonymous session](#ending-the-anonymous-session).
+
+### Creating an anonymous session
+
+```ts
+const tokenSet = await serverClient.anonymous.createSession(
+  {
+    audience: 'https://api.example.com',
+    scope: 'read:articles',
+    metadata: { campaign: 'summer-sale' },
+  },
+  storeOptions
+);
+
+// tokenSet.accessToken, tokenSet.audience, tokenSet.scope, tokenSet.expiresAt
+```
+
+- `audience`: the API the access token is for. Falls back to `authorizationParams.audience` when omitted.
+- `scope`: the scopes to request. This does **not** fall back to `authorizationParams.scope`, because that value describes a logged in user and usually asks for `openid profile email offline_access`, none of which apply to an anonymous visitor.
+- `metadata`: string values only, at most 1024 bytes in total. Auth0 accepts `metadata` **only** when the session is created. It cannot be changed later, so pass everything you need in this call.
+
+Calling `createSession()` again replaces the stored session. The visitor gets a new anonymous identity and the old one is forgotten.
+
+### Getting an access token
+
+```ts
+const tokenSet = await serverClient.anonymous.getAccessToken(
+  { audience: 'https://api.example.com' },
+  storeOptions
+);
+```
+
+Tokens are cached per `audience` and requested `scope`. When the cached token is still valid it is returned as is. When it is expired, or when you ask for an audience the session has no token for, the SDK mints a new one from the stored `session token` and updates the cache.
+
+Auth0 can grant a narrower `scope` than you asked for. A scope an anonymous caller is not entitled to is dropped and the call still succeeds, with `tokenSet.scope` telling you what the token really carries. That outcome is cached against the scope you asked for, so asking again returns the same token instead of minting a new one every time. Read `tokenSet.scope` if your API depends on a specific scope being present.
+
+`getAccessToken()` throws `MissingAnonymousSessionError` when there is no anonymous session, so create one first.
+
+### Reading the session
+
+```ts
+const session = await serverClient.anonymous.getSession(storeOptions);
+
+if (session) {
+  // session.sub, session.metadata, session.createdAt, session.tokenSets
+}
+```
+
+- `sub`: the anonymous identity, in the form `anon@<uuid>`. This is the subject your API sees on an anonymous access token, so it is the key you store anonymous data under. It may be `undefined` if the first token was minted for an audience with token encryption (`token_encryption`) enabled — the access token is an encrypted JWE that only that API can read, so the SDK cannot extract `sub` from it. Once you call `getAccessToken()` for any non-encrypted audience, the SDK fills `sub` in automatically. If all your audiences use token encryption, `sub` will never be available here, so pick at least one non-encrypted audience if you need it.
+- `metadata`: the metadata you passed to `createSession()`. Auth0 accepts metadata only at creation, so this value cannot go stale.
+- `createdAt`: when the anonymous session was created, in seconds.
+- `tokenSets`: the cached access tokens, one per `audience` and requested `scope`. Always check `tokenSet.scope` to confirm what Auth0 actually granted — anonymous callers may receive fewer scopes than requested, and the narrowed grant is what the token carries.
+
+`getSession()` is a local read of your store and makes no call to Auth0.
+
+The `session token` is stripped from the result, so it never reaches your application code or a template.
+
+### Ending the anonymous session
+
+An anonymous session ends in one of three ways.
+
+**Logging in ends it, automatically.** Every method that writes a user session drops the anonymous session right after: `completeInteractiveLogin()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `loginBackchannel()`, `loginWithCustomTokenExchange()`, `passkey.complete()`, `passkey.getToken()` and `mfa.verify()`. Nothing to call, and nothing left behind:
+
+```ts
+fastify.get('/auth/callback', async (request, reply) => {
+  const storeOptions = { request, reply };
+
+  // The anonymous session is gone by the time this returns.
+  await serverClient.completeInteractiveLogin(new URL(request.url, appBaseUrl), storeOptions);
+
+  reply.redirect('/');
+});
+```
+
+The visitor is a known user once they log in, so keeping the anonymous session would mean holding a second identity for them, with a 30 day credential still sitting in the browser and `anonymous.getAccessToken()` still minting tokens for a visitor who now has an account.
+
+The clearing is best effort and runs after the user session is written, so a store that is briefly unavailable can never fail a login that already succeeded.
+
+To keep the anonymous session across login, set `clearAnonymousSessionOnLogin: false`:
+
+```ts
+const serverClient = new ServerClient<StoreOptions>({
+  // ...
+  anonymousStore: new StatelessAnonymousStore({ secret }, new FastifyCookieHandler()),
+  clearAnonymousSessionOnLogin: false,
+});
+```
+
+You then own the cleanup, and have to call `anonymous.logout()` yourself once you are done. In most cases you do not need this flag: read the anonymous session **before** you complete the login instead, as shown in [Merging what the visitor did before they logged in](#merging-what-the-visitor-did-before-they-logged-in).
+
+**Logging out ends it.** `serverClient.logout()` clears the anonymous session together with the user session, and does so even when there is no user session to clear, because a visitor who only ever browsed anonymously can log out too. `clearAnonymousSessionOnLogin` does not affect this: that flag is about giving your application room to finish its post login work, not about keeping an anonymous identity after the visitor has left.
+
+The only exception is resolver (multi tenant) mode with a stored user session that belongs to a different Auth0 domain than the request resolves to. Nothing local is cleared in that case, the anonymous session included, since that state belongs to another tenant.
+
+The SDK never calls `POST /anonymous/logout`. That endpoint clears the `auth0_anon` cookie in a browser and revokes nothing, and your server never holds that cookie. If the visitor's browser created an anonymous session of its own, through [`auth0-spa-js`](https://github.com/auth0/auth0-spa-js) for example, that cookie is not covered by this SDK and has to be cleared from the browser.
+
+**You can end it yourself, at any time.**
+
+```ts
+await serverClient.anonymous.logout(storeOptions);
+```
+
+This clears the anonymous session from your store. It makes no call to Auth0: an anonymous session cannot be revoked, and it stops working on its own once its lifetime is over. Access tokens already handed out stay valid until they expire.
+
+### Merging what the visitor did before they logged in
+
+The anonymous `sub` is the key your anonymous data is stored under, so read it **before** you complete the login, while the anonymous session is still there:
+
+```ts
+fastify.get('/auth/callback', async (request, reply) => {
+  const storeOptions = { request, reply };
+
+  // Read the anonymous identity first: completing the login drops the anonymous session.
+  const anonymousSession = await serverClient.anonymous.getSession(storeOptions);
+
+  await serverClient.completeInteractiveLogin(new URL(request.url, appBaseUrl), storeOptions);
+
+  const user = await serverClient.getUser(storeOptions);
+
+  if (anonymousSession?.sub && user) {
+    await mergeCart(anonymousSession.sub, user.sub);
+  } else if (anonymousSession && !anonymousSession.sub) {
+    // The anonymous session exists but its `sub` could not be read, so there is no key to
+    // merge on. Log it: silently skipping the merge looks identical to a visitor who simply
+    // never had an anonymous session. See `sub` under Reading the session.
+    request.log.warn('anonymous session has no readable sub, skipping merge');
+  }
+
+  reply.redirect('/');
+});
+```
+
+This is a merge in your own application: your cart, your analytics, your database. Auth0 links the anonymous session to the login automatically when `startInteractiveLogin()` is used (see [Linking the anonymous session to the user created at login](#linking-the-anonymous-session-to-the-user-created-at-login)), but that linking does not merge your application data — moving guest data into the user's account is still your responsibility.
+
+`sub` is the only key you get, so store your anonymous data under it from the start. If you only ever mint tokens for audiences with token encryption enabled, `sub` will never be populated and this merge cannot work — make sure at least one of your audiences is non-encrypted if you need the anonymous identity.
+
+### Handling errors
+
+```ts
+import {
+  AnonymousSessionError,
+  AnonymousSessionExpiredError,
+  MissingAnonymousSessionError,
+} from '@auth0/auth0-server-js';
+
+try {
+  const tokenSet = await serverClient.anonymous.getAccessToken({}, storeOptions);
+} catch (error) {
+  if (error instanceof MissingAnonymousSessionError) {
+    // No anonymous session yet. Create one.
+  }
+
+  if (error instanceof AnonymousSessionExpiredError) {
+    // The anonymous session is gone and has been cleared from the store.
+    // Create a new one, but note that the old `metadata` is lost.
+  }
+
+  if (error instanceof AnonymousSessionError) {
+    // Anything Auth0 rejected, for example `feature_not_enabled`, `invalid_target` or
+    // `access_denied`. Read `error.code` to see which.
+    console.error(error.code, error.message);
+  }
+}
+```
+
+`AnonymousSessionExpiredError` means the anonymous session reached the end of its lifetime. The SDK clears the store for you, so the next `createSession()` starts clean.
+
+### Linking the anonymous session to the user created at login
+
+`startInteractiveLogin()` links an active anonymous session to the user at login automatically. When `anonymousStore` is configured and a session is in the store, the SDK mints a **Session Transfer Ticket** before the redirect and appends it to the `/authorize` URL as `anon_transfer_token`. Auth0 redeems the ticket during authorization and makes the anonymous session available to Actions as `event.anonymous_session`.
+
+No extra configuration is required. The ticket is a short-lived (30-second) stateless JWE and is consumed once. If minting the ticket fails for any reason, login continues without it — the anonymous session is simply not linked on that attempt (fail-open). Auth0 also fails open if the ticket has expired by the time `/authorize` processes it, so a slow network or a delayed redirect does not block login.
+
+The logins that do not go through `/authorize` cannot carry the ticket. `passkey.complete()`, `passkey.getToken()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `loginBackchannel()`, and `loginWithCustomTokenExchange()` take no anonymous session parameter, and Auth0 ignores any anonymous session on those endpoints. For those flows, do the merge in your own application as shown in [Merging what the visitor did before they logged in](#merging-what-the-visitor-did-before-they-logged-in).
+
+### Prerequisites for anonymous sessions
+
+- Anonymous sessions enabled on your tenant.
+- The API you request an `audience` for has to allow anonymous access.
+- A configured `anonymousStore`.
+
+### Passing `StoreOptions` to the anonymous methods
+
+Every method on the `anonymous` sub-client takes `storeOptions` as its last argument, which is passed to the configured anonymous store:
+
+```ts
+const storeOptions = {
+  /* ... */
+};
+await serverClient.anonymous.createSession({}, storeOptions);
+```
+
+Read more above in [Configuring the Store](#configuring-the-store)
 
 ## Starting Interactive Login
 
@@ -691,6 +1116,8 @@ await serverClient.startInteractiveLogin({
 });
 ```
 
+If only `invitation` is given, it is sent as is. The organization claim of the returned ID token is then validated only when an organization resolves from another source: the per-login `authorizationParams.organization`, or the client-wide `organization` or `authorizationParams.organization`. A client-wide default is sent with the invitation, and validated. When no organization resolves from any source, none is requested and no claim is validated. Forward both parameters from the invitation link to have it validated.
+
 When `organization` is provided, the organization claim of the returned ID token is validated during `completeInteractiveLogin`:
 
 - an organization ID (the `org_` prefix) is matched **exactly** (case-sensitive) against the `org_id` claim;
@@ -711,6 +1138,38 @@ try {
 ```
 
 See the [Auth0 Organizations documentation](https://auth0.com/docs/manage-users/organizations) for setup and concepts.
+
+### Using Experiment Center
+
+Pass `experiment_id` and `variation_id` via `authorizationParams` to force a user into a specific [Experiment Center](https://auth0.com/docs/customize/experiment-center/overview) variation for the login request, bypassing the server-side deterministic assignment. Both IDs are obtained from your Auth0 Dashboard or the Management API.
+
+```ts
+await serverClient.startInteractiveLogin({
+  authorizationParams: {
+    experiment_id: '<EXPERIMENT_ID>',
+    variation_id: '<VARIATION_ID>',
+  },
+});
+```
+
+When the experiment uses segment targeting, also pass `segment_id`:
+
+```ts
+await serverClient.startInteractiveLogin({
+  authorizationParams: {
+    experiment_id: '<EXPERIMENT_ID>',
+    variation_id: '<VARIATION_ID>',
+    segment_id: '<SEGMENT_ID>',
+  },
+});
+```
+
+> [!IMPORTANT]
+> Pass `experiment_id` and `variation_id` per-call via `startInteractiveLogin`, not in the
+> `ServerClient` constructor's `authorizationParams`. Setting them at construction time pins
+> every login to the same variation, which cancels out the A/B test.
+>
+> Experiment Center is an Enterprise feature. Refer to the [Experiment Center documentation](https://auth0.com/docs/customize/experiment-center/overview) for more information and setup.
 
 ### Using Pushed Authorization Requests
 
@@ -990,97 +1449,146 @@ await serverClient.loginBackchannel({}, storeOptions);
 
 Read more above in [Configuring the Store](#configuring-the-store)
 
+### Getting the tokens without a session
+
+`loginBackchannel` saves the tokens in the session. To get the tokens without saving them, call `backchannelAuthentication` on the `authClient` of the request's domain. `getAuthClient(storeOptions)` returns it in both static and [Resolver Mode](#resolver-mode); the `authClient` getter throws in resolver mode:
+
+```ts
+const authClient = await serverClient.getAuthClient(storeOptions);
+const tokenResponse = await authClient.backchannelAuthentication({
+  bindingMessage: '<binding_message>',
+  loginHint: { sub: 'auth0|123456789' },
+});
+```
+
+Unlike `loginBackchannel`, the `authClient` sends the configured `scope` as it is and does not add `openid`; include it in `scope` if you need an ID token. The SDK does not keep the returned tokens, including the refresh token that the default scope asks for: your application owns them.
+
 ## Login and Signup using Passkeys
 
 Passkeys let users sign up and log in with a WebAuthn credential (for example, a device biometric or security key) instead of a password.
 
-Because the WebAuthn ceremony (`navigator.credentials.create()` / `navigator.credentials.get()`) can only run in the browser, the flow is split across an HTTP round-trip between the browser and your server:
+The WebAuthn ceremony (`navigator.credentials.create()` / `navigator.credentials.get()`) can only run in the browser, so every passkey flow takes two requests to your server:
 
-1. The browser asks your server for a challenge. Your server calls `passkey.register()` (signup) or `passkey.challenge()` (login) and returns the result to the browser.
-2. The browser runs the WebAuthn ceremony using `authnParamsPublicKey`, and sends the resulting credential — together with the `authSession` from step 1 — back to your server.
-3. Your server calls `passkey.getToken()` to exchange the credential for tokens and create the session.
+1. The browser asks your server to start the flow. Your server calls `passkey.startSignup()` (signup) or `passkey.startLogin()` (login) and returns the result to the browser.
+2. The browser runs the WebAuthn ceremony with `authnParamsPublicKey` and sends the resulting credential to your server. Your server calls `passkey.complete()`, which exchanges the credential for tokens and creates the session.
+
+Between the two requests, the SDK keeps the flow, including the Auth0 `authSession`, in the Transaction Store, so the `authSession` never reaches your code or the browser's JavaScript. With `CookieTransactionStore`, it travels only inside the encrypted `httpOnly` cookie.
 
 > [!IMPORTANT]
 > Before using passkeys, ensure the following are configured in your [Auth0 Dashboard](https://manage.auth0.com):
 >
 > 1. **Enable the passkey authentication method**: Go to **Authentication** > **Database** > your connection > **Authentication Methods** > **Passkey**.
-> 2. **Enable the WebAuthn passkey grant**: Go to your **Application** > **Advanced Settings** > **Grant Types** and enable the **Passkey** grant. `passkey.getToken()` exchanges the credential via this grant, so the token exchange fails without it.
+> 2. **Enable the WebAuthn passkey grant**: Go to your **Application** > **Advanced Settings** > **Grant Types** and enable the **Passkey** grant. `passkey.complete()` exchanges the credential via this grant, so the token exchange fails without it.
 > 3. **A custom domain is required**: Passkeys are bound to an origin (domain). A [custom domain](https://auth0.com/docs/customize/custom-domains) must be configured — passkeys will not work on the default `*.auth0.com` domain.
+> 4. **Use that connection**: Pass its name as `realm` to `passkey.startSignup()` and `passkey.startLogin()`, or set it as the tenant's **Default Directory**. Without a `realm`, Auth0 uses the Default Directory, and the request fails when there is none. `passkey.complete()` uses the connection the flow started with.
 >
 > Read [the Auth0 docs](https://auth0.com/docs/authenticate/database-connections/passkeys) to learn more about passkeys.
 
 > [!IMPORTANT]
 > **Client authentication differs across the passkey methods.**
 >
-> `passkey.register()` and `passkey.challenge()` accept `client_secret` as their only client credential. If your application is a confidential client, configure a `clientSecret` on the `ServerClient` and the SDK sends it on these two requests. Public clients authenticate with `clientId` alone and need no change.
+> `passkey.startSignup()` and `passkey.startLogin()` (like the lower-level `passkey.register()` and `passkey.challenge()`) accept `client_secret` as their only client credential. If your application is a confidential client, configure a `clientSecret` on the `ServerClient` and the SDK sends it on these requests.
 >
-> These two endpoints do not accept a private key JWT, and they are not served on the mTLS endpoint aliases. An application configured with only a `clientAssertionSigningKey` or only `useMtls` therefore has no credential the SDK can send to them, and Auth0 rejects the request. To use them, set the application's authentication method to **Client Secret** in the Auth0 Dashboard and pass that secret as `clientSecret`.
+> These endpoints do not accept a private key JWT, and they are not served on the mTLS endpoint aliases. An application configured with only a `clientAssertionSigningKey` or only `useMtls` therefore has no credential the SDK can send to them, and Auth0 rejects the request. To use them, set the application's authentication method to **Client Secret** in the Auth0 Dashboard and pass that secret as `clientSecret`.
 >
-> `passkey.getToken()` is not affected. It goes through the token endpoint, so it works with a `clientSecret`, a `clientAssertionSigningKey`, or mTLS.
+> `passkey.complete()` and `passkey.getToken()` are not affected. They go through the token endpoint, so they work with a `clientSecret`, a `clientAssertionSigningKey`, or mTLS.
 
-### Requesting a Signup Challenge
+### Choosing the Passkey Methods
 
-To register a new user, call `passkey.register()` with the user's profile and return the result to the browser:
+The passkey client has two sets of methods. Use `passkey.startSignup()`, `passkey.startLogin()` and `passkey.complete()`. The lower-level `passkey.register()`, `passkey.challenge()` and `passkey.getToken()` run the same flows, but leave keeping the flow to your application:
+
+| | `startSignup()`, `startLogin()`, `complete()` | `register()`, `challenge()`, `getToken()` |
+|---|---|---|
+| The `authSession` | Kept in the Transaction Store. Your code and the browser's JavaScript never see it, and errors never carry it. | Returned to your application, which passes it back to `getToken()`. It usually travels through the browser. |
+| `storeOptions` on the start call | Needed: the start call writes the flow to the Transaction Store (with `CookieTransactionStore`, the `__a0_passkey_tx` cookie). | Used only to resolve the domain in resolver mode. |
+| What the browser sends to finish | The credential, and the one-time codes when the signup needs them. | The `authSession`, the credential and the codes. Your server adds the same `realm` and `organization` as at the start. |
+| Checks before Auth0 is called | The flow has not expired, the credential names its challenge (Auth0 verifies the signature), and every identifier that needs a code has one. | None. |
+| After a wrong one-time code | The SDK keeps the flow and the identifiers that still need a code. | Your application keeps the `authSession` and the identifiers from the error. |
+| Flows at a time | One per browser: a new start replaces the stored flow. | As many as your application keeps. |
+| Resolver mode | `complete()` uses the domain that started the flow. | Your resolver must return the same domain for every call. |
+
+The two sets do not mix: finish a flow started with `startSignup()` or `startLogin()` with `complete()`, and one started with `register()` or `challenge()` with `getToken()`. Use the lower-level methods only when you need to keep the flow yourself, for example to run several passkey flows in one browser at once. See [Keeping the `authSession` yourself](#keeping-the-authsession-yourself).
+
+### Starting a Signup
+
+To register a new user, call `passkey.startSignup()` with the user's profile and return the result to the browser:
 
 ```ts
-const { authSession, authnParamsPublicKey } = await serverClient.passkey.register({
-  email: 'user@example.com',
-  name: 'Jane Doe',
-});
+const { authnParamsPublicKey, verificationRequired } = await serverClient.passkey.startSignup(
+  { email: 'user@example.com', name: 'Jane Doe', realm: 'Username-Password-Authentication' },
+  storeOptions
+);
 ```
 
 - `authnParamsPublicKey`: WebAuthn credential creation options. The browser passes these to `navigator.credentials.create()`.
-- `authSession`: A flow-state token. The browser must send this back when completing the flow. It is **not** stored server-side.
+- `verificationRequired`: Present when the connection requires identifier verification, for example `['email']`. Auth0 has sent a one-time code to each listed identifier. See [Verifying the Email or Phone Number at Signup](#verifying-the-email-or-phone-number-at-signup).
+
+The SDK stores the `authSession`, the challenge, the domain, the `realm` and `organization` you passed, and `verificationRequired` in the Transaction Store. With `CookieTransactionStore`, this is the encrypted `httpOnly` cookie `__a0_passkey_tx`, which expires together with the Auth0 auth session (60 seconds, or 15 minutes with identifier verification).
 
 This method does not create a session. On a confidential client it needs a `clientSecret`; see the client authentication note [above](#login-and-signup-using-passkeys).
 
-### Requesting a Login Challenge
+### Starting a Login
 
-To log in an existing user, call `passkey.challenge()` and return the result to the browser:
+To log in an existing user, call `passkey.startLogin()` and return the result to the browser:
 
 ```ts
-const { authSession, authnParamsPublicKey } = await serverClient.passkey.challenge();
+const { authnParamsPublicKey } = await serverClient.passkey.startLogin(
+  { realm: 'Username-Password-Authentication' },
+  storeOptions
+);
 ```
 
 - `authnParamsPublicKey`: WebAuthn credential request options. The browser passes these to `navigator.credentials.get()`.
-- `authSession`: A flow-state token, sent back when completing the flow.
 
-This method does not create a session. On a confidential client it needs a `clientSecret`; see the client authentication note [above](#login-and-signup-using-passkeys).
+The flow is stored the same way as for a signup. This method does not create a session either. If the page runs conditional UI (passkey autofill) and then starts another flow, abort the pending `navigator.credentials.get()` call: a credential for the replaced flow is rejected with `MissingTransactionError`. A login flow also expires after 60 seconds, so with conditional UI, start a new flow and a new conditional `get()` before then. Every start replaces the pending flow in this browser, in every tab, so stop renewing it while a signup is in progress: it would replace the signup, and the one-time codes the user received would stop working.
 
 ### Completing the Passkey Flow
 
-After the browser has run the WebAuthn ceremony, it sends the serialized credential and the `authSession` back to your server. Call `passkey.getToken()` to exchange them for tokens and create the session:
+After the browser has run the WebAuthn ceremony, it sends the serialized credential back to your server. Call `passkey.complete()` to exchange it for tokens and create the session:
 
 ```ts
-await serverClient.passkey.getToken({
-  authSession,
-  credential,
-});
+await serverClient.passkey.complete({ credential, verification }, storeOptions);
 ```
 
-- `authSession`: The flow-state token returned by `passkey.register()` or `passkey.challenge()`.
 - `credential`: The serialized credential from `navigator.credentials.create()` (signup) or `navigator.credentials.get()` (login).
+- `verification`: The one-time codes, only when `startSignup()` returned `verificationRequired`: one code for each listed identifier, for example `{ email: '123456' }`. Omit it otherwise, including on login. See [Verifying the Email or Phone Number at Signup](#verifying-the-email-or-phone-number-at-signup).
+- `scope` and `audience`: Optional. They default to the values in the `ServerClient`'s `authorizationParams`.
+
+The SDK takes the `authSession`, `realm`, `organization` and domain from the stored flow, never from the request. In resolver mode, the tenant that started the flow is used.
 
 On success, the resulting session is persisted to the State Store, exactly like an interactive login. Afterwards, [`getUser()`](#retrieving-the-logged-in-user), [`getAccessToken()`](#retrieving-an-access-token) and [`logout()`](#logout) all work as usual.
 
-When using Rich Authorization Requests (RAR), `passkey.getToken()` returns the granted `authorizationDetails`:
+When using Rich Authorization Requests (RAR), `passkey.complete()` returns the granted `authorizationDetails`:
 
 ```ts
-const { authorizationDetails } = await serverClient.passkey.getToken({
-  authSession,
-  credential,
-});
+const { authorizationDetails } = await serverClient.passkey.complete({ credential }, storeOptions);
 ```
+
+#### Handling errors and retries
+
+`passkey.complete()` deletes the stored flow once Auth0 has used the auth session: on success, on `mfa_required`, when Auth0 reports the auth session as used, expired or invalid, and when the ID token organization does not match. After any other failure, the flow is kept and you can call `complete()` again with the same credential. If Auth0 had used the auth session after all, that call fails with `invalid_grant` and deletes it. The thrown errors never carry the `authSession`.
+
+| Error | Meaning | What to do |
+|-------|---------|------------|
+| `PasskeyGetTokenError` with `isRetryable` set to `true` | A one-time code was wrong. `error.verificationRequired` lists the identifiers that still need a code. | Ask for codes for those identifiers only, then call `complete()` again with the same credential. |
+| `PasskeyGetTokenError` with `cause.error` set to `invalid_request` | The request was incomplete or invalid. A missing or blank one-time code is reported this way before Auth0 is called, for example as `Missing required parameter: verification.email`, and then the error has no `statusCode`. | Fix the input, then call `complete()` again with the same credential. |
+| `isMfaRequiredError(error)` is `true` | The passkey, and any codes, were accepted, but the user must complete MFA. No session is persisted yet. | Continue with the MFA APIs, see [Handling an `mfa_required` response](#handling-an-mfa_required-response). |
+| `PasskeyGetTokenError` with `statusCode` set to 429 | Rate limited. Auth0 checks this before it uses the attempt. | Wait, then send the same request again. `error.headers?.get('retry-after')` can tell you how long. |
+| `MissingTransactionError` | No flow to complete: none was started, it expired, or the credential was created for an older start (for example in another tab). Auth0 was not called. | Start a new flow. |
+| `MissingRequiredArgumentError` | The credential, or its `response.clientDataJSON`, is missing or cannot be read. Auth0 was not called, and the flow is kept. | Fix the request. |
+| Anything else | Usually the end of the attempt, for example after too many wrong codes or when the time ran out. A temporary failure, such as a server or network error, also lands here, and the flow is kept then. The error does not tell the two apart. | Send the same request once more, and start a new flow if that fails too. The second try is safe: a flow that is over fails again. |
+
+Never use the HTTP status or the message to tell a wrong code from a failure that ends the attempt: the two can share both. Use `isRetryable`.
 
 #### Handling an `mfa_required` response
 
-When MFA is enabled, `passkey.getToken()` can fail with an `mfa_required` response: the passkey is verified, but the user must still complete a second factor. The thrown `PasskeyGetTokenError` carries `cause.mfa_token` and `cause.mfa_requirements`, and **no session is persisted**. Use the `isMfaRequiredError` type guard to detect it and continue with the MFA APIs exposed on `serverClient.mfa`:
+When MFA is enabled, `passkey.complete()` can fail with an `mfa_required` response: the passkey is verified, but the user must still complete a second factor. The thrown `PasskeyGetTokenError` carries `cause.mfa_token` and `cause.mfa_requirements`, and **no session is persisted**. Use the `isMfaRequiredError` type guard to detect it and continue with the MFA APIs exposed on `serverClient.mfa`:
 
 ```ts
 import { isMfaRequiredError } from '@auth0/auth0-server-js';
 
 try {
-  await serverClient.passkey.getToken({ authSession, credential });
+  await serverClient.passkey.complete({ credential }, storeOptions);
 } catch (error) {
   if (isMfaRequiredError(error)) {
     // error.cause.mfa_token is guaranteed to be a string here
@@ -1093,24 +1601,271 @@ try {
 }
 ```
 
+### Example: Server Routes and Browser Code
+
+The following Fastify example has a route to start a signup, a route to start a login, and one route that completes both. It also works for a signup with identifier verification. `parseSignupForm` stands for your own input validation. The last argument of each SDK call is a [`RequestOptions`](#per-request-options) object, used here to forward the end user's IP address.
+
+```ts
+import {
+  isMfaRequiredError,
+  MissingRequiredArgumentError,
+  MissingTransactionError,
+  PasskeyGetTokenError,
+} from '@auth0/auth0-server-js';
+import type {
+  PasskeyCompleteOptions,
+  PasskeyCredentialResponse,
+  PasskeyVerificationCodes,
+} from '@auth0/auth0-server-js';
+
+// Set on the server, never from the browser. The flow keeps them for complete().
+const realm = 'Username-Password-Authentication';
+
+// When the connection verifies identifiers, every call sends new codes: rate-limit this route.
+fastify.post('/passkey/signup/start', async (request, reply) => {
+  // Your own validation. It returns `PasskeyRegisterOptions` with only the fields the user may set,
+  // and `deliveryMethod` only when the user picked 'text' or 'voice'.
+  const signup = parseSignupForm(request.body);
+  const { authnParamsPublicKey, verificationRequired } = await serverClient.passkey.startSignup(
+    { ...signup, realm }, // and `organization`, if you use one
+    { request, reply },
+    { headers: { 'auth0-forwarded-for': request.ip } } // behind a proxy, configure trustProxy
+  );
+  return { authnParamsPublicKey, verificationRequired: verificationRequired ?? [] };
+});
+
+fastify.post('/passkey/login/start', async (request, reply) => {
+  const { authnParamsPublicKey } = await serverClient.passkey.startLogin(
+    { realm },
+    { request, reply },
+    { headers: { 'auth0-forwarded-for': request.ip } }
+  );
+  return { authnParamsPublicKey };
+});
+
+// Completes the signup or login that was started last in this browser.
+fastify.post('/passkey/finish', async (request, reply) => {
+  const input = parseFinishBody(request.body);
+  if (!input) {
+    // Nothing reached Auth0, so the flow is still open.
+    return reply.code(400).send({ status: 'invalid' });
+  }
+  try {
+    await serverClient.passkey.complete(input, { request, reply }, {
+      headers: { 'auth0-forwarded-for': request.ip },
+    });
+    return { status: 'complete' };
+  } catch (error) {
+    if (isMfaRequiredError(error)) {
+      // The passkey was accepted (for a signup, the user exists now), but the user must complete MFA. Do not
+      // return `error.cause.mfa_token` here: keep it where the browser cannot read it, for example in a
+      // short-lived encrypted cookie or your server-side session store, and continue with `serverClient.mfa`
+      // (see MFA.md).
+      return { status: 'mfa_required' };
+    }
+    if (error instanceof PasskeyGetTokenError && error.isRetryable) {
+      return reply.code(400).send({ status: 'retry', verificationRequired: error.verificationRequired ?? [] });
+    }
+    if (error instanceof PasskeyGetTokenError && error.statusCode === 429) {
+      // Auth0 checks its rate limit before it uses the attempt, so the same request can be sent again later.
+      return reply.code(429).send({ status: 'wait' });
+    }
+    if (
+      error instanceof MissingRequiredArgumentError ||
+      (error instanceof PasskeyGetTokenError && error.cause?.error === 'invalid_request')
+    ) {
+      // An incomplete or invalid request, for example a missing code. The flow is kept.
+      return reply.code(400).send({ status: 'invalid' });
+    }
+    if (error instanceof MissingTransactionError) {
+      // No flow to complete: none was started, it expired, or it was replaced or used up. Auth0 was not called.
+      return reply.code(400).send({ status: 'restart' });
+    }
+    // Usually the end of the attempt (too many wrong codes, an expired or used session), but after a server or
+    // network error the flow is kept. The browser sends the same request once more: a flow that is over fails again.
+    return reply.code(400).send({ status: 'failed' });
+  }
+});
+
+// Never pass the raw request body to complete(): the browser could then choose `scope` or `audience`.
+// Copy only the fields you validated.
+function parseFinishBody(body: unknown): PasskeyCompleteOptions | undefined {
+  const { credential, verification } = (body ?? {}) as Record<string, unknown>;
+  if (!credential || typeof credential !== 'object' || Array.isArray(credential)) {
+    return undefined;
+  }
+  // Accept only `email` and `phone` codes, as strings of at most 10 characters. `complete()` rejects a missing
+  // or blank code for an identifier that needs one.
+  const codes: PasskeyVerificationCodes = {};
+  for (const key of ['email', 'phone'] as const) {
+    const code = (verification as Record<string, unknown> | null | undefined)?.[key];
+    if (code === undefined) {
+      continue;
+    }
+    if (typeof code !== 'string' || code.length > 10) {
+      return undefined;
+    }
+    codes[key] = code;
+  }
+  return {
+    credential: credential as PasskeyCredentialResponse,
+    verification: Object.keys(codes).length > 0 ? codes : undefined,
+  };
+}
+```
+
+The start routes leave out error handling. `passkey.startSignup()` throws a `PasskeyRegisterError` when Auth0 rejects the request, for example when the user already exists, the phone channel is not supported, a code could not be sent, or the request is rate limited (`error.statusCode` is 429). `passkey.startLogin()` throws a `PasskeyChallengeError`. Nothing is stored then. Catch the error and return a generic error to the browser.
+
+In the browser, a signup without identifier verification takes three calls:
+
+```ts
+// `post` sends JSON and returns the parsed response body, also for a 400 or 429 response.
+const start = await post('/passkey/signup/start', { email });
+const credential = await createPasskey(start.authnParamsPublicKey); // navigator.credentials.create(), serialized
+const result = await post('/passkey/finish', { credential });
+```
+
+A login is the same, with `/passkey/login/start` and `navigator.credentials.get()`. `createPasskey` calls `navigator.credentials.create()` with `authnParamsPublicKey` and serializes the result. The binary fields of `authnParamsPublicKey`, such as `challenge` and, for a signup, `user.id`, are base64url strings: decode them to `ArrayBuffer`s first, or use `PublicKeyCredential.parseCreationOptionsFromJSON()` (`parseRequestOptionsFromJSON()` for a login) where the browser supports it. The auth-js documentation has a [base64url helper](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/passkeys.md#exchanging-a-credential-for-tokens) for encoding the result. Send only the fields of `PasskeyCredentialResponse`, as the helper does. Do not send the output of `credential.toJSON()`: Auth0 rejects the extra fields in `response` with an `invalid_request` error.
+
+Add CSRF protection to the finish route, because it writes the session cookie.
+
+### Verifying the Email or Phone Number at Signup
+
+A connection can require the user's email address, phone number, or both to be verified during signup. When it does, `passkey.startSignup()` returns `verificationRequired`, and Auth0 sends a one-time code to each listed identifier during that call. Your application collects the codes from the user and passes them to `passkey.complete()` as `verification`. The profile field is `phoneNumber`, but its identifier and code are `phone`:
+
+```ts
+const { authnParamsPublicKey, verificationRequired } = await serverClient.passkey.startSignup(
+  { email: 'user@example.com', phoneNumber: '+15551234567' },
+  storeOptions
+); // verificationRequired: ['email', 'phone']
+
+// ...the user enters the codes, and the browser creates the passkey...
+await serverClient.passkey.complete({ credential, verification: { email: '123456', phone: '654321' } }, storeOptions);
+```
+
+When `verificationRequired` is absent, nothing changes: omit `verification`, as on login.
+
+Only the identifiers you pass to `passkey.startSignup()` or `passkey.register()` are verified, using the connection's signup verification settings: an email address must be set to be verified with a one-time code (a verification link does not use this flow), and a phone number must be set to be verified. To choose how the phone code is delivered, pass `deliveryMethod` (`'text'` or `'voice'`). Leave it out to let Auth0 use the channel the connection supports (SMS when it supports both or none). A channel that the connection does not support makes the start call fail with `invalid_request`.
+
+With the [example routes](#example-server-routes-and-browser-code), the flow has four steps:
+
+1. The browser POSTs to the signup start route. The server calls `passkey.startSignup()` and returns `authnParamsPublicKey` and `verificationRequired`.
+2. The browser asks the user for the codes, and only then calls `navigator.credentials.create()`. A user who never receives a code is then not left holding a passkey for an account that was never created. To send new codes, call the start route again before the passkey is created. Every call starts a new flow, so the browser must use the `authnParamsPublicKey` from its latest response. The user has 15 minutes to enter the codes, retries included. A login started in the meantime, in any tab or by renewing passkey autofill, replaces the signup, and the codes stop working.
+3. The browser POSTs the serialized credential and the codes to the finish route, and the server calls `passkey.complete()`.
+4. On a wrong code, the browser asks again only for the identifiers that are still listed. It POSTs again with the same credential, kept in page memory, so the user does not see a second passkey prompt. The SDK keeps the shorter list too, so the next `complete()` needs codes only for those identifiers.
+
+#### Browser steps
+
+The browser collects the codes before it creates the passkey, and keeps the credential for any retry:
+
+```ts
+const MAX_RETRIES = 5; // your own limit for wrong codes, see the security notes below
+
+const start = await post('/passkey/signup/start', { email });
+let verification = await askForCodes(start.verificationRequired); // for example { email: '123456' }, or undefined
+const credential = await createPasskey(start.authnParamsPublicKey);
+let result = await post('/passkey/finish', { credential, verification });
+let retries = 0;
+let resent = false;
+while (result.status === 'retry' || result.status === 'wait' || (result.status === 'failed' && !resent)) {
+  if (result.status === 'retry') {
+    if (++retries > MAX_RETRIES) {
+      result = { status: 'restart' };
+      break;
+    }
+    verification = await askForCodes(result.verificationRequired); // only the identifiers that are still listed
+  } else if (result.status === 'wait') {
+    await waitBeforeRetry(); // rate limited: send the same codes again, without new codes or a new signup
+  } else {
+    resent = true; // the flow may still be open: send the same request once more
+  }
+  result = await post('/passkey/finish', { credential, verification });
+}
+// result.status is now 'complete', 'mfa_required', 'restart' or 'failed' (start again). A status of 'invalid' means the request was malformed.
+```
+
+`askForCodes` shows one input for each identifier it receives and does not return until every input holds a non-blank code of at most 10 characters. It returns `{ email?, phone? }`, or `undefined` when the list is empty. `waitBeforeRetry` tells the user to try again in a moment and waits until they do. Keep the credential in page memory for the retries.
+
+#### Security and operational notes
+
+- Rate-limit the signup start route. Every call to `passkey.startSignup()` sends new codes, so a route that anyone can call can be used to send messages to any email address or phone number. Do not rely only on Auth0's limits: add your own limits per IP address and per email address or phone number. Text messages and voice calls cost money, so also consider a bot check (for example a CAPTCHA) and accepting only the phone country codes you serve.
+- Forward the end user's IP address in the `auth0-forwarded-for` header on the signup start and finish requests, as the example does. Your server makes these requests, so Auth0 otherwise sees your server's address. Auth0 uses the header only for applications with **Trust Token Endpoint IP Header** turned on (in the application's **Advanced Settings** > **OAuth**), and `passkey.startSignup()` rejects a value that is not a valid IP address. Behind a proxy, configure Fastify's `trustProxy` option so that `request.ip` is the user's address. Trust only the proxies you control, because otherwise a caller can put any address in `X-Forwarded-For`.
+- Never log the codes, the credential, or a whole `PasskeyGetTokenError`: its `cause` can contain an `mfa_token`.
+- Send one finish request at a time, for example by disabling the submit button while a request is pending. Parallel requests can use up the allowed attempts, or reach Auth0 after the auth session is already used.
+- Cap the number of retries in the browser, as the example does with `MAX_RETRIES`. Auth0 limits the wrong codes it accepts, but its response does not say how many attempts are left. Once the cap is reached, treat the attempt as finished and start again from the start route.
+- If a step after the verification fails (for example, an Action denies the login), the user may already exist. A new signup then fails, so offer passkey login.
+
 ### Passing `StoreOptions`
 
-The passkey methods accept a final `storeOptions` argument. Its behavior differs per method:
+The passkey methods accept a `storeOptions` argument, after the method's own options:
 
-- `passkey.register()` and `passkey.challenge()` do not persist any state. In resolver mode, `storeOptions` is only used to resolve the custom domain.
-- `passkey.getToken()` persists the resulting session via the configured `stateStore`, passing `storeOptions` along to it (and using it for domain resolution in resolver mode).
+- `passkey.startSignup()` and `passkey.startLogin()` store the flow via the configured `transactionStore`, passing `storeOptions` along to it (and using it for domain resolution in resolver mode).
+- `passkey.complete()` reads, updates and deletes the flow in the `transactionStore` and persists the session via the configured `stateStore`, passing `storeOptions` along to both.
+- The lower-level `passkey.register()` and `passkey.challenge()` store nothing, and use `storeOptions` only to resolve the domain in resolver mode. `passkey.getToken()` persists the session via the `stateStore`, passing `storeOptions` along to it.
 
 ```ts
 const storeOptions = {
   /* ... */
 };
-await serverClient.passkey.getToken({ authSession, credential }, storeOptions);
+await serverClient.passkey.complete({ credential }, storeOptions);
 ```
 
-> [!IMPORTANT]
-> When using a domain resolver (resolver mode), the `authSession` is tied to the domain that issued the challenge. You must pass the **same** `storeOptions` to `passkey.getToken()` that you passed to `passkey.register()` / `passkey.challenge()`, otherwise the token exchange resolves a different domain and fails.
-
 Read more above in [Configuring the Store](#configuring-the-store)
+
+### Using a custom Transaction Store
+
+The passkey methods keep their flow in the same `transactionStore` as the redirect-login flows, under their own identifier (`__a0_passkey_tx` by default). `CookieTransactionStore` already does everything below. If you use your own store, for example one backed by Redis:
+
+- Keep entries on the server, or encrypt and authenticate them, as `CookieTransactionStore` does through `AbstractTransactionStore`. They hold secrets such as the `authSession`, and the domain that the SDK sends your client credentials to when it completes the flow.
+- Key entries by the `identifier` the SDK passes, for example as `<browser id>:<identifier>`, and keep every property of the `TransactionData` you receive. A store that ignores the identifier keeps one entry for both flows, so one flow replaces or reads the other's entry. Before the passkey methods, the SDK used only one identifier with this store, so check an existing store before you use them.
+- Do not keep a passkey entry past its `expiresAt` (Unix time, in seconds). The SDK checks it too, so this only keeps your store clean.
+- Log or monitor failures inside your store. After the token exchange, `passkey.complete()` deletes or updates its entry on a best-effort basis and does not report a store error: after a success, Auth0 has already issued the tokens (and, for a signup, created the user), so the login still succeeds; after a failed exchange, the original error is thrown.
+
+A used entry left behind is harmless. Auth0 rejects its auth session if it is sent again, the next `passkey.startSignup()` or `passkey.startLogin()` replaces it, and it expires at its `expiresAt`. If the update after a wrong code fails, the entry keeps the earlier list of identifiers, so the next `complete()` call also needs the codes Auth0 has already accepted.
+
+### Keeping the `authSession` yourself
+
+The lower-level `passkey.register()`, `passkey.challenge()` and `passkey.getToken()` keep no flow state. They return the `authSession`, and your application passes it back to `passkey.getToken()` together with the same `realm` and `organization`. They remain supported.
+
+```ts
+const realm = 'Username-Password-Authentication';
+const { authSession, authnParamsPublicKey } = await serverClient.passkey.challenge({ realm }, storeOptions);
+
+// ...the browser runs navigator.credentials.get() and sends the credential back...
+
+await serverClient.passkey.getToken({ authSession, credential, realm }, storeOptions);
+```
+
+Compared with `passkey.complete()`, your application takes over what the SDK does with the stored flow:
+
+- Keep the `authSession` between the start and the finish, and pass it to every `getToken()` call. When it travels through the browser, take only the `authSession`, the credential and the codes from the browser: set `realm`, `organization`, `scope` and `audience` on the server.
+- `getToken()` does not check that the credential was created for the challenge of that `authSession`. A credential from another attempt, for example from another tab, uses up the attempt.
+- For identifier verification, send a code for every identifier in the latest list, and after a wrong code only for the identifiers in `error.verificationRequired`. `getToken()` does not check the codes.
+
+> [!IMPORTANT]
+> When using a domain resolver (resolver mode), the `authSession` is tied to the domain that issued the challenge. The `storeOptions` you pass to `passkey.getToken()` must make your resolver return the **same** domain as for `passkey.register()` / `passkey.challenge()`, otherwise the token exchange resolves a different domain and fails. This also applies to every `passkey.getToken()` retry after a wrong verification code.
+
+#### Identifier verification with `passkey.getToken()`
+
+The [steps above](#verifying-the-email-or-phone-number-at-signup) apply, with these changes:
+
+- The start route calls `passkey.register()` and also returns the `authSession` to the browser.
+- The browser sends `authSession: start.authSession` with every finish request, next to the credential and the codes.
+- The finish route also reads and validates `authSession`, then calls `getToken()` with the same `realm` and `organization` as `passkey.register()`:
+
+```ts
+await serverClient.passkey.getToken({ authSession, credential, realm, organization, verification }, { request, reply }, {
+  headers: { 'auth0-forwarded-for': request.ip },
+});
+```
+
+#### Handling `passkey.getToken()` errors
+
+Handle the errors as in the [`passkey.complete()` table](#handling-errors-and-retries), with these differences:
+
+- After a wrong code (`isRetryable`), call `passkey.getToken()` again with the same `authSession` (Auth0 returns it unchanged as `error.authSession`) and the same `credential`, sending codes only for the identifiers in `error.verificationRequired`.
+- Only Auth0 reports an `invalid_request`, for example for a missing code. The attempt usually stays open: fix the request and send it again with the same `authSession` and `credential`.
+- There is no `MissingTransactionError`. To start again, call `passkey.register()` or `passkey.challenge()`. Restarting a signup sends new codes, so let the user decide.
 
 ## Login using Custom Token Exchange
 
@@ -1807,18 +2562,102 @@ Logging out ensures the stored tokens and user information are removed, and that
 Additionally, calling `logout()` returns a URL to redirect the browser to, in order to logout from Auth0.
 
 ```ts
-const logoutUrl = await serverClient.logout({});
+const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:3000' });
 // Redirect user to logoutUrl
 ```
 
 ### Passing the `returnTo` parameter
 
-When redirecting to Auth0, the user may need to be redirected back to the application. To achieve that, you can specify the `returnTo` parameter wgen calling `logout()`.
+When redirecting to Auth0, the user may need to be redirected back to the application. To achieve that, you can specify the `returnTo` parameter when calling `logout()`.
 
 ```ts
 const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:3000' });
 // Redirect user to logoutUrl
 ```
+
+### Skipping the logout confirmation prompt
+
+When [RP-Initiated Logout is enabled](https://auth0.com/docs/authenticate/login/logout/log-users-out-of-auth0) for your tenant, Auth0 shows a page that asks the user to confirm the logout when the request carries neither an `id_token_hint` nor a `logout_hint`. The [OpenID Connect RP-Initiated Logout](https://openid.net/specs/openid-connect-rpinitiated-1_0.html) specification requires this, because a logout request that cannot be tied to the user's session could come from another site. If the user cancels the page, Auth0 keeps its session, even though `logout()` has already cleared the session in your app.
+
+By default, `logout()` sends no hint, so Auth0 keeps asking. To skip the page, pass the `hint` option: `logout()` then reads the session before it clears it and adds the hint to the returned URL. Only do this in a route that has checked that the user triggered the logout (see below):
+
+```ts
+const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:3000', hint: 'id_token_hint' });
+// The URL carries `id_token_hint`, so Auth0 doesn't ask the user to confirm
+```
+
+The specification says the server should accept an expired ID token here, so the SDK doesn't refresh it first. As `auth0-auth-js` recommends, the SDK only sends an ID token that has a `sid` claim, which names the Auth0 session it belongs to, and that was issued to your application. Not every ID token has a `sid`. Otherwise, the SDK sends the session's `sid` as `logout_hint` when it knows it. When it knows no `sid` at all, as after a passkey or passwordless login, it sends no hint, because an ID token without a `sid` names no session, and Auth0 asks the user. With no session, it adds no hint either.
+
+Use the `hint` option to choose what the SDK sends:
+
+| `hint`                      | What the SDK sends                                                                                              |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `'none'` (default)          | No hint. Auth0 asks the user to confirm the logout.                                                             |
+| `'id_token_hint'`           | The session's ID token as `id_token_hint`, or the session's `sid` as `logout_hint` when it can't use the token. |
+| `'logout_hint'`             | The session's `sid` as `logout_hint`.                                                                           |
+
+The SDK sends one hint at most. Any other value of `hint` sends no hint, so Auth0 keeps asking.
+
+The ID token carries the user's profile claims and becomes part of the URL, which can end up in server and proxy logs and in the browser history. Servers and proxies also limit URL length, often to between 4 KB and 8 KB. If either is a concern, send the `sid` instead. Auth0 skips the page for it too:
+
+```ts
+const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:3000', hint: 'logout_hint' });
+// The URL carries `logout_hint` instead of `id_token_hint`
+```
+
+> [!IMPORTANT]
+> With a hint, Auth0 ends its session without asking the user, so the page no longer protects the user from other sites that trigger a logout. Make sure only the user can trigger the route in your app that calls `logout()`. The safest way is a `POST` request with CSRF protection. If you keep a `GET` route, only send the hint for a top-level navigation by the user: when the `Sec-Fetch-Site` request header is `same-origin` or `none`, `Sec-Fetch-Mode` is `navigate`, and `Sec-Fetch-Dest` is `document`. `Sec-Fetch-Site` alone is not enough, because an `<img>` or `<iframe>` on your own site, for example in user content, also sends `same-origin`. A link click and a typed URL pass all three. Set `hint` to `'none'` for every other request, so that Auth0 keeps asking. That includes `same-site` requests, which can come from subdomains of your site that you don't fully trust, and requests from browsers that don't send the header. Users in these cases still see the confirmation page. A `POST` route with CSRF protection doesn't have this limit.
+>
+> Leaving out the hint only helps where Auth0 shows that page: with RP-Initiated Logout enabled and the logout going to `end_session_endpoint`. `/v2/logout` (the `'auto'` fallback, or `strategy: 'v2'`) and tenants that turned the prompt off never ask, so there a `GET` route that any site can trigger logs the user out with or without a hint. Use a `POST` route with CSRF protection in those cases.
+
+For a `GET` route, for example with Fastify:
+
+```ts
+fastify.get('/auth/logout', async (request, reply) => {
+  const fetchSite = request.headers['sec-fetch-site'];
+  const userNavigation =
+    (fetchSite === 'same-origin' || fetchSite === 'none') &&
+    request.headers['sec-fetch-mode'] === 'navigate' &&
+    request.headers['sec-fetch-dest'] === 'document';
+  const hint = userNavigation ? 'id_token_hint' : 'none';
+  const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:3000', hint }, { request, reply });
+
+  reply.redirect(logoutUrl.href);
+});
+```
+
+> [!NOTE]
+>
+> - Hints are only used by the RP-Initiated Logout endpoint. For `/v2/logout`, the SDK leaves them out. Enterprise Connect keeps no session in the SDK, so it sends no hint either.
+> - The SDK doesn't add a hint when the session belongs to another Auth0 domain than the logout URL, so a token is never sent to a different tenant. In resolver mode (multiple custom domains), that is the domain the request resolves to. In single domain mode, a session that records no domain is taken to belong to the configured domain.
+> - If the ID token belongs to a different session than the one in the user's browser, the specification requires the server to ask the user anyway.
+> - In single domain mode, a session that can't be read doesn't block the logout: the user is logged out, and Auth0 asks them to confirm. In resolver mode, a store that fails to read the session makes `logout()` throw, as it did before.
+> - If Auth0 can't verify the `id_token_hint`, for example because the key that signed it was removed, it may show an error instead of the confirmation page, and its session then stays. `hint: 'logout_hint'` doesn't depend on the token's signature. This hasn't been checked on a live tenant.
+> - Code that calls `logout()` without `hint`, like a logout route built into a framework, keeps sending no hint, so its users still see the confirmation page.
+
+### Passing `state`
+
+`state` is an opaque value that Auth0 sends back to `returnTo` after logout, so your app can carry data across the logout round trip:
+
+```ts
+const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:3000', state: '<opaque_value>' });
+```
+
+Only `returnTo` has to be registered as an **Allowed Logout URL**; `state` is not checked against it. `state` is part of the URL, so don't put secrets in it.
+
+### Choosing the logout endpoint
+
+`strategy` picks which Auth0 logout endpoint the URL points to:
+
+- `'auto'` (default): the tenant's `end_session_endpoint` (RP-Initiated Logout, `/oidc/logout`) when the tenant offers one, and `/v2/logout` otherwise.
+- `'oidc'`: always `end_session_endpoint`. `logout()` throws a `NotSupportedError` with code `rp_initiated_logout_not_supported_error` when the tenant doesn't offer it. `logout()` has already cleared the session by then.
+- `'v2'`: always `/v2/logout`, for apps whose Allowed Logout URLs are set up for it.
+
+```ts
+const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:3000', strategy: 'v2' });
+```
+
+`/v2/logout` doesn't take hints or `state`, so the SDK leaves them out of that URL.
 
 ### Passing `StoreOptions`
 
@@ -1828,7 +2667,7 @@ Just like most methods, `logout()` accept a second argument that is used to pass
 const storeOptions = {
   /* ... */
 };
-const logoutUrl = await serverClient.logout({}, storeOptions);
+const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:3000' }, storeOptions);
 // Redirect user to logoutUrl
 ```
 
@@ -1858,6 +2697,336 @@ await serverClient.handleBackchannelLogout(logoutToken, storeOptions);
 ```
 
 Read more above in [Configuring the Store](#configuring-the-store)
+
+## Enterprise Connect
+
+> [!NOTE]
+> Enterprise Connect is in **Early Access**. To enable it for your tenant, contact Auth0 support.
+
+Enterprise Connect (EC) is an SSO relay mode for B2B applications. Auth0 acts as a pure federation layer — it redirects the user to the enterprise IdP, exchanges the resulting assertion for OIDC tokens, and returns. Auth0 writes no session. Your app owns its session entirely.
+
+Setting `enterpriseConnect: true` on `ServerClient` switches the SDK into EC mode:
+
+- A `NullStateStore` is installed internally — no Auth0 session is ever written.
+- `getSession`, `getUser`, `getAccessToken`, and other session-dependent methods throw `EnterpriseConnectNotSupportedError` at call time.
+- `startEnterpriseLogin` performs WebFinger domain discovery and returns a `URL | null`.
+- `completeInteractiveLogin` returns `{ user, idTokenClaims, idToken, tokenSet, sessionExpiresAt, appState, authorizationDetails }` with raw OIDC claims and the issued tokens; it does not persist anything.
+- A login whose [`session_expiry`](#session-expiry-from-upstream-idp-ipsie-session_expiry) is already in the past makes `completeInteractiveLogin` throw `SessionExpiredError`, as outside EC mode.
+
+> [!NOTE]
+> Enterprise Connect requires a B2B Integration application on an Auth0 tenant with Enterprise Connect enabled. Use the **B2B Integration** client credentials (`AUTH0_CLIENT_ID`, `AUTH0_CLIENT_SECRET`), not a regular web application client.
+
+```ts
+import { ServerClient, CookieTransactionStore } from '@auth0/auth0-server-js';
+
+const auth0 = new ServerClient({
+  domain: process.env.AUTH0_DOMAIN!,
+  clientId: process.env.AUTH0_CLIENT_ID!,
+  clientSecret: process.env.AUTH0_CLIENT_SECRET!,
+  enterpriseConnect: true,
+  authorizationParams: {
+    redirect_uri: `${process.env.APP_BASE_URL}/auth/callback`,
+    scope: 'openid profile email',
+  },
+  transactionStore: new CookieTransactionStore(
+    { secret: process.env.AUTH0_SESSION_SECRET! },
+    new ExpressCookieHandler()
+  ),
+});
+```
+
+> [!NOTE]
+> Do **not** include `offline_access` in scope — there is no refresh token in EC mode and `getAccessToken` is blocked. See [Token Expiry](#enterprise-connect-token-expiry) for details.
+
+> [!NOTE]
+> `domain` can also be a [domain resolver function](#dynamic-domain-resolver) when one deployment serves several Auth0 custom domains. The domain is resolved per request for WebFinger discovery, `/authorize`, and logout; the callback exchanges the code against the domain saved in the transaction. The `authClient` getter is still only available with a static domain. When the brands are served on different hosts, pass the `redirect_uri` of the current host to `startEnterpriseLogin`, see [Domain Discovery](#enterprise-connect-domain-discovery).
+
+### Domain Discovery {#enterprise-connect-domain-discovery}
+
+`startEnterpriseLogin` combines WebFinger discovery with authorization initiation. It returns a `URL` to redirect to if the domain is federated, or `null` if not:
+
+```ts
+app.post('/login', async (req, res, next) => {
+  try {
+    const { email } = req.body;
+
+    const authUrl = await auth0.startEnterpriseLogin(
+      { email, returnTo: '/dashboard' },
+      { request: req, response: res }
+    );
+
+    if (authUrl) {
+      return res.redirect(authUrl.href);
+    }
+
+    // Domain is not federated — redirect to your existing login route
+    res.redirect('/login?mode=password');
+  } catch (err) {
+    next(err);
+  }
+});
+```
+
+`startEnterpriseLogin` also accepts `authorizationParams`, as `startInteractiveLogin` does. In [Resolver Mode](#resolver-mode) with one host per brand, pass the `redirect_uri` of the current host, so the user returns to the host that holds the transaction cookie (see [Redirect URI Requirements](#redirect-uri-requirements)):
+
+```ts
+const authUrl = await auth0.startEnterpriseLogin(
+  {
+    email,
+    returnTo: '/dashboard',
+    authorizationParams: {
+      redirect_uri: resolveRedirectUri(req), // Implement in your app with safe host/scheme validation.
+    },
+  },
+  { request: req, response: res }
+);
+```
+
+- `login_hint` is always set to `email`, so `/authorize` routes the same email domain that the discovery checked.
+- Add the callback of every host to **Allowed Callback URLs**. One entry with a `{custom_domain.metadata.public_<key>}` placeholder can cover all of them.
+- Avoid `connection`, `organization`, `show_organization_prompt`, `prompt: 'login'` and `invitation` here: they skip or change the routing of the email to its enterprise connection.
+
+To check federation without initiating login (e.g. to conditionally render UI), use `isFederatedDomain` directly:
+
+```ts
+import { isFederatedDomain } from '@auth0/auth0-server-js';
+
+const email = String(req.query.email ?? '');
+const domain = email.split('@')[1];
+const federated = await isFederatedDomain(process.env.AUTH0_DOMAIN!, domain);
+```
+
+> [!NOTE]
+> `isFederatedDomain` is a routing hint, not a security control. Always validate the returned ID token and `org_id` claim after the Auth0 callback.
+
+### Handling the Callback {#enterprise-connect-callback}
+
+`completeInteractiveLogin` exchanges the authorization code for tokens and returns the ID token claims. In EC mode it does **not** write to any state store.
+
+If the ID token's `session_expiry` is already in the past, `completeInteractiveLogin` throws `SessionExpiredError` (`error.code === 'session_expired'`), because the upstream IdP session is already over. Send the user to log in again.
+
+The result also has what the SDK would otherwise store, because nothing is stored in EC mode:
+
+- `idToken`: the raw ID token, for example to relay it to your own auth server.
+- `tokenSet`: the access token Auth0 issued, with its `audience`, `scope` and `expiresAt`. It cannot be renewed (see [Token Expiry](#enterprise-connect-token-expiry)).
+- `sessionExpiresAt`: the `session_expiry` ceiling in Unix seconds, or `undefined`. End your session no later than this. Store it in your own session and check it on every request, as [App-Owned Session](#enterprise-connect-session) does. `completeInteractiveLogin` itself throws `SessionExpiredError` when the ceiling is already reached at the time the login completes.
+
+The tokens are bearer credentials. Keep only what you need, and only in an encrypted, `httpOnly` cookie or in server-side storage. The signed cookie in [App-Owned Session](#enterprise-connect-session) is not encrypted, so do not put tokens in it.
+
+```ts
+app.get('/auth/callback', async (req, res, next) => {
+  try {
+    const result = await auth0.completeInteractiveLogin(
+      new URL(req.url, process.env.APP_BASE_URL),
+      { request: req, response: res }
+    );
+
+    const user = result.user;
+    if (!user) {
+      return res.redirect('/login?error=no-session');
+    }
+
+    // Optional: validate org_id against an allowlist before trusting it.
+    // if (user['org_id'] !== expectedOrgId) throw new Error('Unexpected organization');
+
+    await setAppSession(res, {
+      sub: user.sub,
+      email: user.email,
+      orgId: user['org_id'] ?? '',
+      name: user.name,
+      // The session_expiry ceiling, if any. getAppSession rejects the session once it is reached.
+      sessionExpiresAt: result.sessionExpiresAt,
+    });
+
+    const returnTo = result.appState?.returnTo ?? '/';
+    res.redirect(returnTo);
+  } catch (err) {
+    next(err);
+  }
+});
+```
+
+### App-Owned Session {#enterprise-connect-session}
+
+In EC mode Auth0 writes no session. The following pattern signs the session payload with HMAC-SHA256 and stores it in an `httpOnly` cookie. Replace it with any session mechanism your app already has.
+
+```ts
+const enc = new TextEncoder();
+const key = () =>
+  crypto.subtle.importKey(
+    'raw',
+    enc.encode(process.env.AUTH0_SESSION_SECRET!),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify']
+  );
+
+async function getAppSession(req: Request) {
+  const raw = req.cookies['app_session'];
+  if (!raw) return null;
+  const [body, signature] = raw.split('.');
+  if (!body || !signature) return null;
+  try {
+    const valid = await crypto.subtle.verify(
+      'HMAC',
+      await key(),
+      Buffer.from(signature, 'base64url'),
+      enc.encode(body)
+    );
+    if (!valid) return null;
+
+    const session = JSON.parse(Buffer.from(body, 'base64url').toString());
+
+    // Enforce the session_expiry ceiling on every read, with the same 30 second leeway as the SDK.
+    // The lifetime of the cookie alone does not do this. Without a ceiling, nothing changes.
+    if (session.sessionExpiresAt && Date.now() / 1000 >= session.sessionExpiresAt - 30) return null;
+
+    return session;
+  } catch {
+    return null;
+  }
+}
+
+async function setAppSession(res: Response, session: object) {
+  const body = Buffer.from(JSON.stringify(session)).toString('base64url');
+  const signature = Buffer.from(
+    await crypto.subtle.sign('HMAC', await key(), enc.encode(body))
+  ).toString('base64url');
+  res.cookie('app_session', `${body}.${signature}`, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/',
+  });
+}
+```
+
+### Protecting Routes {#enterprise-connect-protecting-routes}
+
+`auth0.getUser()` and `auth0.getSession()` throw in EC mode. Read from your own session cookie instead:
+
+```ts
+async function requireSession(req: Request, res: Response, next: NextFunction) {
+  const session = await getAppSession(req);
+  if (!session) return res.redirect('/login');
+  (req as any).appUser = session;
+  next();
+}
+
+app.get('/dashboard', requireSession, (req, res) => {
+  const user = (req as any).appUser;
+  const safeEmail = String(user.email).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  res.send(`Welcome, ${safeEmail}`);
+});
+```
+
+### Logout {#enterprise-connect-logout}
+
+Clear your own session cookie and redirect through Auth0's logout with `federated: true` to also terminate the enterprise IdP session. Enterprise Connect doesn't keep a session in the SDK, so `logout()` doesn't add an `id_token_hint` or `logout_hint` here. `state` and `strategy` still apply:
+
+```ts
+app.get('/auth/logout', async (req, res, next) => {
+  try {
+    res.clearCookie('app_session', {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/',
+    });
+
+    const logoutUrl = await auth0.logout(
+      { returnTo: `${process.env.APP_BASE_URL}/login`, federated: true },
+      { request: req, response: res }
+    );
+
+    res.redirect(logoutUrl.href);
+  } catch (err) {
+    next(err);
+  }
+});
+```
+
+> [!WARNING]
+> Without `federated: true`, the enterprise IdP session stays active. The next call to `startEnterpriseLogin` for the same user may silently re-authenticate them without a prompt.
+
+### Back-Channel Logout {#enterprise-connect-back-channel-logout}
+
+`handleBackchannelLogout` is a no-op in EC mode: there is no Auth0 session to delete, so the method completes successfully without side effects. The IdP receives a successful response:
+
+```ts
+app.post('/auth/backchannel-logout', async (req, res, next) => {
+  try {
+    await auth0.handleBackchannelLogout(req.body.logout_token, storeOptions);
+    // Optionally: clear the app session by sub/sid from the logout token claims
+    res.sendStatus(200);
+  } catch (err) {
+    next(err);
+  }
+});
+```
+
+### Token Expiry {#enterprise-connect-token-expiry}
+
+> [!WARNING]
+> The access token issued in EC mode expires at its default TTL (typically 24 hours) with **no renewal path**. `getAccessToken` is blocked in EC mode — there is no refresh token and no silent re-authentication. Do not pass the Auth0 access token to your APIs; it will expire and cannot be refreshed. Issue your own tokens from the ID token claims returned by `completeInteractiveLogin` instead.
+
+### EC for Identity Only {#enterprise-connect-identity-only}
+
+Enterprise Connect is designed for **identity only**: use it to establish who the user is, then issue your app's own tokens for downstream API authorization.
+
+```ts
+// In the callback: extract only the identity claims you need
+const appSession = {
+  sub: user.sub,           // stable user identifier
+  email: user.email,
+  orgId: user['org_id'],   // organization the user authenticated into
+  name: user.name,
+};
+
+// Issue your own token (e.g. a JWT signed with your own key) for API calls.
+// Do NOT forward the Auth0 access token — it will expire and cannot be renewed.
+```
+
+### Allowed Logout URLs {#enterprise-connect-allowed-logout-urls}
+
+> [!IMPORTANT]
+> The `returnTo` URL passed to `auth0.logout()` must be registered in the Auth0 Dashboard under **Applications → [Your B2B Integration] → Allowed Logout URLs**. Without this registration, Auth0 rejects the post-logout redirect and the user lands on an Auth0 error page.
+
+### Blocked Methods {#enterprise-connect-blocked-methods}
+
+The following methods throw `EnterpriseConnectNotSupportedError` in EC mode:
+
+| Method / Getter | Reason |
+|-----------------|--------|
+| `getSession` | No Auth0 session is written |
+| `getUser` | No Auth0 session is written |
+| `getAccessToken` | No refresh token; token cannot be renewed |
+| `getAccessTokenForConnection` | Requires a session |
+| `revokeRefreshToken` | No refresh token issued |
+| `loginWithCustomTokenExchange` | Session-dependent |
+| `requestSessionTransferToken` | Session-dependent |
+| `buildSessionTransferRedirect` | Session-dependent |
+| `startLinkUser` / `completeLinkUser` | Session-dependent |
+| `startUnlinkUser` / `completeUnlinkUser` | Session-dependent |
+| `loginBackchannel` | Session-dependent |
+| `startPasswordless` / `completePasswordless` | Session-dependent |
+| `completePasswordlessMagicLink` | Session-dependent |
+| `mfa` (getter) | Session-dependent sub-client |
+| `passkey` (getter) | Session-dependent sub-client |
+| `database` (getter) | Session-dependent sub-client |
+
+```ts
+import { EnterpriseConnectNotSupportedError } from '@auth0/auth0-server-js';
+
+try {
+  await auth0.getSession(storeOptions);
+} catch (err) {
+  if (err instanceof EnterpriseConnectNotSupportedError) {
+    // err.code === 'enterprise_connect_not_supported'
+    console.error('Not available in Enterprise Connect mode:', err.message);
+  }
+}
+```
 
 ## Per-Request Options
 
@@ -1962,7 +3131,7 @@ This matters most for cancellation: if a caller passes a `signal` expecting to b
 
 ### `logout()` applies `RequestOptions` to revocation only
 
-`logout()` does two things: it revokes the session's refresh token (best-effort), then it builds the Auth0 logout URL. Only the first is a network call, so `requestOptions` is forwarded to the revocation and nothing else. Building the logout URL is local string work and issues no request, so a `signal` cannot cancel it and per-request `headers` have nothing to attach to.
+`logout()` does three things: it reads the session for the logout hint, it revokes the session's refresh token (best-effort), then it builds the Auth0 logout URL. Only the revocation is a request to Auth0, so `requestOptions` is forwarded to the revocation and nothing else. Reading the session goes to your store, and building the logout URL is local string work that issues no request, so a `signal` cannot cancel them and per-request `headers` have nothing to attach to.
 
 ```ts
 const controller = new AbortController();
@@ -1985,6 +3154,9 @@ The `database`, `passkey` and `mfa` sub-clients accept `requestOptions` too, but
 | `mfa.enrollAuthenticator` | `(options, requestOptions?)` |
 | `mfa.challengeAuthenticator` | `(options, requestOptions?)` |
 | `mfa.verify` | `(options, storeOptions?, requestOptions?)` |
+| `passkey.startSignup` | `(options, storeOptions?, requestOptions?)` |
+| `passkey.startLogin` | `(options?, storeOptions?, requestOptions?)` |
+| `passkey.complete` | `(options, storeOptions?, requestOptions?)` |
 | `passkey.register` | `(options, storeOptions?, requestOptions?)` |
 | `passkey.challenge` | `(options?, storeOptions?, requestOptions?)` |
 | `passkey.getToken` | `(options, storeOptions?, requestOptions?)` |
