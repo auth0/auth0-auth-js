@@ -10,8 +10,11 @@ import type { MfaRequirements } from '../errors.js';
  * @category Errors
  */
 export interface PasskeyApiErrorResponse {
+  /** The OAuth 2.0 error code returned by Auth0, for example `invalid_grant`. */
   error: string;
+  /** A human-readable description of the error. */
   error_description: string;
+  /** An additional message returned by Auth0, when there is one. */
   message?: string;
   /**
    * HTTP status code from the error response, when available.
@@ -31,14 +34,16 @@ export interface PasskeyApiErrorResponse {
  * Passkey token exchange (`getTokenByPasskey`) error response.
  *
  * In addition to the common fields, an `mfa_required` response carries
- * `mfa_token` and `mfa_requirements` (mirroring {@link OAuth2Error}). Only the
+ * `mfa_token` and `mfa_requirements` (mirroring `OAuth2Error`). Only the
  * token exchange can require MFA; the signup/login challenge requests cannot.
  * Use {@link isMfaRequiredError} to detect this case and continue with the MFA APIs.
  *
  * @category Errors
  */
 export interface PasskeyGetTokenApiErrorResponse extends PasskeyApiErrorResponse {
+  /** The MFA token to continue with the MFA APIs. Present on an `mfa_required` response. */
   mfa_token?: string;
+  /** The factors the user must challenge or enroll. Present on an `mfa_required` response. */
   mfa_requirements?: MfaRequirements;
   /**
    * Identifiers that still require a valid OTP code. Present on retryable
@@ -60,7 +65,9 @@ export interface PasskeyGetTokenApiErrorResponse extends PasskeyApiErrorResponse
  * @category Errors
  */
 export abstract class PasskeyError extends Error {
+  /** The error response from Auth0 that caused this error, when there is one. */
   public cause?: PasskeyApiErrorResponse;
+  /** A stable, machine-readable error code. */
   public code: string;
   /**
    * HTTP status code from the error response, when available.

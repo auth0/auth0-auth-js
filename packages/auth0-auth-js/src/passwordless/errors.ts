@@ -38,7 +38,9 @@ export interface PasswordlessApiErrorResponse {
  * `mfa_requirements` — can be narrowed with `isMfaRequiredError`.
  */
 abstract class PasswordlessError extends Error {
+  /** The error response from Auth0 that caused this error, when there is one. */
   public cause?: OAuth2Error;
+  /** A stable, machine-readable error code. */
   public code: string;
   /**
    * HTTP status code from the error response, when available.

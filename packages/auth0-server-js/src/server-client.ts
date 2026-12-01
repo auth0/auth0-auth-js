@@ -170,7 +170,16 @@ const selectLogoutHint = (
   return sessionId ? { logoutHint: sessionId } : {};
 };
 
-/** @category Getting Started */
+/**
+ * The main client of the SDK. It runs the login, logout, session and token flows of a server-side
+ * application, and keeps their state in the stores you configure.
+ *
+ * Create one with {@link ServerClientOptions}. The `TStoreOptions` type is what your stores need on every
+ * call, such as the request and response objects of your web framework. It is passed as the
+ * `storeOptions` argument of the methods.
+ *
+ * @category Getting Started
+ */
 export class ServerClient<TStoreOptions = unknown> {
   readonly #options: ServerClientOptions<TStoreOptions>;
   readonly #transactionStore: TransactionStore<TStoreOptions>;
@@ -218,6 +227,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * Important: like `authClient`, the returned client does not handle any session or state management.
    *
    * @param storeOptions Optional options passed to the domain resolver.
+   * @returns The `AuthClient` for the resolved domain.
    * @throws {InvalidConfigurationError} When the domain resolver returns no domain.
    *
    * @category Getting Started
@@ -326,7 +336,17 @@ export class ServerClient<TStoreOptions = unknown> {
     return this.#anonymousClient;
   }
 
-  /** @category Getting Started */
+  /**
+   * Creates a client.
+   *
+   * @param options The configuration of the client, including the domain, client ID and the stores to use.
+   * @throws {MissingRequiredArgumentError} When the `transactionStore`, or the `stateStore` outside Enterprise
+   * Connect mode, is missing.
+   * @throws {InvalidConfigurationError} When the configuration is invalid, for example when `domain` is neither a
+   * string nor a resolver, or two identifiers collide.
+   *
+   * @category Getting Started
+   */
   constructor(options: ServerClientOptions<TStoreOptions>) {
     this.#options = options;
     this.#enterpriseConnect = !!options.enterpriseConnect;
@@ -1613,12 +1633,48 @@ export class ServerClient<TStoreOptions = unknown> {
   // Callers wanting per-request options use the options form:
   // `getAccessToken({ audience }, storeOptions, requestOptions)`. A cache hit returns before any
   // network call, so `requestOptions` (including `signal`) is a documented no-op on that path.
+  /**
+   * Retrieves an access token and returns it together with the raw HTTP response of the token endpoint.
+   *
+   * The cache is bypassed, because the response can only come from a live call. See the options form below
+   * for the lookup and refresh behavior.
+   *
+   * @param options The audience and scope to request, with `fullResponse: true`.
+   * @param storeOptions Optional options used to pass to the Transaction and State Store.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @returns An {@link ApiResponse} with the Token Set and the raw response.
+   *
+   * @category Access Tokens
+   */
   public async getAccessToken(
     options: GetAccessTokenOptions & { fullResponse: true },
     storeOptions?: TStoreOptions,
     requestOptions?: RequestOptions
   ): Promise<ApiResponse<TokenSet>>;
+  /**
+   * Retrieves an access token for the default audience and scope of the client.
+   *
+   * This is the legacy form, kept for backwards compatibility. Prefer the options form below.
+   *
+   * @param storeOptions Optional options used to pass to the Transaction and State Store.
+   * @returns The Token Set.
+   *
+   * @category Access Tokens
+   */
   public async getAccessToken(storeOptions?: TStoreOptions): Promise<TokenSet>;
+  /**
+   * Retrieves an access token, optionally for a specific audience and scope.
+   *
+   * Returns a cached token when it is still valid, otherwise refreshes it with the refresh token of the session.
+   *
+   * @param options The audience and scope to request.
+   * @param storeOptions Optional options used to pass to the Transaction and State Store.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch). Not used when the token
+   * comes from the cache.
+   * @returns The Token Set.
+   *
+   * @category Access Tokens
+   */
   public async getAccessToken(options: GetAccessTokenOptions, storeOptions?: TStoreOptions, requestOptions?: RequestOptions): Promise<TokenSet>;
   /**
    * Retrieves the access token from the store, or calls Auth0 when the access token is expired and a refresh token is available in the store.
@@ -1629,7 +1685,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * audience and scope combination.
    *
    * When `options.fullResponse` is `true`, the method returns an {@link ApiResponse} envelope containing both
-   * the token set and the raw {@link Response} from the token endpoint. The cache is bypassed in this case,
+   * the token set and the raw `Response` from the token endpoint. The cache is bypassed in this case,
    * forcing a refresh-token call even when a valid cached token exists, because the `Response` can only be
    * produced by a live HTTP call.
    *
@@ -2360,7 +2416,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {MissingRequiredArgumentError} When `targetLoginUrl` is missing or blank.
    * @throws {InvalidConfigurationError} When `targetLoginUrl` is not an absolute URL, or does not use `https:` (except for loopback hosts).
    *
-   * @returns A {@link URL} with the STT (and optional organization) as query parameters.
+   * @returns A `URL` with the STT (and optional organization) as query parameters.
    *
    * @category Token Exchange
    */

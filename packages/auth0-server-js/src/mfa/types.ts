@@ -3,6 +3,8 @@ import type { AuthClient } from '@auth0/auth0-auth-js';
 
 /**
  * Response from a successful MFA verification.
+ *
+ * @category MFA
  */
 export interface MfaVerifyResponse {
   /** The access token */

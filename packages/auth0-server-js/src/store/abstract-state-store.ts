@@ -7,6 +7,9 @@ import { AbstractStore } from './abstract-store.js';
  * @category Session Stores & Cookies
  */
 export abstract class AbstractStateStore<TStoreOptions = unknown> extends AbstractStore<StateData, TStoreOptions> implements StateStore<TStoreOptions> {
+  /**
+   * @param options The secret(s) used for encryption.
+   */
   constructor(options: EncryptedStoreOptions) {
     super(options);
   }

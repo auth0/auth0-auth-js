@@ -31,6 +31,8 @@ export type {
  * Options for `passkey.startSignup()` and `passkey.register()`: at least one of `email`, `phoneNumber` or
  * `username`, and optionally `name`, `givenName`, `familyName`, `nickname`, `picture`, `userMetadata`,
  * `realm`, `organization` and `deliveryMethod`.
+ *
+ * @category Passkeys
  */
 export type PasskeyRegisterOptions = PasskeySignupChallengeOptions;
 
@@ -38,6 +40,7 @@ export type PasskeyRegisterOptions = PasskeySignupChallengeOptions;
  * Result of `passkey.register()`.
  *
  * @interface
+ * @category Passkeys
  */
 export type PasskeyRegisterResponse = PasskeySignupChallengeResponse;
 
@@ -45,6 +48,7 @@ export type PasskeyRegisterResponse = PasskeySignupChallengeResponse;
  * Options for `passkey.startLogin()` and `passkey.challenge()`.
  *
  * @interface
+ * @category Passkeys
  */
 export type PasskeyChallengeOptions = PasskeyLoginChallengeOptions;
 
@@ -52,6 +56,7 @@ export type PasskeyChallengeOptions = PasskeyLoginChallengeOptions;
  * Result of `passkey.challenge()`.
  *
  * @interface
+ * @category Passkeys
  */
 export type PasskeyChallengeResponse = PasskeyLoginChallengeResponse;
 
@@ -59,6 +64,7 @@ export type PasskeyChallengeResponse = PasskeyLoginChallengeResponse;
  * Options for `passkey.getToken()`.
  *
  * @interface
+ * @category Passkeys
  */
 export type PasskeyGetTokenOptions = GetTokenByPasskeyOptions;
 
@@ -83,13 +89,42 @@ export type DomainResolver<TStoreOptions> = (context?: TStoreOptions) => Promise
 
 export type { TelemetryConfig } from '@auth0/auth0-auth-js';
 
-/** @category Configuration */
+/**
+ * Options for creating a {@link ServerClient}.
+ *
+ * `domain`, `clientId` and `transactionStore` are required. Add a `clientSecret` or a
+ * `clientAssertionSigningKey` to authenticate the client, and a `stateStore` to keep user sessions.
+ *
+ * @category Configuration
+ */
 export interface ServerClientOptions<TStoreOptions = unknown> {
+  /**
+   * The Auth0 domain of your tenant or custom domain, for example `example.us.auth0.com`, without protocol.
+   * Pass a {@link DomainResolver} to resolve the domain per request, for multiple custom domains.
+   */
   domain: string | DomainResolver<TStoreOptions>;
+  /**
+   * The client ID of your Auth0 application.
+   */
   clientId: string;
+  /**
+   * The client secret of your Auth0 application. Use it, or `clientAssertionSigningKey`, to authenticate
+   * the client at the token endpoint.
+   */
   clientSecret?: string;
+  /**
+   * The private key used to sign the client assertion for `private_key_jwt` client authentication.
+   * Use it instead of `clientSecret`.
+   */
   clientAssertionSigningKey?: string | CryptoKey;
+  /**
+   * The algorithm used to sign the client assertion, for example `RS256`. Used with `clientAssertionSigningKey`.
+   */
   clientAssertionSigningAlg?: string;
+  /**
+   * Default authorization parameters, such as `audience`, `scope` and `redirect_uri`, sent with every login.
+   * Parameters passed to a single login override these.
+   */
   authorizationParams?: AuthorizationParameters;
   /**
    * Default organization for all interactive login flows from this client.
@@ -97,8 +132,22 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * A per-login value in {@link StartInteractiveLoginOptions} overrides this.
    */
   organization?: string;
+  /**
+   * Options for caching the OpenID Connect discovery document and JWKS.
+   */
   discoveryCache?: DiscoveryCacheOptions;
+  /**
+   * Identifier (and cookie name, for cookie-backed stores) under which the login transaction is kept
+   * between the redirect to Auth0 and the callback.
+   *
+   * @default '__a0_tx'
+   */
   transactionIdentifier?: string;
+  /**
+   * Identifier (and cookie name, for cookie-backed stores) under which the user session is kept.
+   *
+   * @default '__a0_session'
+   */
   stateIdentifier?: string;
   /**
    * When `true`, each interactive login and passwordless magic link keeps its transaction under
@@ -137,6 +186,10 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * Optional, custom Fetch implementation to use.
    */
   customFetch?: typeof fetch;
+  /**
+   * The store for login transactions, which live from the redirect to Auth0 until the callback.
+   * Use {@link CookieTransactionStore} for the cookie-backed default.
+   */
   transactionStore: TransactionStore<TStoreOptions>;
   /**
    * The state store for persisting session state. Required for non-Enterprise Connect mode.
@@ -211,16 +264,33 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
   enterpriseConnect?: true;
 }
 
+/**
+ * The claims of the logged-in user, taken from the ID token.
+ *
+ * Besides the standard claims below, it carries any other claim of the ID token, including custom claims.
+ *
+ * @category Session
+ */
 export interface UserClaims {
+  /** The unique identifier of the user, as issued by Auth0. */
   sub: string;
+  /** The full name of the user. */
   name?: string;
+  /** The nickname of the user. */
   nickname?: string;
+  /** The given (first) name of the user. */
   given_name?: string;
+  /** The family (last) name of the user. */
   family_name?: string;
+  /** The URL of the profile picture of the user. */
   picture?: string;
+  /** The email address of the user. */
   email?: string;
+  /** Whether the email address of the user has been verified. */
   email_verified?: boolean;
+  /** The ID of the organization the user logged in to, when the login used an organization. */
   org_id?: string;
+  /** The name of the organization the user logged in to, when the login used an organization. */
   org_name?: string;
 
   /**
@@ -233,9 +303,23 @@ export interface UserClaims {
   [key: string]: unknown;
 }
 
+/**
+ * Parameters sent to Auth0's `/authorize` endpoint. Any other parameter you add is sent as is.
+ *
+ * @category Login & Logout
+ */
 export interface AuthorizationParameters {
+  /**
+   * The space-separated scopes to request, for example `openid profile email offline_access`.
+   */
   scope?: string;
+  /**
+   * The identifier of the API the access token is for.
+   */
   audience?: string;
+  /**
+   * The URL Auth0 redirects back to after login. Must be one of the application's Allowed Callback URLs.
+   */
   redirect_uri?: string;
   /**
    * The organization to log the user into. Prefer the first-class `organization`
@@ -269,18 +353,38 @@ export interface AuthorizationParameters {
   [key: string]: unknown;
 }
 
+/**
+ * An access token for an API, with the audience, scope and expiry it was issued for.
+ *
+ * @category Access Tokens
+ */
 export interface TokenSet {
+  /** The identifier of the API the access token is for. */
   audience: string;
+  /** The access token. */
   accessToken: string;
+  /** The space-separated scopes the access token was granted, if any. */
   scope: string | undefined;
+  /** Unix timestamp (seconds) at which the access token expires. */
   expiresAt: number;
 }
 
+/**
+ * An access token issued for a connection of the user, such as a social or enterprise connection,
+ * with the connection it was issued for.
+ *
+ * @category Access Tokens
+ */
 export interface ConnectionTokenSet {
+  /** The access token for the connection. */
   accessToken: string;
+  /** The space-separated scopes the access token was granted, if any. */
   scope: string | undefined;
+  /** Unix timestamp (seconds) at which the access token expires. */
   expiresAt: number;
+  /** The name of the connection the access token is for. */
   connection: string;
+  /** The login hint the access token was requested with, if any. */
   loginHint?: string;
 }
 
@@ -290,6 +394,8 @@ export interface ConnectionTokenSet {
  * Auth0 may grant fewer scopes than requested for an anonymous caller. `scope` is what
  * was actually granted — always check it before using the token. `requestedScope` is
  * an internal cache key and is not meaningful to application code.
+ *
+ * @category Anonymous Sessions
  */
 export interface AnonymousTokenSet extends TokenSet {
   /**
@@ -307,6 +413,8 @@ export interface AnonymousTokenSet extends TokenSet {
  * bearer credential for the anonymous identity and is kept inside the SDK's anonymous
  * store, in the same way the refresh token of a user session is never handed to
  * application code by `getAccessToken()`.
+ *
+ * @category Anonymous Sessions
  */
 export interface AnonymousSessionData {
   /**
@@ -360,6 +468,8 @@ export interface AnonymousSessionData {
 /**
  * The anonymous session as persisted by an {@link AnonymousStore}. Adds the session
  * token, which never leaves the SDK.
+ *
+ * @category Anonymous Sessions
  */
 export interface AnonymousStateData extends AnonymousSessionData {
   /**
@@ -369,21 +479,47 @@ export interface AnonymousStateData extends AnonymousSessionData {
   sessionToken: string;
 }
 
+/**
+ * Bookkeeping the SDK keeps next to the session, never handed to application code by `getSession()`.
+ *
+ * @category Session
+ */
 export interface InternalStateData {
+  /** The ID of the session, taken from the `sid` claim of the ID token. */
   sid: string;
+  /** Unix timestamp (seconds) at which the session was created. */
   createdAt: number;
 }
 
+/**
+ * The session as persisted by a {@link StateStore}: the {@link SessionData} plus the internal bookkeeping.
+ *
+ * @category Session
+ */
 export interface StateData extends SessionData {
+  /** The internal bookkeeping of the SDK, such as the session ID and its creation time. */
   internal: InternalStateData;
 }
 
+/**
+ * The session of a logged-in user, as returned by `getSession()`.
+ *
+ * It never carries the internal bookkeeping of the SDK. See {@link StateData} for what the store persists.
+ *
+ * @category Session
+ */
 export interface SessionData {
+  /** The claims of the logged-in user, or `undefined` when the session has none. */
   user: UserClaims | undefined;
+  /** The ID token of the user, if it was kept. */
   idToken: string | undefined;
+  /** The refresh token of the user, if one was issued, for example with the `offline_access` scope. */
   refreshToken: string | undefined;
+  /** The access tokens held for this session, one per audience and scope. */
   tokenSets: TokenSet[];
+  /** The access tokens held for this session for connections, such as social connections. */
   connectionTokenSets?: ConnectionTokenSet[];
+  /** The Auth0 domain the session was created against, which keeps a session from being reused across domains. */
   domain?: string;
   /**
    * IPSIE SL1 `session_expiry` ceiling for this session, as an absolute Unix timestamp in
@@ -397,7 +533,14 @@ export interface SessionData {
   [key: string]: unknown;
 }
 
+/**
+ * The state kept for a login or other flow between the request that starts it and the request that
+ * completes it. See {@link TransactionStore}.
+ *
+ * @category Session Stores & Cookies
+ */
 export interface TransactionData {
+  /** The audience of the access token requested by the flow, if any. */
   audience?: string;
   /**
    * PKCE code verifier for interactive (authorization-code) logins. Optional because
@@ -405,6 +548,7 @@ export interface TransactionData {
    * challenge, so they persist no verifier.
    */
   codeVerifier?: string;
+  /** The Auth0 domain the flow was started against. */
   domain?: string;
   /**
    * The organization requested at login, carried across the redirect so the
@@ -430,12 +574,37 @@ export interface TransactionData {
   [key: string]: unknown;
 }
 
-/** @category Session Stores & Cookies */
+/**
+ * The base contract of every store: save, read and remove one entry by identifier.
+ *
+ * @category Session Stores & Cookies
+ */
 export interface AbstractDataStore<TData, TStoreOptions = unknown> {
+  /**
+   * Saves the entry under `identifier`, replacing an existing one.
+   *
+   * @param identifier The key of the entry, which is the cookie name for cookie-backed stores.
+   * @param state The data to save.
+   * @param removeIfExists Whether to remove an existing entry with the same identifier first.
+   * @param options Framework-specific options, for example the request and response objects.
+   */
   set(identifier: string, state: TData, removeIfExists?: boolean, options?: TStoreOptions): Promise<void>;
 
+  /**
+   * Reads the entry saved under `identifier`.
+   *
+   * @param identifier The key of the entry.
+   * @param options Framework-specific options, for example the request and response objects.
+   * @returns The entry, or `undefined` when there is none.
+   */
   get(identifier: string, options?: TStoreOptions): Promise<TData | undefined>;
 
+  /**
+   * Removes the entry saved under `identifier`.
+   *
+   * @param identifier The key of the entry.
+   * @param options Framework-specific options, for example the request and response objects.
+   */
   delete(identifier: string, options?: TStoreOptions): Promise<void>;
 }
 
@@ -444,11 +613,24 @@ export interface AbstractDataStore<TData, TStoreOptions = unknown> {
  *
  * `iss` is optional for backward compatibility, but is included by resolver-mode
  * implementations to disambiguate sessions across multiple issuers/domains.
+ *
+ * @category Backchannel Logout
  */
 export type LogoutTokenClaims = { sub?: string; sid?: string; iss?: string };
 
-/** @category Session Stores & Cookies */
+/**
+ * Store for user sessions. Use {@link StatelessStateStore} for the cookie-backed default or
+ * {@link StatefulStateStore} to keep sessions in your own backend.
+ *
+ * @category Session Stores & Cookies
+ */
 export interface StateStore<TStoreOptions = unknown> extends AbstractDataStore<StateData, TStoreOptions> {
+  /**
+   * Removes the sessions that match the claims of a Backchannel Logout token.
+   *
+   * @param claims The `sub`, `sid` and `iss` claims of the logout token.
+   * @param options Framework-specific options, for example the request and response objects.
+   */
   deleteByLogoutToken(claims: LogoutTokenClaims, options?: TStoreOptions): Promise<void>;
 }
 
@@ -489,13 +671,17 @@ export interface TransactionStore<TStoreOptions = unknown> extends AbstractDataS
  * Use {@link StatelessAnonymousStore} for the cookie-backed default, or implement this
  * interface to keep anonymous sessions in your own backend.
  *
- * @category Session Stores & Cookies
+ * @category Anonymous Sessions
  */
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface AnonymousStore<TStoreOptions = unknown>
   extends AbstractDataStore<AnonymousStateData, TStoreOptions> {}
 
-/** @category Configuration */
+/**
+ * Options for the stores that encrypt what they keep.
+ *
+ * @category Session Stores & Cookies
+ */
 export interface EncryptedStoreOptions {
   /**
    * The secret(s) to use for encryption and decryption. Can be a single string or an array of strings for secret rotation support.
@@ -504,9 +690,25 @@ export interface EncryptedStoreOptions {
   secret: string | string[];
 }
 
+/**
+ * Options for `ServerClient.startInteractiveLogin()`.
+ *
+ * @category Login & Logout
+ */
 export interface StartInteractiveLoginOptions<TAppState = unknown> {
+  /**
+   * Whether to use Pushed Authorization Requests (PAR), which send the authorization parameters to Auth0
+   * in a back-channel request instead of the browser URL.
+   */
   pushedAuthorizationRequests?: boolean;
+  /**
+   * Application state to keep across the login redirect. It is returned by `completeInteractiveLogin()`,
+   * so you can, for example, send the user back to the page they came from.
+   */
   appState?: TAppState;
+  /**
+   * Authorization parameters for this login. They override the ones set on the client.
+   */
   authorizationParams?: AuthorizationParameters;
   /**
    * The organization to log the user into. Overrides the client-level
@@ -522,39 +724,72 @@ export interface StartInteractiveLoginOptions<TAppState = unknown> {
   invitation?: string;
 }
 
+/**
+ * Options for `ServerClient.loginBackchannel()`, which logs a user in with Client-Initiated Backchannel
+ * Authentication (CIBA).
+ *
+ * @category Login & Logout
+ */
 export interface LoginBackchannelOptions {
+  /**
+   * A human-readable message shown on the user's device, so the user can tell the request apart from others.
+   */
   bindingMessage: string;
+  /**
+   * Identifies the user to authenticate.
+   */
   loginHint: {
+    /** The user ID (`sub`) of the user. */
     sub: string;
   };
+  /**
+   * Authorization parameters for this login, such as `audience` and `scope`.
+   */
   authorizationParams?: AuthorizationParameters;
 }
 
+/**
+ * Result of `ServerClient.loginBackchannel()`.
+ *
+ * @category Login & Logout
+ */
 export interface LoginBackchannelResult {
+  /**
+   * The authorization details granted to the application, when Rich Authorization Requests were used.
+   */
   authorizationDetails?: AuthorizationDetails[];
 }
 
 /**
  *  Result of completing a passkey authentication flow (signup or login).
+ *
+ * @category Passkeys
  */
 export interface PasskeyGetTokenResult {
+  /** The authorization details granted to the application, when Rich Authorization Requests were used. */
   authorizationDetails?: AuthorizationDetails[];
 }
 
 /**
  * An identifier that Auth0 can ask the user to verify with a one-time code during passkey signup,
  * as listed in `verificationRequired`. The phone identifier is `'phone'`, not `'phoneNumber'`.
+ *
+ * @category Passkeys
  */
 export type PasskeyVerificationIdentifier = NonNullable<PasskeySignupChallengeResponse['verificationRequired']>[number];
 
 /**
  * How Auth0 delivers the one-time code for the phone number during passkey signup: `'text'` (SMS) or `'voice'`.
+ *
+ * @category Passkeys
  */
 export type PasskeyDeliveryMethod = NonNullable<PasskeySignupChallengeOptions['deliveryMethod']>;
 
 /**
  * The one-time codes the user entered during passkey signup, keyed by identifier, for example
  * `{ email: '123456' }`. Pass them to `passkey.complete()` or `passkey.getToken()` as `verification`.
+ *
+ * @category Passkeys
  */
 export type PasskeyVerificationCodes = NonNullable<GetTokenByPasskeyOptions['verification']>;
 
@@ -563,6 +798,7 @@ export type PasskeyVerificationCodes = NonNullable<GetTokenByPasskeyOptions['ver
  * The `authSession` stays in the transaction store.
  *
  * @interface
+ * @category Passkeys
  */
 export type PasskeyStartSignupResult = Omit<PasskeySignupChallengeResponse, 'authSession'>;
 
@@ -571,6 +807,7 @@ export type PasskeyStartSignupResult = Omit<PasskeySignupChallengeResponse, 'aut
  * The `authSession` stays in the transaction store.
  *
  * @interface
+ * @category Passkeys
  */
 export type PasskeyStartLoginResult = Omit<PasskeyLoginChallengeResponse, 'authSession'>;
 
@@ -579,13 +816,16 @@ export type PasskeyStartLoginResult = Omit<PasskeyLoginChallengeResponse, 'authS
  * transaction stored by `passkey.startSignup()` or `passkey.startLogin()`.
  *
  * @interface
+ * @category Passkeys
  */
 export type PasskeyCompleteOptions = Pick<GetTokenByPasskeyOptions, 'credential' | 'verification' | 'scope' | 'audience'>;
 
 /**
  * Options for starting an email passwordless flow by sending a one-time code (OTP).
  *
- * Complete it with {@link ServerClient#loginWithPasswordless}.
+ * Complete it with {@link ServerClient.completePasswordless}.
+ *
+ * @category Passwordless
  */
 export interface StartPasswordlessEmailCodeOptions {
   /** Discriminator: email connection. */
@@ -606,6 +846,8 @@ export interface StartPasswordlessEmailCodeOptions {
  * The SDK generates and persists an anti-forgery `state`, sends the link, and validates
  * `state` on the callback. No PKCE is used. Complete it with
  * {@link ServerClient#completePasswordlessMagicLink}.
+ *
+ * @category Passwordless
  */
 export interface StartPasswordlessEmailLinkOptions {
   /** Discriminator: email connection. */
@@ -641,7 +883,9 @@ export interface StartPasswordlessEmailLinkOptions {
 /**
  * Options for starting an SMS passwordless flow (one-time code only; SMS has no magic link).
  *
- * Complete it with {@link ServerClient#loginWithPasswordless}.
+ * Complete it with {@link ServerClient.completePasswordless}.
+ *
+ * @category Passwordless
  */
 export interface StartPasswordlessSmsOptions {
   /** Discriminator: sms connection. */
@@ -661,6 +905,8 @@ export interface StartPasswordlessSmsOptions {
  * - `{ connection: 'email', send?: 'code' }` — email OTP (default)
  * - `{ connection: 'email', send: 'link', redirectUri }` — email magic link
  * - `{ connection: 'sms' }` — SMS OTP
+ *
+ * @category Passwordless
  */
 export type StartPasswordlessOptions =
   | StartPasswordlessEmailCodeOptions
@@ -669,6 +915,8 @@ export type StartPasswordlessOptions =
 
 /**
  * Options for completing an email passwordless OTP login and establishing a session.
+ *
+ * @category Passwordless
  */
 export interface CompletePasswordlessEmailOptions {
   /** Discriminator: email connection. */
@@ -677,11 +925,14 @@ export interface CompletePasswordlessEmailOptions {
   email: string;
   /** The one-time code entered by the user. */
   verificationCode: string;
+  /** Authorization parameters for this login. They override the ones set on the client. */
   authorizationParams?: AuthorizationParameters;
 }
 
 /**
  * Options for completing an SMS passwordless OTP login and establishing a session.
+ *
+ * @category Passwordless
  */
 export interface CompletePasswordlessSmsOptions {
   /** Discriminator: sms connection. */
@@ -690,12 +941,15 @@ export interface CompletePasswordlessSmsOptions {
   phoneNumber: string;
   /** The one-time code entered by the user. */
   verificationCode: string;
+  /** Authorization parameters for this login. They override the ones set on the client. */
   authorizationParams?: AuthorizationParameters;
 }
 
 /**
  * Options for completing a passwordless OTP login. Discriminated on `connection` to mirror the
  * `@auth0/nextjs-auth0` `passwordless.verify()` surface.
+ *
+ * @category Passwordless
  */
 export type CompletePasswordlessOptions =
   | CompletePasswordlessEmailOptions
@@ -704,19 +958,31 @@ export type CompletePasswordlessOptions =
 /**
  * Result of a passwordless login (OTP or magic link). The session is persisted to the state
  * store; `authorizationDetails` is included when Rich Authorization Requests (RAR) were used.
+ *
+ * @category Passwordless
  */
 export interface CompletePasswordlessResult {
+  /** The authorization details granted to the application, when Rich Authorization Requests were used. */
   authorizationDetails?: AuthorizationDetails[];
 }
 
+/**
+ * Options for `ServerClient.getAccessTokenForConnection()`.
+ *
+ * @category Access Tokens
+ */
 export interface AccessTokenForConnectionOptions {
+  /** The name of the connection to get an access token for, for example `google-oauth2`. */
   connection: string;
+  /** A login hint that selects the account of the connection, when the user has linked several. */
   loginHint?: string;
 }
 
 /**
  * Options for retrieving an access token with MRRT support.
  * Allows requesting tokens for specific audiences and scopes at runtime.
+ *
+ * @category Access Tokens
  */
 export interface GetAccessTokenOptions {
   /**
@@ -735,6 +1001,11 @@ export interface GetAccessTokenOptions {
   scope?: string;
 }
 
+/**
+ * Options for `ServerClient.revokeRefreshToken()`.
+ *
+ * @category Access Tokens
+ */
 export interface RevokeRefreshTokenOptions {
   /**
    * Explicitly provide a refresh token to revoke.
@@ -747,6 +1018,8 @@ export interface RevokeRefreshTokenOptions {
  * Options for `ServerClient.logout()`: `returnTo`, plus the optional `federated`, `hint`, `state` and `strategy`.
  * `state` and `strategy` work as in `BuildLogoutUrlOptions` from `@auth0/auth0-auth-js`. The SDK takes the hint from
  * the session, so `idTokenHint` and `logoutHint` can't be passed; choose which one it sends with `hint`.
+ *
+ * @category Login & Logout
  */
 export interface LogoutOptions extends Pick<BuildLogoutUrlOptions, 'returnTo' | 'state' | 'strategy'> {
   /**
@@ -784,6 +1057,11 @@ export interface LogoutOptions extends Pick<BuildLogoutUrlOptions, 'returnTo' | 
   hint?: 'id_token_hint' | 'logout_hint' | 'none';
 }
 
+/**
+ * Options for `ServerClient.startEnterpriseLogin()`, which starts a login for an Enterprise Connect user.
+ *
+ * @category Login & Logout
+ */
 export interface StartEnterpriseLoginOptions {
   /**
    * The user's email address. The domain part is used for WebFinger discovery
@@ -804,20 +1082,41 @@ export interface StartEnterpriseLoginOptions {
   authorizationParams?: AuthorizationParameters;
 }
 
+/**
+ * Options for `ServerClient.startLinkUser()`, which links an account of another connection to the user.
+ *
+ * @category Account Linking
+ */
 export interface StartLinkUserOptions<TAppState = unknown> {
+  /** The name of the connection of the account to link. */
   connection: string;
+  /** The scopes to request from the connection of the account to link. */
   connectionScope: string;
+  /** Application state to keep across the redirect. It is returned when the flow completes. */
   appState?: TAppState;
+  /** Authorization parameters for this request. They override the ones set on the client. */
   authorizationParams?: AuthorizationParameters;
 }
 
+/**
+ * Options for `ServerClient.startUnlinkUser()`, which unlinks an account of another connection from the user.
+ *
+ * @category Account Linking
+ */
 export interface StartUnlinkUserOptions<TAppState = unknown> {
+  /** The name of the connection of the account to unlink. */
   connection: string;
+  /** Application state to keep across the redirect. It is returned when the flow completes. */
   appState?: TAppState;
+  /** Authorization parameters for this request. They override the ones set on the client. */
   authorizationParams?: AuthorizationParameters;
 }
 
-/** @category Configuration */
+/**
+ * Settings for how long a session lasts and how its cookie is set. Used by the session stores.
+ *
+ * @category Configuration
+ */
 export interface SessionConfiguration {
   /**
    * A boolean indicating whether rolling sessions should be used or not.
@@ -851,11 +1150,39 @@ export interface SessionConfiguration {
   cookie?: SessionCookieOptions;
 }
 
-/** @category Session Stores & Cookies */
+/**
+ * The storage backend of a {@link StatefulStateStore}: keeps sessions in your own database or cache, keyed by
+ * session identifier.
+ *
+ * @category Session Stores & Cookies
+ */
 export interface SessionStore<TStoreOptions> {
+  /**
+   * Removes the session saved under `identifier`.
+   *
+   * @param identifier The identifier of the session.
+   */
   delete(identifier: string): Promise<void>;
+  /**
+   * Saves the session under `identifier`, replacing an existing one. It must renew the expiry of the session.
+   *
+   * @param identifier The identifier of the session.
+   * @param stateData The session to save.
+   */
   set(identifier: string, stateData: StateData): Promise<void>;
+  /**
+   * Reads the session saved under `identifier`.
+   *
+   * @param identifier The identifier of the session.
+   * @returns The session, or `undefined` when there is none.
+   */
   get(identifier: string): Promise<StateData | undefined>;
+  /**
+   * Removes the sessions that match the claims of a Backchannel Logout token.
+   *
+   * @param claims The `sub`, `sid` and `iss` claims of the logout token.
+   * @param options Framework-specific options, for example the request and response objects.
+   */
   deleteByLogoutToken(claims: LogoutTokenClaims, options?: TStoreOptions | undefined): Promise<void>;
   /**
    * Atomic check-and-update: write `stateData` only when a row for `identifier` already exists.
@@ -882,6 +1209,10 @@ export interface SessionStore<TStoreOptions> {
    * When omitted, the SDK reads the row with `get()` and writes it with `set()` only if it is still
    * there. That skips the write when the logout came before the read. The two calls are not atomic,
    * so a logout that lands between them can still be undone.
+   *
+   * @param identifier The identifier of the session.
+   * @param stateData The session to save.
+   * @returns `true` when an existing session was updated, `false` when there is none.
    */
   update?(identifier: string, stateData: StateData): Promise<boolean>;
 }
@@ -893,6 +1224,7 @@ export interface SessionStore<TStoreOptions> {
  * also used to key the token set stored in the session.
  *
  * @see {@link https://www.rfc-editor.org/rfc/rfc8693 RFC 8693: OAuth 2.0 Token Exchange}
+ * @category Token Exchange
  */
 export type LoginWithCustomTokenExchangeOptions = ExchangeProfileOptions;
 
@@ -903,11 +1235,14 @@ export type LoginWithCustomTokenExchangeOptions = ExchangeProfileOptions;
  * to establish a user session (e.g. impersonation, service-to-service delegation).
  *
  * @see {@link https://www.rfc-editor.org/rfc/rfc8693 RFC 8693: OAuth 2.0 Token Exchange}
+ * @category Token Exchange
  */
 export type CustomTokenExchangeOptions = ExchangeProfileOptions;
 
 /**
  * Result of a successful custom token exchange with session persistence.
+ *
+ * @category Token Exchange
  */
 export interface LoginWithCustomTokenExchangeResult {
   /**
@@ -922,6 +1257,8 @@ export interface LoginWithCustomTokenExchangeResult {
  * Supplying this overrides the default behaviour of sourcing the actor from the
  * current agent session's ID token. The session is not read at all when this is
  * given, so it also works where there is no logged-in agent.
+ *
+ * @category Token Exchange
  */
 export interface SessionTransferActor {
   /**
@@ -951,6 +1288,7 @@ export interface SessionTransferActor {
  * which customer to impersonate, validated only by your Action.
  *
  * @see {@link https://www.rfc-editor.org/rfc/rfc8693 RFC 8693: OAuth 2.0 Token Exchange}
+ * @category Token Exchange
  */
 export interface RequestSessionTransferTokenOptions {
   /**
@@ -999,6 +1337,8 @@ export interface RequestSessionTransferTokenOptions {
 
 /**
  * Options for {@link ServerClient.buildSessionTransferRedirect}.
+ *
+ * @category Token Exchange
  */
 export interface BuildSessionTransferRedirectOptions {
   /**
@@ -1017,6 +1357,8 @@ export interface BuildSessionTransferRedirectOptions {
  * {@link ServerClient.buildSessionTransferRedirect} and do not decode, cache, or persist
  * it. The `act` claim is deliberately not on this result — it only appears on the tokens
  * of the session established after the STT is redeemed at `/authorize`.
+ *
+ * @category Token Exchange
  */
 export interface SessionTransferTokenResult {
   /**
@@ -1044,7 +1386,11 @@ export interface SessionTransferTokenResult {
   scope?: string;
 }
 
-/** @category Configuration */
+/**
+ * Attributes of the session cookie.
+ *
+ * @category Session Stores & Cookies
+ */
 export interface SessionCookieOptions {
   /**
    * The name of the session cookie.

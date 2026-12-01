@@ -89,7 +89,7 @@ export class PasswordlessClient {
    *
    * @param options - Send options. Omit `send` (or pass `send: 'code'`) to send a code;
    *   pass `send: 'link'` with `authParams` to send a magic link. Pass `fullResponse: true`
-   *   to receive an {@link ApiResponse}`<void>` envelope exposing the raw HTTP {@link Response}.
+   *   to receive an {@link ApiResponse}`<void>` envelope exposing the raw HTTP `Response`.
    * @throws {PasswordlessStartError} When the request fails or the server returns a non-2xx response.
    * @throws {MissingClientAuthError} When no client authentication method is configured.
    *
@@ -136,7 +136,7 @@ export class PasswordlessClient {
    *
    * @param options - Send options. `phoneNumber` must be in E.164 format (e.g. `+14155550100`).
    *   Pass `fullResponse: true` to receive an {@link ApiResponse}`<void>` envelope exposing the
-   *   raw HTTP {@link Response}.
+   *   raw HTTP `Response`.
    * @throws {PasswordlessStartError} When the phone number is invalid, the request fails,
    *   or the server returns a non-2xx response.
    * @throws {MissingClientAuthError} When no client authentication method is configured.

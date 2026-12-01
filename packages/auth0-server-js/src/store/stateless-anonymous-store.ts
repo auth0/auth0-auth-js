@@ -10,7 +10,7 @@ import type { CookieHandler, CookieSerializeOptions } from './cookie-handler.js'
  * {@link StatelessAnonymousStoreOptions.sessionTokenLifetime} when your tenant is configured
  * differently.
  *
- * @category Configuration
+ * @category Anonymous Sessions
  */
 export const DEFAULT_ANONYMOUS_SESSION_LIFETIME = 60 * 60 * 24 * 30;
 
@@ -27,7 +27,7 @@ const CHUNK_SIZE = 3072;
  * This is your application's own cookie on your own domain. It is not the `auth0_anon`
  * cookie, which Auth0 sets on the Auth0 domain and controls itself.
  *
- * @category Configuration
+ * @category Anonymous Sessions
  */
 export interface AnonymousCookieOptions {
   /**
@@ -51,7 +51,11 @@ export interface AnonymousCookieOptions {
   path?: string;
 }
 
-/** @category Configuration */
+/**
+ * Options for {@link StatelessAnonymousStore}.
+ *
+ * @category Anonymous Sessions
+ */
 export interface StatelessAnonymousStoreOptions extends EncryptedStoreOptions {
   /**
    * Lifetime of an anonymous session in seconds, used to work out the cookie's `Max-Age`.
@@ -92,13 +96,17 @@ export interface StatelessAnonymousStoreOptions extends EncryptedStoreOptions {
  * });
  * ```
  *
- * @category Session Stores & Cookies
+ * @category Anonymous Sessions
  */
 export class StatelessAnonymousStore<TStoreOptions> extends AbstractAnonymousStore<TStoreOptions> {
   readonly #cookieOptions: AnonymousCookieOptions | undefined;
   readonly #cookieHandler: CookieHandler<TStoreOptions>;
   readonly #sessionTokenLifetime: number;
 
+  /**
+   * @param options The secret(s) used for encryption and the lifetime of the anonymous session.
+   * @param cookieHandler Reads and writes cookies for the framework in use.
+   */
   constructor(options: StatelessAnonymousStoreOptions, cookieHandler: CookieHandler<TStoreOptions>) {
     super(options);
 

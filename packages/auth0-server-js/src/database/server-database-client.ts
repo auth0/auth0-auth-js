@@ -2,7 +2,12 @@ import type { ServerDatabaseClientOptions } from './types.js';
 import type { SignUpOptions, ChangePasswordOptions, SignUpResult } from '../types.js';
 import type { RequestOptions } from '@auth0/auth0-auth-js';
 
-/** @category Sub-clients */
+/**
+ * Sub-client for database connection operations, available as `serverClient.database`: sign-up and
+ * password reset. It does not read or change the session.
+ *
+ * @category Sub-clients
+ */
 export class ServerDatabaseClient<TStoreOptions = unknown> {
   readonly #options: ServerDatabaseClientOptions<TStoreOptions>;
 
@@ -22,6 +27,7 @@ export class ServerDatabaseClient<TStoreOptions = unknown> {
    *
    * @param options The signup options (email, password, connection, etc.).
    * @param storeOptions Optional options used to resolve the domain (resolver mode).
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    *
    * @throws {SignUpError} If there was an issue signing the user up.
    *
@@ -41,6 +47,7 @@ export class ServerDatabaseClient<TStoreOptions = unknown> {
    *
    * @param options The password change options (email, connection, organization, etc.).
    * @param storeOptions Optional options used to resolve the domain (resolver mode).
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    *
    * @throws {ChangePasswordError} If there was an issue requesting the password change.
    *

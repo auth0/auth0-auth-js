@@ -69,7 +69,7 @@ export interface AuthClientOptions {
 
 /**
  * Per-request options accepted as an optional trailing argument by every
- * network-performing method on {@link AuthClient} and its sub-clients
+ * network-performing method on `AuthClient` and its sub-clients
  * (`mfa`, `passkey`, `passwordless`, `database`).
  *
  * These apply to a single call only and never mutate the client's shared
@@ -88,7 +88,7 @@ export interface AuthClientOptions {
  */
 export interface RequestOptions {
   /**
-   * An {@link AbortSignal} to cancel the underlying HTTP request.
+   * An `AbortSignal` to cancel the underlying HTTP request.
    *
    * The signal is composed with (not substituted for) any signal the SDK's
    * transport already applies (openid-client sets its own timeout signal), so
@@ -152,6 +152,8 @@ export interface DiscoveryCacheOptions {
  * The exception is `scope`. Without one, the SDK sends its default, `openid profile email offline_access`, which
  * includes `offline_access`. Setting `scope` to `undefined` or `null` therefore does not leave it out, and in a call
  * it replaces the client's `scope` with that default.
+ *
+ * @category Login & Logout
  */
 export interface AuthorizationParameters {
   /**
@@ -814,6 +816,7 @@ export interface AuthorizationDetails {
  * behalf of the subject.
  *
  * @see {@link https://www.rfc-editor.org/rfc/rfc8693#section-4.1 RFC 8693 Section 4.1}
+ * @category Token Exchange
  */
 export interface ActClaim {
   /**
@@ -844,6 +847,8 @@ export interface IDTokenClaims extends IDToken {
  *
  * Contains all tokens and metadata returned from Auth0 token endpoints,
  * including standard OAuth 2.0 tokens and optional OIDC tokens.
+ *
+ * @category Token Exchange
  */
 export class TokenResponse {
   /**
@@ -986,18 +991,21 @@ export interface BackchannelAuthenticationOptions {
 
 /**
  * Envelope returned when a token method is called with `fullResponse: true`.
- * Contains the parsed token data alongside the raw HTTP {@link Response} from
+ * Contains the parsed token data alongside the raw HTTP `Response` from
  * the token endpoint, enabling callers to inspect status, headers, and body.
  *
- * The `response` field is a clone of the {@link Response} object the runtime
+ * The `response` field is a clone of the `Response` object the runtime
  * produced — so callers can read headers, clone the body, or check `ok` via
  * the native `Response` API.
  *
  * @see {@link FullResponseOption}
+ * @category Configuration
  */
 // Must stay in sync with @auth0/auth0-server-js types.ts ApiResponse<T> — same name chosen for Option-B rename-free evolution.
 export interface ApiResponse<T> {
+  /** The parsed token data. */
   data: T;
+  /** The raw HTTP response from the token endpoint. */
   response: Response;
 }
 
@@ -1015,17 +1023,21 @@ export interface ApiResponse<T> {
  *
  * **Performance consideration:** When `fullResponse: true` is requested and
  * a cached token is still valid, the cache is bypassed to force a token-endpoint
- * round-trip. The HTTP {@link Response} can only come from a live network call,
+ * round-trip. The HTTP `Response` can only come from a live network call,
  * so repeated calls with this flag on a hot cache will trigger repeated exchanges.
  *
  * @see {@link ApiResponse}
+ * @category Configuration
  */
 export interface FullResponseOption {
+  /** Set to `true` to get an {@link ApiResponse} envelope, with the raw HTTP response, instead of the bare result. */
   fullResponse?: true;
 }
 
 /**
  * Options for retrieving user information from the /userinfo endpoint.
+ *
+ * @category Session
  */
 export interface GetUserInfoOptions {
   /** The access token to send to the /userinfo endpoint. */
@@ -1049,30 +1061,52 @@ export interface GetUserInfoOptions {
  * The `sub` claim is always present (required by OIDC when `openid` scope is used).
  * All other standard claims are optional and presence depends on requested scopes and
  * user profile data.
+ *
+ * @category Session
  */
 export interface UserInfoResponse {
   // OIDC Required Claim
+  /** The unique identifier of the user. */
   sub: string;
 
   // OIDC Standard Optional Claims (scope-dependent)
+  /** The full name of the user. */
   name?: string;
+  /** The nickname of the user. */
   nickname?: string;
+  /** The email address of the user. */
   email?: string;
+  /** Whether the email address of the user has been verified. */
   email_verified?: boolean;
+  /** Unix timestamp (seconds) of the last update of the profile of the user. */
   updated_at?: number;
+  /** The given (first) name of the user. */
   given_name?: string;
+  /** The family (last) name of the user. */
   family_name?: string;
+  /** The middle name of the user. */
   middle_name?: string;
+  /** The preferred username of the user. */
   preferred_username?: string;
+  /** The URL of the profile page of the user. */
   profile?: string;
+  /** The URL of the profile picture of the user. */
   picture?: string;
+  /** The URL of the website of the user. */
   website?: string;
+  /** The gender of the user. */
   gender?: string;
+  /** The birthdate of the user, as `YYYY-MM-DD`. */
   birthdate?: string;
+  /** The time zone of the user, for example `Europe/Paris`. */
   zoneinfo?: string;
+  /** The locale of the user, for example `en-US`. */
   locale?: string;
+  /** The phone number of the user. */
   phone_number?: string;
+  /** Whether the phone number of the user has been verified. */
   phone_number_verified?: boolean;
+  /** The postal address of the user. */
   address?: {
     formatted?: string;
     street_address?: string;
