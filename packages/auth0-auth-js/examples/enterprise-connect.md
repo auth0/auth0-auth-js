@@ -46,6 +46,8 @@ To put a time limit on the WebFinger request, pass `httpTimeout` in milliseconds
 const federated = await isFederatedDomain('your-tenant.auth0.com', 'acmecorp.com', { httpTimeout: 5_000 });
 ```
 
+On runtimes without `AbortSignal.any` (Node before 18.17 or 20.3), the limit covers the time until the response headers arrive, not reading the body.
+
 ## Scheme Normalization
 
 The `auth0Domain` parameter accepts either a bare hostname or a URL with a scheme prefix. Any `https://` or `http://` prefix is stripped automatically, so all three of the following are equivalent:

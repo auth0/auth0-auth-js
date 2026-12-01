@@ -91,7 +91,8 @@ export function isValidHttpTimeout(value: unknown): value is number {
 /**
  * Wraps a `fetch` so every request is also aborted after `timeoutMs`. If the request already carries a
  * signal (for example one installed by openid-client or jose, or passed by the caller), the request aborts
- * when either fires. Works on runtimes without `AbortSignal.any`.
+ * when either fires. Works on runtimes without `AbortSignal.any`, but there the limit ends once the response
+ * headers arrive, so it does not cover reading the body.
  *
  * Each request gets its own limit; the time is not shared across a retry.
  *

@@ -4,7 +4,7 @@ import { setupServer } from 'msw/node';
 import { http, HttpResponse } from 'msw';
 import * as oidcClient from 'openid-client';
 import * as jose from 'jose';
-import { AuthClient } from './auth-client.js';
+import { AuthClient, openidClientTimeoutSeconds } from './auth-client.js';
 import * as requestFetch from './request-fetch.js';
 import { jwks } from './test-utils/tokens.js';
 
@@ -80,6 +80,32 @@ describe('httpTimeout - the fetch', () => {
   });
 });
 
+describe('openidClientTimeoutSeconds', () => {
+  test.each([
+    [1000, 1],
+    [1001, 2],
+    [1, 1],
+    [requestFetch.MAX_TIMER_MS, 2147483],
+    [Number.MAX_SAFE_INTEGER, 2147483],
+  ])('%s ms becomes %s s', (httpTimeout, seconds) => {
+    expect(openidClientTimeoutSeconds(httpTimeout)).toBe(seconds);
+  });
+
+  // An integer, so `AbortSignal.timeout(seconds * 1000)` accepts it; not below httpTimeout, so our own timer fires
+  // first, except above the largest timer.
+  test.each([1, 999, 1001, 1003, 1005, 45_000, 2147483001, requestFetch.MAX_TIMER_MS])(
+    'is an integer, not below httpTimeout, for %s',
+    (httpTimeout) => {
+      const seconds = openidClientTimeoutSeconds(httpTimeout);
+      expect(Number.isInteger(seconds)).toBe(true);
+      expect(timerFor(seconds)).toBeGreaterThanOrEqual(
+        Math.min(httpTimeout, Math.floor(requestFetch.MAX_TIMER_MS / 1000) * 1000)
+      );
+      expect(() => AbortSignal.timeout(timerFor(seconds))).not.toThrow();
+    }
+  );
+});
+
 describe('httpTimeout - limits of the underlying libraries', () => {
   test('discovery gets a limit that does not cut httpTimeout short, and is a valid timer', async () => {
     const timeoutDomain = nextDomain();
@@ -115,6 +141,23 @@ describe('httpTimeout - limits of the underlying libraries', () => {
     expect(timer).toBeGreaterThanOrEqual(45_000);
     expect(() => AbortSignal.timeout(timer)).not.toThrow();
   });
+
+  test.each([
+    [1000, 1],
+    [45_000, 45],
+    [1001, 2],
+  ])(
+    'discovery and the token request get the openid-client timeout derived from httpTimeout %s',
+    async (httpTimeout, seconds) => {
+      const timeoutDomain = nextDomain();
+      useDomain(timeoutDomain);
+
+      await makeClient(timeoutDomain, httpTimeout).getTokenByRefreshToken({ refreshToken: '<refresh_token>' });
+
+      expect(discoveryOptions().timeout).toBe(seconds);
+      expect(tokenRequestConfiguration().timeout).toBe(seconds);
+    }
+  );
 
   test('the token request configuration keeps the openid-client default when httpTimeout is not set', async () => {
     const timeoutDomain = nextDomain();
