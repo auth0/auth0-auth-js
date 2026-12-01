@@ -157,6 +157,14 @@ export interface DiscoveryCacheOptions {
   maxEntries?: number;
 }
 
+/**
+ * Parameters sent with the authorization request. A parameter set to `undefined` or `null` is not sent.
+ * Set in the parameters of a call, it also removes the value set in the client's `authorizationParams`.
+ *
+ * The exception is `scope`. Without one, the SDK sends its default, `openid profile email offline_access`, which
+ * includes `offline_access`. Setting `scope` to `undefined` or `null` therefore does not leave it out, and in a call
+ * it replaces the client's `scope` with that default.
+ */
 export interface AuthorizationParameters {
   /**
    * The scope to use for the authentication request.
@@ -194,6 +202,19 @@ export interface BuildAuthorizationUrlOptions {
    * Authorization Parameters to be sent with the authorization request.
    */
   authorizationParams?: AuthorizationParameters;
+  /**
+   * An optional anti-forgery `state` value to embed in the authorization request, as a check in
+   * addition to PKCE. Use an unpredictable value that is new for every login, for example
+   * `crypto.randomUUID()`, and keep it for the browser that started the login, together with the
+   * `codeVerifier`. A fixed or guessable `state` gives no protection. Auth0 sends it back on the
+   * callback; pass the same value as {@link TokenByCodeOptions.expectedState} to `getTokenByCode`,
+   * which then rejects a callback that carries another `state`.
+   *
+   * When both this and `authorizationParams.state` are set, this one is sent. When this is omitted or
+   * an empty string, it adds no `state`: a `state` in `authorizationParams` is then sent as is, and
+   * without one no `state` is sent and PKCE alone binds the callback to the request, as before.
+   */
+  state?: string;
 }
 
 export interface BuildAuthorizationUrlResult {
@@ -342,10 +363,13 @@ export interface TokenByPasswordOptions {
   /**
    * The realm to use for the authentication request.
    * 
-   * Specifies which database connection or identity provider to authenticate against
-   * when using the password-realm grant type. This is useful when your tenant has
-   * multiple database connections and you need to authenticate against a specific one
-   * instead of using the tenant's default directory.
+   * Specifies which database connection or identity provider to authenticate against.
+   * This is useful when your tenant has multiple database connections and you need to
+   * authenticate against a specific one instead of using the tenant's default directory.
+   *
+   * When set, the SDK sends the `http://auth0.com/oauth/grant-type/password-realm` grant type,
+   * so the application must have that grant type enabled. When omitted (or empty), the plain
+   * `password` grant type is sent and Auth0 authenticates against the tenant's default directory.
    * 
    * @see {@link https://auth0.com/docs/api/authentication/resource-owner-password-flow/get-token Resource Owner Password Flow}
    * @see {@link https://auth0.com/docs/authenticate/database-connections Database Connections}
@@ -431,6 +455,15 @@ export interface TokenByCodeOptions {
    * A mismatch (or a missing claim) throws {@link OrganizationValidationError}.
    */
   organization?: string;
+  /**
+   * The expected `state` value, originally generated and embedded in the authorization URL when
+   * login was started. When provided, it is validated against the `state` returned on the callback
+   * URL (anti-forgery binding). When omitted, `openid-client` expects no `state` on the response —
+   * this is the default and matches flows that send no `state`. If a `state` was sent on the
+   * request, this MUST be provided, or the exchange is rejected. An empty string counts as omitted,
+   * matching {@link BuildAuthorizationUrlOptions.state}, which sends no `state` for it.
+   */
+  expectedState?: string;
 }
 
 /**
@@ -730,6 +763,36 @@ export interface BuildLogoutUrlOptions {
    * Used by Enterprise Connect to terminate the enterprise IdP session.
    */
   federated?: boolean;
+  /**
+   * The user's ID token, sent as `id_token_hint`, so Auth0 can skip the logout confirmation prompt.
+   * Only send one that has a `sid` claim. With a hint, Auth0 ends the session without asking the user,
+   * so make sure only the user can trigger the route that redirects to this URL.
+   * Ignored for the `/v2/logout` endpoint.
+   *
+   * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
+   */
+  idTokenHint?: string;
+  /**
+   * The `sid` of the user's Auth0 session, sent as `logout_hint`. Use it instead of `idTokenHint` to
+   * keep the ID token out of the URL. Ignored for the `/v2/logout` endpoint.
+   *
+   * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
+   */
+  logoutHint?: string;
+  /**
+   * Opaque value returned by Auth0 to `returnTo` after logout. It is part of the URL, so don't put
+   * secrets in it. Ignored for the `/v2/logout` endpoint.
+   */
+  state?: string;
+  /**
+   * Which Auth0 logout endpoint to use.
+   * - `'auto'` (default): `end_session_endpoint` when the tenant offers it, else `/v2/logout`
+   * - `'oidc'`: always `end_session_endpoint`; throws `NotSupportedError` when the tenant does not offer it
+   * - `'v2'`: always `/v2/logout`
+   *
+   * Any other value is treated as `'auto'`.
+   */
+  strategy?: 'auto' | 'oidc' | 'v2';
 }
 
 export interface VerifyLogoutTokenOptions {

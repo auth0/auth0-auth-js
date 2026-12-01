@@ -23,7 +23,7 @@ import {
   TokenForConnectionError,
   VerifyLogoutTokenError,
 } from './errors.js';
-import { stripUndefinedProperties, assertValidOrganization, validateOrganizationClaim, filterSensitiveHeaders, attachHttpMetadata } from './utils.js';
+import { stripNullishProperties, assertValidOrganization, validateOrganizationClaim, filterSensitiveHeaders, attachHttpMetadata } from './utils.js';
 import { MfaClient } from './mfa/mfa-client.js';
 import { PasskeyClient, PASSKEY_GRANT_TYPE } from './passkey/passkey-client.js';
 import type { GrantRequestFn } from './passkey/types.js';
@@ -243,6 +243,14 @@ const GRANT_TYPE_FEDERATED_CONNECTION_ACCESS_TOKEN =
  * @see {@link https://datatracker.ietf.org/doc/html/rfc8693 RFC 8693: OAuth 2.0 Token Exchange}
  */
 const TOKEN_EXCHANGE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:token-exchange' as const;
+
+/**
+ * Auth0 grant type for the Resource Owner Password Grant against a specific realm (connection).
+ * With the plain `password` grant, `realm` does not select the connection: Auth0 uses the tenant's Default Directory.
+ *
+ * @see {@link https://auth0.com/docs/api/authentication/resource-owner-password-flow/get-token Resource Owner Password Flow}
+ */
+const PASSWORD_REALM_GRANT_TYPE = 'http://auth0.com/oauth/grant-type/password-realm' as const;
 
 /**
  * Constant representing the subject type for a refresh token.
@@ -844,7 +852,7 @@ export class AuthClient {
   ): Promise<TokenResponse | ApiResponse<TokenResponse>> {
     const { configuration, serverMetadata } = await this.#discoverForRequest(requestOptions);
 
-    const additionalParams = stripUndefinedProperties({
+    const additionalParams = stripNullishProperties({
       ...this.#options.authorizationParams,
       ...options?.authorizationParams,
     });
@@ -937,7 +945,7 @@ export class AuthClient {
   async initiateBackchannelAuthentication(options: BackchannelAuthenticationOptions, requestOptions?: RequestOptions) {
     const { configuration, serverMetadata } = await this.#discoverForRequest(requestOptions);
 
-    const additionalParams = stripUndefinedProperties({
+    const additionalParams = stripNullishProperties({
       ...this.#options.authorizationParams,
       ...options?.authorizationParams,
     });
@@ -1534,6 +1542,8 @@ export class AuthClient {
       try {
         const tokenEndpointResponse = await client.authorizationCodeGrant(captureConfig, url, {
           pkceCodeVerifier: options.codeVerifier,
+          // An empty string is unset, as on the authorize side, which sends no `state` for it.
+        expectedState: options.expectedState || undefined,
         });
         data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         capturedResponse = capturingFetch.getCapturedResponse();
@@ -1564,6 +1574,8 @@ export class AuthClient {
     try {
       const tokenEndpointResponse = await client.authorizationCodeGrant(bareCaptureConfig, url, {
         pkceCodeVerifier: options.codeVerifier,
+        // An empty string is unset, as on the authorize side, which sends no `state` for it.
+        expectedState: options.expectedState || undefined,
       });
 
       tokenResponse = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
@@ -1882,6 +1894,9 @@ export class AuthClient {
 
   /**
    * Retrieves a token using Resource Owner Password Grant.
+   *
+   * When `options.realm` is set, the `http://auth0.com/oauth/grant-type/password-realm` grant type is used
+   * and the application must have it enabled. Otherwise the `password` grant type is used.
    * @param options Options for authenticating with username and password.
    * @param requestOptions Optional per-request options (signal, headers, customFetch).
    *
@@ -1917,6 +1932,9 @@ export class AuthClient {
     if (options.scope) {
       params.append('scope', options.scope);
     }
+
+    // `realm` is only honoured by the password-realm grant, so switch to it when a realm is given.
+    const grantType = options.realm ? PASSWORD_REALM_GRANT_TYPE : 'password';
 
     if (options.realm) {
       params.append('realm', options.realm);
@@ -1958,7 +1976,7 @@ export class AuthClient {
       const capturingFetch = createCapturingFetch(baseFetch);
       const captureConfig = await this.#createConfiguration(requestConfig.serverMetadata(), capturingFetch);
       try {
-        const tokenEndpointResponse = await client.genericGrantRequest(captureConfig, 'password', params);
+        const tokenEndpointResponse = await client.genericGrantRequest(captureConfig, grantType, params);
         const data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         const capturedResponse = capturingFetch.getCapturedResponse();
         if (!capturedResponse) {
@@ -1982,7 +2000,7 @@ export class AuthClient {
     try {
       const tokenEndpointResponse = await client.genericGrantRequest(
         captureConfig,
-        'password',
+        grantType,
         params
       );
 
@@ -2276,18 +2294,33 @@ export class AuthClient {
 
   /**
    * Builds the URL to redirect the user-agent to to request logout at Auth0.
+   *
+   * Uses the OIDC `end_session_endpoint` when the tenant offers it, else `/v2/logout`; set
+   * `options.strategy` to choose. `idTokenHint`, `logoutHint` and `state` are sent only to the
+   * OIDC endpoint, and only when they are non-empty strings.
+   *
    * @param options Options used to configure the logout URL.
    * @returns A promise resolving to the URL to redirect the user-agent to.
+   * @throws {NotSupportedError} With code `rp_initiated_logout_not_supported_error` when `strategy` is `'oidc'` and the tenant does not offer an `end_session_endpoint`.
    *
    * @category Login & Logout
    */
   public async buildLogoutUrl(options: BuildLogoutUrlOptions): Promise<URL> {
     const { configuration, serverMetadata } = await this.#discover();
+    const strategy = options.strategy ?? 'auto';
+
+    if (strategy === 'oidc' && !serverMetadata.end_session_endpoint) {
+      throw new NotSupportedError(
+        NotSupportedErrorCode.RP_INITIATED_LOGOUT_NOT_SUPPORTED,
+        'RP-Initiated Logout is not supported by the authorization server. Enable it on the tenant or use a different logout strategy.'
+      );
+    }
 
     // We should not call `client.buildEndSessionUrl` when we do not have an `end_session_endpoint`
     // In that case, we rely on the v2 logout endpoint.
     // This can happen for tenants that do not have RP-Initiated Logout enabled.
-    if (!serverMetadata.end_session_endpoint) {
+    // The v2 endpoint takes none of `id_token_hint`, `logout_hint` or `state`.
+    if (strategy === 'v2' || !serverMetadata.end_session_endpoint) {
       const url = new URL(`https://${this.#options.domain}/v2/logout`);
       url.searchParams.set('returnTo', options.returnTo);
       url.searchParams.set('client_id', this.#options.clientId);
@@ -2302,6 +2335,15 @@ export class AuthClient {
     };
     if (options.federated) {
       params.federated = '';
+    }
+    if (options.idTokenHint) {
+      params.id_token_hint = options.idTokenHint;
+    }
+    if (options.logoutHint) {
+      params.logout_hint = options.logoutHint;
+    }
+    if (options.state) {
+      params.state = options.state;
     }
 
     return client.buildEndSessionUrl(configuration, params);
@@ -2447,7 +2489,7 @@ export class AuthClient {
     const codeVerifier = client.randomPKCECodeVerifier();
     const codeChallenge = await client.calculatePKCECodeChallenge(codeVerifier);
 
-    const additionalParams = stripUndefinedProperties({
+    const additionalParams = stripNullishProperties({
       ...this.#options.authorizationParams,
       ...options?.authorizationParams,
     });
@@ -2459,6 +2501,12 @@ export class AuthClient {
       code_challenge: codeChallenge,
       code_challenge_method: codeChallengeMethod,
     });
+
+    // Optional anti-forgery `state`, in addition to PKCE. It overrides `authorizationParams.state`, and the caller must
+    // pass it back as `expectedState` to `getTokenByCode`. An empty string sends no `state`.
+    if (options?.state) {
+      params.set('state', options.state);
+    }
 
     const authorizationUrl = options?.pushedAuthorizationRequests
       ? await client.buildAuthorizationUrlWithPAR(configuration, params)
