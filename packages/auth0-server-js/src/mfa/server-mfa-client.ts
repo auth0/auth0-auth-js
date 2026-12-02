@@ -79,6 +79,7 @@ export class ServerMfaClient<TStoreOptions = unknown> {
     const updatedStateData = applySessionExpiryAtLogin(
       updateStateData(audience, existingStateData, tokenResponse, {
         domain: this.#options.domain,
+        login: true,
       }),
       tokenResponse.claims
     );

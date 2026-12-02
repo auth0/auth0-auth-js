@@ -155,16 +155,21 @@ export function applySessionExpiryAtLogin(stateData: StateData, claims: TokenRes
 
 /**
  * Utility function to update the state with a new response from the token endpoint
- * @param audience The audience of the token endpoint response
+ *
+ * A login (`context.login`) puts its token set first, so `tokenSets[0]` is always the latest login. A refresh
+ * updates its token set in place, or appends it when it is new.
+ *
+ * @param audience The audience the token endpoint response is stored under
  * @param stateData The existing state data to update, or undefined if no state data available.
  * @param tokenEndpointResponse The response from the token endpoint.
+ * @param context `domain`: the domain of the request. `login`: the response completes a login, not a refresh.
  * @returns Updated state data.
  */
 export function updateStateData(
   audience: string,
   stateData: StateData | undefined,
   tokenEndpointResponse: TokenResponse,
-  context?: { domain?: string }
+  context?: { domain?: string; login?: boolean }
 ): StateData {
   // If we already have a session and the new token belongs to a different user (iss or sub mismatch),
   // wipe the existing state to start a fresh session. This handles the case where a user logs in
@@ -184,17 +189,24 @@ export function updateStateData(
   }
 
   if (stateData) {
-    const isNewTokenSet = !stateData.tokenSets.some(
-      (tokenSet) => tokenSet.audience === audience && tokenSet.scope === tokenEndpointResponse.scope
-    );
+    const isSameTokenSet = (tokenSet: StateData['tokenSets'][number]) =>
+      tokenSet.audience === audience && tokenSet.scope === tokenEndpointResponse.scope;
 
-    const tokenSets = isNewTokenSet
-      ? [...stateData.tokenSets, createUpdatedTokenSet(audience, tokenEndpointResponse)]
-      : stateData.tokenSets.map((tokenSet) =>
-          tokenSet.audience === audience && tokenSet.scope === tokenEndpointResponse.scope
-            ? createUpdatedTokenSet(audience, tokenEndpointResponse)
-            : tokenSet
-        );
+    let tokenSets: StateData['tokenSets'];
+
+    if (context?.login) {
+      // The latest login goes first, replacing any token set with the same audience and scope.
+      tokenSets = [
+        createUpdatedTokenSet(audience, tokenEndpointResponse),
+        ...stateData.tokenSets.filter((tokenSet) => !isSameTokenSet(tokenSet)),
+      ];
+    } else {
+      tokenSets = stateData.tokenSets.some(isSameTokenSet)
+        ? stateData.tokenSets.map((tokenSet) =>
+            isSameTokenSet(tokenSet) ? createUpdatedTokenSet(audience, tokenEndpointResponse) : tokenSet
+          )
+        : [...stateData.tokenSets, createUpdatedTokenSet(audience, tokenEndpointResponse)];
+    }
 
     // The `session_expiry` ceiling is intentionally NOT derived here. It is stamped once at the
     // login sites (interactive login, backchannel login, MFA verify, passkey login) and preserved across every

@@ -2341,6 +2341,15 @@ The SDK will cache the token internally, and return it from the cache when not e
 
 In order to do this, the SDK needs access to a Refresh Token. By default, the SDK is configured to request the `offline_access` scope. If you override the scopes, ensure to always include `offline_access` if you want to be able to retrieve and refresh an access token.
 
+### Which token is returned without an `audience`
+
+Without an `audience`, `getAccessToken()` returns the access token of the latest login, even when that login asked for a different audience than the one configured on the client.
+
+When that token has expired, the SDK refreshes it without requesting an audience, so Auth0 issues the new token for the audience of the session's refresh token. Usually that is the latest login's audience.
+
+> [!WARNING]
+> If the latest login returned no refresh token (for example, it did not request `offline_access`), the session keeps the refresh token of an earlier login. Once the latest login's token expires, Auth0 issues the refreshed token for that earlier login's audience, but the SDK still returns it under the latest login's audience. Request `offline_access` on every login, or pass `audience` to get a token for a specific API, as below.
+
 ### Using Multi-Resource Refresh Tokens (MRRT)
 
 When refresh token policies are configured in your application, you can use the refresh token stored in the session to obtain access tokens for different APIs (audiences). Simply pass the desired `audience` parameter to `getAccessToken()`:

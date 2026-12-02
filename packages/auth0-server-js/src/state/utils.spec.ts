@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { TokenResponse } from '@auth0/auth0-auth-js';
 import type { StateData } from '../types.js';
 import { SessionExpiredError } from '../errors.js';
@@ -856,4 +856,94 @@ test('updateStateData + applySessionExpiryAtLogin - different-user re-login yiel
 
   expect(updatedState.user!.sub).toBe('<different_sub>');
   expect(updatedState.sessionExpiresAt).toBe(fresh);
+});
+
+describe('updateStateData - the latest login goes first', () => {
+  const claims = { iss: '<iss>', aud: '<client_id>', sub: '<sub>', iat: 1_000, exp: Date.now() + 500 };
+  const tokenResponse = (accessToken: string, refreshToken?: string, scope = '<scope>') =>
+    ({
+      idToken: '<id_token>',
+      accessToken,
+      refreshToken,
+      expiresAt: Date.now() / 1000 + 500,
+      scope,
+      claims,
+    }) as unknown as TokenResponse;
+  const tokenSet = (audience: string, accessToken: string, scope = '<scope>') => ({
+    audience,
+    accessToken,
+    scope,
+    expiresAt: Date.now() / 1000 + 500,
+  });
+  const session = (): StateData => ({
+    user: { sub: '<sub>', iss: '<iss>' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets: [tokenSet('api-a', '<a>'), tokenSet('api-b', '<b>')],
+    internal: { sid: '<sid>', createdAt: 1 },
+  });
+
+  test('a login puts its token set first and keeps the others', () => {
+    const state = updateStateData('api-c', session(), tokenResponse('<c>', '<rt_c>'), { login: true });
+
+    expect(state.tokenSets.map((t) => t.audience)).toEqual(['api-c', 'api-a', 'api-b']);
+    expect(state.refreshToken).toBe('<rt_c>');
+    expect(state.internal).toEqual({ sid: '<sid>', createdAt: 1 });
+  });
+
+  test('a login replaces the token set with the same audience and scope, and moves it first', () => {
+    const state = updateStateData('api-b', session(), tokenResponse('<b2>', '<rt_b>'), { login: true });
+
+    expect(state.tokenSets.map((t) => [t.audience, t.accessToken])).toEqual([
+      ['api-b', '<b2>'],
+      ['api-a', '<a>'],
+    ]);
+  });
+
+  test('a login keeps a token set with the same audience but another scope', () => {
+    const state = updateStateData('api-b', session(), tokenResponse('<b2>', '<rt_b>', '<other_scope>'), {
+      login: true,
+    });
+
+    expect(state.tokenSets.map((t) => [t.audience, t.scope])).toEqual([
+      ['api-b', '<other_scope>'],
+      ['api-a', '<scope>'],
+      ['api-b', '<scope>'],
+    ]);
+  });
+
+  test('a login without a refresh token keeps the stored refresh token', () => {
+    const state = updateStateData('api-c', session(), tokenResponse('<c>'), { login: true });
+
+    expect(state.tokenSets[0]!.audience).toBe('api-c');
+    expect(state.refreshToken).toBe('<refresh_token>');
+  });
+
+  test('a refresh updates its token set in place', () => {
+    const state = updateStateData('api-b', session(), tokenResponse('<b2>', '<rotated_rt>'));
+
+    expect(state.tokenSets.map((t) => [t.audience, t.accessToken])).toEqual([
+      ['api-a', '<a>'],
+      ['api-b', '<b2>'],
+    ]);
+    expect(state.refreshToken).toBe('<rotated_rt>');
+  });
+
+  test('a refresh for a new audience is appended, never put first', () => {
+    const state = updateStateData('api-c', session(), tokenResponse('<c>', '<rotated_rt>'));
+
+    expect(state.tokenSets.map((t) => t.audience)).toEqual(['api-a', 'api-b', 'api-c']);
+  });
+
+  test("another user's login starts a fresh session", () => {
+    const response = {
+      ...tokenResponse('<x>', '<rt_x>'),
+      claims: { ...claims, sub: '<other_sub>' },
+    } as unknown as TokenResponse;
+
+    const state = updateStateData('api-x', session(), response, { login: true });
+
+    expect(state.tokenSets.map((t) => t.audience)).toEqual(['api-x']);
+    expect(state.internal.sid).not.toBe('<sid>');
+  });
 });
