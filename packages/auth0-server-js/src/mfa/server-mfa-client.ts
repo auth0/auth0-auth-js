@@ -28,6 +28,9 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * @param options - Options for listing authenticators
    * @param requestOptions - Optional per-request options (signal, headers, customFetch).
    * @param storeOptions - Optional options used to resolve the domain in resolver (multi-tenant) mode.
+   *   It comes after `requestOptions`, so a resolver-mode call that sets no per-request options passes
+   *   `undefined` before it. Unlike `verify` and the other sub-clients, this method has always taken
+   *   `requestOptions` second, and that order is kept so existing callers do not break.
    * @returns Promise resolving to an array of enrolled authenticators
    * @throws {MfaListAuthenticatorsError} When the request fails
    */
@@ -47,6 +50,9 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * @param options - Enrollment options
    * @param requestOptions - Optional per-request options (signal, headers, customFetch).
    * @param storeOptions - Optional options used to resolve the domain in resolver (multi-tenant) mode.
+   *   It comes after `requestOptions`, so a resolver-mode call that sets no per-request options passes
+   *   `undefined` before it. Unlike `verify` and the other sub-clients, this method has always taken
+   *   `requestOptions` second, and that order is kept so existing callers do not break.
    * @returns Promise resolving to enrollment response with authenticator details
    * @throws {MfaEnrollmentError} When enrollment fails
    */
@@ -66,6 +72,9 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * @param options - Challenge options
    * @param requestOptions - Optional per-request options (signal, headers, customFetch).
    * @param storeOptions - Optional options used to resolve the domain in resolver (multi-tenant) mode.
+   *   It comes after `requestOptions`, so a resolver-mode call that sets no per-request options passes
+   *   `undefined` before it. Unlike `verify` and the other sub-clients, this method has always taken
+   *   `requestOptions` second, and that order is kept so existing callers do not break.
    * @returns Promise resolving to challenge response with challenge details
    * @throws {MfaChallengeError} When the challenge fails
    */

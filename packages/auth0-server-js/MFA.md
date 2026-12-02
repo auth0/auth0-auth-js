@@ -6,11 +6,12 @@ The `auth0-server-js` SDK supports listing enrolled authenticators, enrolling ne
 > MFA support is in Early Access. For background, see the [Auth0 MFA documentation](https://auth0.com/docs/secure/multi-factor-authentication).
 
 > [!IMPORTANT]
-> `serverClient.mfa` is only available when using a **static domain** configuration. It is not supported in [resolver mode](./EXAMPLES.md#multiple-custom-domains-mcd).
+> `serverClient.mfa` works with a static `domain` and with a [resolver function](./EXAMPLES.md#resolver-mode) (multi-tenant). In resolver mode, pass the same `storeOptions` to each MFA method so the request resolves the intended tenant. See [Resolver Mode (Multi-Tenant)](#resolver-mode-multi-tenant) for the argument order.
 
 ## Table of Contents
 
 - [Setup](#setup)
+- [Resolver Mode (Multi-Tenant)](#resolver-mode-multi-tenant)
 - [Handling MFA Required](#handling-mfa-required)
 - [Listing Authenticators](#listing-authenticators)
 - [Enrolling an Authenticator](#enrolling-an-authenticator)
@@ -30,7 +31,7 @@ The `auth0-server-js` SDK supports listing enrolled authenticators, enrolling ne
 
 ## Setup
 
-Enable MFA in your [Auth0 Dashboard](https://manage.auth0.com) under **Security** > **Multi-factor Auth**, then instantiate `ServerClient` with a static domain:
+Enable MFA in your [Auth0 Dashboard](https://manage.auth0.com) under **Security** > **Multi-factor Auth**, then instantiate `ServerClient` (a static domain is shown here; see [Resolver Mode](#resolver-mode-multi-tenant) for a resolver function):
 
 ```ts
 import { ServerClient } from '@auth0/auth0-server-js';
@@ -43,6 +44,38 @@ const serverClient = new ServerClient({
   stateStore: myStateStore,
 });
 ```
+
+## Resolver Mode (Multi-Tenant)
+
+When `domain` is a resolver function, each MFA method resolves the tenant per call, the same way `passkey` and `database` do. Pass your per-request `storeOptions` so the resolver can choose the tenant. `verify` also uses it to read and write the session of that tenant, and stamps the resolved domain on it.
+
+The argument order is not the same for every method:
+
+| Method | Shape |
+|--------|-------|
+| `listAuthenticators`, `enrollAuthenticator`, `challengeAuthenticator` | `(options, requestOptions?, storeOptions?)` |
+| `verify` | `(options, storeOptions?, requestOptions?)` |
+
+The first three have taken `requestOptions` second since MFA was released, so `storeOptions` comes third. Pass `undefined` for `requestOptions` when you have none:
+
+```ts
+const storeOptions = { request, reply }; // whatever your domain resolver and stores read
+
+const authenticators = await serverClient.mfa.listAuthenticators({ mfaToken }, undefined, storeOptions);
+
+await serverClient.mfa.challengeAuthenticator(
+  { mfaToken, challengeType: 'otp', authenticatorId: authenticators[0].id },
+  undefined,
+  storeOptions
+);
+
+await serverClient.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, storeOptions);
+```
+
+> [!NOTE]
+> Passing `storeOptions` as the second argument of `listAuthenticators`, `enrollAuthenticator` or `challengeAuthenticator` hands it to `requestOptions` instead, and the resolver then receives `undefined`.
+
+In static-domain mode `storeOptions` is not needed for these three methods, so existing calls do not change.
 
 ## Handling MFA Required
 
@@ -64,6 +97,23 @@ try {
     } else {
       // Authenticators exist — run the challenge flow
     }
+  }
+}
+```
+
+`mfa_required` can also come from the login methods. `isMfaRequiredError` detects it on all of them and `err.cause.mfa_token` is read the same way: `passkey.complete()` (a `PasskeyGetTokenError`) and `completePasswordless()` (a `PasswordlessVerifyError`). No session is persisted in that case. Continue with `serverClient.mfa`, in resolver mode passing the same `storeOptions`:
+
+```ts
+try {
+  await serverClient.completePasswordless(
+    { connection: 'email', email: 'user@example.com', verificationCode: '123456' },
+    storeOptions
+  );
+} catch (err) {
+  if (isMfaRequiredError(err)) {
+    const mfaToken = err.cause.mfa_token;
+    const authenticators = await serverClient.mfa.listAuthenticators({ mfaToken }, undefined, storeOptions);
+    // ...then challenge and verify as shown below
   }
 }
 ```
