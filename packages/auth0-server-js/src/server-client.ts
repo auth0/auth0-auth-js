@@ -535,7 +535,7 @@ export class ServerClient<TStoreOptions = unknown> {
     const issuerFromIdToken = stateData.idToken ? decodeIssuer(stateData.idToken) : undefined;
     if (issuerFromIdToken && issuerFromIdToken.trim().length > 0) {
       try {
-        return normalizeDomain(issuerFromIdToken);
+        return normalizeDomain(issuerFromIdToken, this.#keepDomainPath);
       } catch {
         // Malformed issuer: unknown domain, treated as a mismatch by the caller.
       }
