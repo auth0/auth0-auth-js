@@ -2521,6 +2521,9 @@ export class ServerClient<TStoreOptions = unknown> {
     const authClient = this.#getAuthClient(domain);
     const logoutTokenClaims = await authClient.verifyLogoutToken({ logoutToken });
 
-    await this.#stateStore.deleteByLogoutToken({ ...logoutTokenClaims, iss: issuer }, storeOptions);
+    await this.#stateStore.deleteByLogoutToken(
+      { ...logoutTokenClaims, iss: logoutTokenClaims.iss ?? issuer },
+      storeOptions
+    );
   }
 }

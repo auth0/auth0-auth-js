@@ -445,8 +445,13 @@ export interface AbstractDataStore<TData, TStoreOptions = unknown> {
 /**
  * Claims used to identify sessions for Backchannel Logout.
  *
- * `iss` is optional for backward compatibility, but is included by resolver-mode
- * implementations to disambiguate sessions across multiple issuers/domains.
+ * `iss` is the verified issuer of the logout token, passed in both static and resolver mode
+ * so a store can delete only the sessions of the issuer that sent the logout. It is the full
+ * issuer URL, `https://<domain>/` (the same form as `user.iss`), not the bare host kept in a
+ * session's `domain`: a store that compares `iss` with `domain` must normalise one of them,
+ * otherwise nothing matches and no session is deleted. It is optional for backward
+ * compatibility: static mode only gets it from an `@auth0/auth0-auth-js` whose
+ * `verifyLogoutToken` returns it.
  */
 export type LogoutTokenClaims = { sub?: string; sid?: string; iss?: string };
 

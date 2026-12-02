@@ -19,6 +19,7 @@ import {
   AnonymousStore,
   AuthorizationParameters,
   LogoutOptions,
+  LogoutTokenClaims,
   SessionStore,
   StateData,
   StateStore,
@@ -6232,7 +6233,7 @@ test('handleBackchannelLogout - should delete session by logout token in static 
   const logoutToken = await generateToken(domain, '<sub>', '<client_id>');
   const verifyLogoutTokenSpy = vi
     .spyOn(AuthClient.prototype, 'verifyLogoutToken')
-    .mockResolvedValue({ sid: '<sid>', sub: '<sub>' });
+    .mockResolvedValue({ sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` });
 
   try {
     await serverClient.handleBackchannelLogout(logoutToken);
@@ -6240,7 +6241,11 @@ test('handleBackchannelLogout - should delete session by logout token in static 
     verifyLogoutTokenSpy.mockRestore();
   }
 
-  expect(mockStateStore.deleteByLogoutToken).toHaveBeenCalledWith({ sid: '<sid>', sub: '<sub>' }, undefined);
+  // Static mode now forwards the verified `iss` returned by verifyLogoutToken, matching resolver mode.
+  expect(mockStateStore.deleteByLogoutToken).toHaveBeenCalledWith(
+    { sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` },
+    undefined
+  );
 });
 
 test('handleBackchannelLogout - should delete session by logout token in resolver mode', async () => {
@@ -6263,6 +6268,41 @@ test('handleBackchannelLogout - should delete session by logout token in resolve
   const logoutToken = await generateToken(domain, '<sub>', '<client_id>');
   const verifyLogoutTokenSpy = vi
     .spyOn(AuthClient.prototype, 'verifyLogoutToken')
+    .mockResolvedValue({ sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` });
+
+  try {
+    await serverClient.handleBackchannelLogout(logoutToken);
+  } finally {
+    verifyLogoutTokenSpy.mockRestore();
+  }
+
+  expect(mockStateStore.deleteByLogoutToken).toHaveBeenCalledWith(
+    { sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` },
+    undefined
+  );
+});
+
+test('handleBackchannelLogout - should fall back to the decoded issuer in resolver mode when verifyLogoutToken returns no iss', async () => {
+  const mockStateStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+
+  const domainResolver = vi.fn().mockResolvedValue(domain);
+  const serverClient = new ServerClient({
+    domain: domainResolver,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    stateStore: mockStateStore,
+    transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+  });
+
+  const logoutToken = await generateToken(domain, '<sub>', '<client_id>');
+  // An older @auth0/auth0-auth-js (allowed by the ^1.17.0 range) returns only `sid` and `sub`.
+  const verifyLogoutTokenSpy = vi
+    .spyOn(AuthClient.prototype, 'verifyLogoutToken')
     .mockResolvedValue({ sid: '<sid>', sub: '<sub>' });
 
   try {
@@ -6275,6 +6315,89 @@ test('handleBackchannelLogout - should delete session by logout token in resolve
     { sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` },
     undefined
   );
+});
+
+test('handleBackchannelLogout - cross-issuer isolation: only the matching-issuer session is deleted', async () => {
+  const sessions = [
+    { id: 'A', sub: '<sub>', sid: '<sid>', iss: `https://${domain}/` },
+    { id: 'B', sub: '<sub>', sid: '<sid>', iss: 'https://other.example.com/' },
+  ];
+  const mockStateStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(async (claims: LogoutTokenClaims) => {
+      for (let i = sessions.length - 1; i >= 0; i--) {
+        const s = sessions[i]!;
+        const matches =
+          (claims.sub === undefined || s.sub === claims.sub) &&
+          (claims.sid === undefined || s.sid === claims.sid) &&
+          (claims.iss === undefined || s.iss === claims.iss);
+        if (matches) {
+          sessions.splice(i, 1);
+        }
+      }
+    }),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    stateStore: mockStateStore,
+    transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+  });
+
+  const logoutToken = await generateToken(domain, '<sub>', '<client_id>');
+  const verifyLogoutTokenSpy = vi
+    .spyOn(AuthClient.prototype, 'verifyLogoutToken')
+    .mockResolvedValue({ sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` });
+
+  try {
+    await serverClient.handleBackchannelLogout(logoutToken);
+  } finally {
+    verifyLogoutTokenSpy.mockRestore();
+  }
+
+  expect(sessions).toHaveLength(1);
+  expect(sessions[0]!.id).toBe('B');
+});
+
+test('handleBackchannelLogout - backward compatibility: a store that ignores iss still deletes by sub/sid', async () => {
+  const sessions = [{ id: 'A', sub: '<sub>', sid: '<sid>' }];
+  const mockStateStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(async (claims: LogoutTokenClaims) => {
+      for (let i = sessions.length - 1; i >= 0; i--) {
+        if (sessions[i]!.sub === claims.sub && sessions[i]!.sid === claims.sid) {
+          sessions.splice(i, 1);
+        }
+      }
+    }),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    stateStore: mockStateStore,
+    transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+  });
+
+  const logoutToken = await generateToken(domain, '<sub>', '<client_id>');
+  const verifyLogoutTokenSpy = vi
+    .spyOn(AuthClient.prototype, 'verifyLogoutToken')
+    .mockResolvedValue({ sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` });
+
+  try {
+    await serverClient.handleBackchannelLogout(logoutToken);
+  } finally {
+    verifyLogoutTokenSpy.mockRestore();
+  }
+
+  expect(sessions).toHaveLength(0);
 });
 
 test('Telemetry - should include Auth0-Client header with server-js package info by default', async () => {
