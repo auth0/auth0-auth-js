@@ -68,6 +68,20 @@ try {
 }
 ```
 
+`completePasswordlessDbConnection()` can fail with `mfa_required` as well, when the database connection requires a further factor after the one-time code. It throws a `PasswordlessDbGetTokenError`, `isMfaRequiredError` detects it, and `err.cause.mfa_token` is read the same way. No session is persisted in that case:
+
+```ts
+try {
+  await serverClient.completePasswordlessDbConnection({ authSession, otp });
+} catch (err) {
+  if (isMfaRequiredError(err)) {
+    const mfaToken = err.cause.mfa_token;
+    const authenticators = await serverClient.mfa.listAuthenticators({ mfaToken });
+    // ...then run the enrollment or challenge flow below
+  }
+}
+```
+
 > [!NOTE]
 > The `mfa_token` accessed via `err.cause.mfa_token` is the **raw** token from Auth0. There is no additional encryption step required before passing it to `serverClient.mfa` methods.
 
