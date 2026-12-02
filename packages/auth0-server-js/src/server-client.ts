@@ -73,6 +73,8 @@ import { getTelemetryConfig } from './telemetry.js';
 import { ServerMfaClient } from './mfa/server-mfa-client.js';
 import { ServerPasskeyClient } from './passkey/server-passkey-client.js';
 import { isPasskeyTransactionData } from './passkey/passkey-transaction.js';
+import { ServerEmbeddedClient } from './embedded/server-embedded-client.js';
+import { EmbeddedFlowStore } from './embedded/embedded-flow.js';
 import { TransactionSlot } from './store/transaction-slot.js';
 import type { StoreIdentifier } from './store/transaction-slot.js';
 import { ServerDatabaseClient } from './database/server-database-client.js';
@@ -187,6 +189,7 @@ export class ServerClient<TStoreOptions = unknown> {
   readonly #authClient?: AuthClient;
   readonly #mfaClient?: ServerMfaClient<TStoreOptions>;
   readonly #passkeyClient: ServerPasskeyClient<TStoreOptions>;
+  readonly #embeddedClient: ServerEmbeddedClient<TStoreOptions>;
   readonly #databaseClient: ServerDatabaseClient<TStoreOptions>;
   readonly #anonymousClient?: ServerAnonymousClient<TStoreOptions>;
 
@@ -272,6 +275,26 @@ export class ServerClient<TStoreOptions = unknown> {
   }
 
   /**
+   * The embedded client, for signing users in with screens your application builds while Auth0 decides the
+   * steps (Embedded Authorize, `POST /e/authorize`).
+   *
+   * Call `authorize()` to start, then show one of the actions in `next` and send the user's input with the
+   * matching method (`identify()`, `challengeEmail()`, `challengePhone()`, `challengePush()`, `verifyOtp()`,
+   * `verifyPassword()`, `verifyOob()`, `verifyRecoveryCode()`, `confirmRecoveryCode()`, `signup()`,
+   * `confirmSignup()`). Each method is one HTTP request of your application. The flow, including the Auth0 `auth_session`, is kept in the
+   * Transaction Store, and when Auth0 is satisfied the SDK exchanges the code for tokens and writes the
+   * session, like any other login. Use `getNext()` to show the current step again after a page reload.
+   *
+   * Like `passkey` and `database`, this property is available in both static and resolver (multi-tenant)
+   * domain modes. It is not available in Enterprise Connect mode.
+   *
+   * @category Embedded Authorization
+   */
+  public get embedded(): ServerEmbeddedClient<TStoreOptions> {
+    return this.#embeddedClient;
+  }
+
+  /**
    * The database client for self-service sign-up and password-change requests
    * against an Auth0 database connection.
    *
@@ -307,7 +330,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * For `/authorize` flows, `startInteractiveLogin()` links the anonymous session to
    * the user automatically via a Session Transfer Ticket — no extra configuration needed.
-   * For logins that bypass `/authorize` (passkey, passwordless, backchannel, custom token
+   * For logins that bypass `/authorize` (passkey, embedded, passwordless, backchannel, custom token
    * exchange), the anonymous session is not linked. Read `anonymous.getSession()` before
    * the login to get the anonymous `sub` for a manual merge, or set
    * `clearAnonymousSessionOnLogin: false` and clear it yourself afterwards.
@@ -441,6 +464,34 @@ export class ServerClient<TStoreOptions = unknown> {
       }),
       defaultScope: this.#options.authorizationParams?.scope,
       defaultAudience: this.#options.authorizationParams?.audience,
+      onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
+    });
+
+    // The embedded client resolves the domain per call too. Its flow lives in the transaction store under
+    // `embeddedTransactionIdentifier`, which must not be a prefix of the other store identifiers, the
+    // passkey transaction identifier included, and none of them may be a prefix of it.
+    this.#embeddedClient = new ServerEmbeddedClient({
+      resolveDomain: (storeOptions) => this.#resolveDomain(storeOptions),
+      getAuthClient: (domain) => this.#getAuthClient(domain),
+      stateStore: this.#stateStore,
+      stateStoreIdentifier: this.#stateStoreIdentifier,
+      flow: new EmbeddedFlowStore({
+        store: this.#transactionStore,
+        identifier: {
+          option: 'embeddedTransactionIdentifier',
+          identifier: this.#options.embeddedTransactionIdentifier || '__a0_embedded_tx',
+        },
+        otherIdentifiers: [
+          ...storeIdentifiers,
+          {
+            option: 'passkeyTransactionIdentifier',
+            identifier: this.#options.passkeyTransactionIdentifier || '__a0_passkey_tx',
+          },
+        ],
+      }),
+      defaultScope: this.#options.authorizationParams?.scope,
+      defaultAudience: this.#options.authorizationParams?.audience,
+      organizationConfigured: !!(this.#options.organization || this.#options.authorizationParams?.organization),
       onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
     });
 
