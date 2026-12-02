@@ -109,10 +109,12 @@ export class ServerMfaClient<TStoreOptions = unknown> {
     const tokenResponse = await authClient.mfa.verify(options, requestOptions);
 
     const audience = options.audience ?? this.#options.defaultAudience;
-    const existingStateData = await this.#options.stateStore.get(
-      this.#options.stateStoreIdentifier,
-      storeOptions
-    );
+    const storedStateData = await this.#options.stateStore.get(this.#options.stateStoreIdentifier, storeOptions);
+    // A response without an ID token gives `updateStateData` no `iss`/`sub` to compare, so it would
+    // keep the stored user. If that session belongs to another tenant, start a fresh one instead of
+    // stamping this tenant's domain on the other tenant's user and tokens.
+    const existingStateData =
+      storedStateData && this.#options.isSessionForDomain(storedStateData, domain) ? storedStateData : undefined;
 
     const updatedStateData = applySessionExpiryAtLogin(
       updateStateData(audience, existingStateData, tokenResponse, {

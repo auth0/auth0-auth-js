@@ -1,4 +1,4 @@
-import type { StateStore } from '../types.js';
+import type { StateData, StateStore } from '../types.js';
 import type { AuthClient } from '@auth0/auth0-auth-js';
 
 /**
@@ -36,6 +36,11 @@ export interface ServerMfaClientOptions<TStoreOptions = unknown> {
   stateStore: StateStore<TStoreOptions>;
   stateStoreIdentifier: string;
   defaultAudience: string;
+  /**
+   * Whether a stored session may be merged with a login at `domain`. In resolver mode the store
+   * can hold another tenant's session; `verify` starts a fresh session instead of merging into it.
+   */
+  isSessionForDomain: (stateData: StateData, domain: string) => boolean;
   /**
    * Called after a successful verification has written the user session, so the parent client
    * can clear the anonymous session. Must never throw: a login has already succeeded by the

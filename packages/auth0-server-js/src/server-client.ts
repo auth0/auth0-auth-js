@@ -416,6 +416,9 @@ export class ServerClient<TStoreOptions = unknown> {
       stateStore: this.#stateStore,
       stateStoreIdentifier: this.#stateStoreIdentifier,
       defaultAudience: this.#options.authorizationParams?.audience ?? 'default',
+      // Static mode has one tenant, so only resolver mode compares the stored session's domain.
+      isSessionForDomain: (stateData, domain) =>
+        !this.#isResolverMode() || this.#getSessionDomain(stateData) === domain,
       onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
     });
 
