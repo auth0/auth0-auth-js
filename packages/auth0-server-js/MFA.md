@@ -64,6 +64,8 @@ try {
     } else {
       // Authenticators exist — run the challenge flow
     }
+  } else {
+    throw err;
   }
 }
 ```
@@ -78,6 +80,8 @@ try {
     const mfaToken = err.cause.mfa_token;
     const authenticators = await serverClient.mfa.listAuthenticators({ mfaToken });
     // ...then run the enrollment or challenge flow below
+  } else {
+    throw err; // e.g. a wrong or expired one-time code
   }
 }
 ```
