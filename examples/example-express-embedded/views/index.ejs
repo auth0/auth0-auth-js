@@ -1,0 +1,7 @@
+<% if (locals.isLoggedIn) { %>
+<h1>Hello, <%= locals.user.name || locals.user.sub %>!</h1>
+<p>You signed in. Auth0 decided the steps, and this site showed them on its own screens.</p>
+<% } else { %>
+<h1>You are not logged in.</h1>
+<p><a href="/login">Log in</a> on this site's own screens.</p>
+<% } %>
