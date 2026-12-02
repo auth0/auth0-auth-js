@@ -45,9 +45,12 @@ export interface AuthClientOptions {
    *
    * When not set, this library adds no limit and the underlying libraries keep their own behavior.
    * The limit applies to every individual request, not to a whole operation, so a retried request (for
-   * example a DPoP nonce retry) gets a new limit. It is not applied to a request made with a per-request
-   * `customFetch`. Must be a positive integer. On runtimes without `AbortSignal.any` (Node before 18.17 or 20.3), the limit
-   * covers the time until the response headers arrive, not reading the body.
+   * example a DPoP nonce retry) gets a new limit. A per-request `customFetch` gets it only on token endpoint and
+   * other openid-client requests, as `init.signal`, so it applies only if that fetch passes the signal on; other
+   * API requests made with a per-request `customFetch` get no limit. Must be a positive integer.
+   *
+   * On runtimes without `AbortSignal.any` (Node before 18.17 or 20.3), the limit covers the time until the
+   * response headers arrive, not reading the body.
    */
   httpTimeout?: number;
 

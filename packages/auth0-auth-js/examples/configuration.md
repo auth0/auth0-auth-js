@@ -145,10 +145,10 @@ const auth0 = new AuthClient({
 ```
 
 How it works:
-- It covers every request the client makes: discovery, the token endpoint and the other Auth0 APIs (MFA, passkeys, passwordless, database connections, anonymous sessions), and the JWKS fetch used by `verifyLogoutToken`. Requests made through `customFetch` are covered too.
+- It covers every request the client makes: discovery, the token endpoint and the other Auth0 APIs (MFA, passkeys, passwordless, database connections, anonymous sessions), and the JWKS fetch used by `verifyLogoutToken`. Requests made through the client-level `customFetch` are covered too.
 - It applies to each request on its own, not to a whole method call. A method that makes more than one request (for example discovery and then the token request, or a DPoP nonce retry) gives each request the full limit.
 - It works alongside a per-request `signal`: the request is aborted when either one fires.
-- It is not applied to a request made with a per-request `customFetch`, which replaces the client's fetch for that call.
+- A per-request `customFetch` replaces the client's fetch for that call. On token endpoint requests and the other requests made through openid-client, the limit reaches it as an abort signal (`init.signal`), so it applies only if your fetch passes that signal on. Requests to the other Auth0 APIs (MFA, passkeys, passwordless, database connections) get no limit when they use a per-request `customFetch`.
 - When it is not set, the SDK adds no limit. The underlying libraries keep their own limits: openid-client puts a default limit of 30 seconds on its requests (on all of them from openid-client 6.8.8, before that only on discovery), and jose puts 5 seconds on the JWKS fetch. The other requests (MFA, passkeys, passwordless, database connections and anonymous sessions) have no limit. When it is set, it replaces those limits, so it can be shorter or longer than them.
 - It must be a positive integer; anything else throws a `TypeError` when the client is created.
 - On runtimes without `AbortSignal.any` (Node before 18.17 or 20.3), the limit covers the time until the response headers arrive, not reading the body.
