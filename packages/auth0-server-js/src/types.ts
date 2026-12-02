@@ -1,6 +1,7 @@
 import type {
   ActClaim,
   AuthorizationDetails,
+  BuildLogoutUrlOptions,
   DiscoveryCacheOptions,
   ExchangeProfileOptions,
   GetTokenByPasskeyOptions,
@@ -100,6 +101,22 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
   transactionIdentifier?: string;
   stateIdentifier?: string;
   /**
+   * When `true`, each interactive login and passwordless magic link keeps its transaction under
+   * `${transactionIdentifier}${state}` (the identifier owns its separator), so concurrent logins, for
+   * example in several browser tabs, don't overwrite one another. The link-user and unlink-user flows
+   * carry no `state` and keep using `transactionIdentifier` as is.
+   *
+   * With the flag on, every interactive login sends a random `state`, which replaces any
+   * `authorizationParams.state`, and checks it on the callback. `CookieTransactionStore` keeps the
+   * state-scoped cookies of one `transactionIdentifier` under 3,500 bytes, deleting the oldest first, and
+   * a failed callback deletes its transaction. A transaction started before the flag was turned on still
+   * completes. With the flag off, logins behave as before: no `state` is generated, and a failed callback
+   * leaves its transaction.
+   *
+   * @default false
+   */
+  enableParallelTransactions?: boolean;
+  /**
    * Identifier (and cookie name, for cookie-backed stores) used for the anonymous session.
    *
    * Default: `__a0_anon`. This is the SDK's own store on your application's domain. It is
@@ -120,6 +137,19 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * Optional, custom Fetch implementation to use.
    */
   customFetch?: typeof fetch;
+  /**
+   * Optional time limit, in milliseconds, for each HTTP request the client makes to Auth0: discovery, token
+   * endpoint and other API requests, the JWKS fetch used to verify logout tokens, and the Enterprise Connect
+   * domain lookup.
+   *
+   * When not set, this library adds no limit and the underlying libraries keep their own behavior.
+   * The limit applies to every individual request, not to a whole operation, so a retried request (for
+   * example a DPoP nonce retry) gets a new limit. A per-request `customFetch` gets it only on token endpoint and
+   * other openid-client requests, as `init.signal`, so it applies only if that fetch passes the signal on; other
+   * API requests (MFA list/enroll/challenge, passkey register/challenge, passwordless start, database sign-up and
+   * change-password) made with a per-request `customFetch` get no limit. Must be a positive integer.
+   */
+  httpTimeout?: number;
   transactionStore: TransactionStore<TStoreOptions>;
   /**
    * The state store for persisting session state. Required for non-Enterprise Connect mode.
@@ -167,9 +197,12 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
   clearAnonymousSessionOnLogin?: boolean;
 
   /**
-   * Indicates whether the SDK should use the mTLS endpoints if they are available.
+   * Indicates whether the SDK should use the mTLS endpoints.
    *
-   * When set to `true`, using a `customFetch` is required.
+   * When set to `true`, using a `customFetch` is required, and the discovery document must advertise
+   * `mtls_endpoint_aliases.token_endpoint`. Otherwise the underlying `AuthClient` throws a `NotSupportedError`
+   * with the code `mtls_endpoint_aliases_missing` and sends nothing to the token endpoint; for example,
+   * `completeInteractiveLogin()` rejects with that error and saves no session.
    */
   useMtls?: boolean;
 
@@ -186,6 +219,10 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * IdP and hands back an ID token, but holds no session and issues no refresh
    * tokens. Any method that depends on an Auth0-managed session or refresh token
    * throws a clear error instead of returning null silently.
+   *
+   * Works with a static `domain` or a `DomainResolver`. With a resolver, the domain is
+   * resolved per request (WebFinger discovery, `/authorize`, logout); the `authClient`
+   * getter remains static-domain only.
    */
   enterpriseConnect?: true;
 }
@@ -391,10 +428,19 @@ export interface TransactionData {
    */
   organization?: string;
   /**
+   * OAuth `state` for this transaction, sent in the authorize request and checked as the `expectedState` of
+   * the token exchange. A passwordless magic link always has one. An interactive login has one only with
+   * `enableParallelTransactions`, which also scopes the identifier with it (`${transactionIdentifier}${state}`).
+   * Absent on link-user and unlink-user transactions.
+   */
+  state?: string;
+  /**
    * Unix timestamp (seconds) after which the entry can no longer be used. Set on passkey
    * transactions, which live only as long as the Auth0 auth session. `CookieTransactionStore`
    * lets the cookie expire at this time (never later than its usual hour), and a custom store
-   * should not keep the entry longer either. Absent on redirect-login transactions.
+   * should not keep the entry longer either. With `enableParallelTransactions`, also set on login and
+   * magic-link transactions (an hour after they start), so a custom store can drop abandoned ones.
+   * Otherwise absent on redirect-login transactions.
    */
   expiresAt?: number;
   /**
@@ -417,8 +463,13 @@ export interface AbstractDataStore<TData, TStoreOptions = unknown> {
 /**
  * Claims used to identify sessions for Backchannel Logout.
  *
- * `iss` is optional for backward compatibility, but is included by resolver-mode
- * implementations to disambiguate sessions across multiple issuers/domains.
+ * `iss` is the verified issuer of the logout token, passed in both static and resolver mode
+ * so a store can delete only the sessions of the issuer that sent the logout. It is the full
+ * issuer URL, `https://<domain>/` (the same form as `user.iss`), not the bare host kept in a
+ * session's `domain`: a store that compares `iss` with `domain` must normalise one of them,
+ * otherwise nothing matches and no session is deleted. It is optional for backward
+ * compatibility: static mode only gets it from an `@auth0/auth0-auth-js` whose
+ * `verifyLogoutToken` returns it.
  */
 export type LogoutTokenClaims = { sub?: string; sid?: string; iss?: string };
 
@@ -491,8 +542,11 @@ export interface StartInteractiveLoginOptions<TAppState = unknown> {
   organization?: string;
   /**
    * The organization invitation ticket, when handling an invitation-acceptance flow.
-   * Requires `organization` to be set (per-login, client-level default, or via
-   * `authorizationParams`); providing `invitation` without an organization throws.
+   * Forward it together with `organization`, as the invitation link carries both. When only
+   * `invitation` is given, it is sent as is. An organization that resolves from another source
+   * (the per-login `authorizationParams.organization`, or the client-wide `organization` or
+   * `authorizationParams.organization`) is still sent and validated in `completeInteractiveLogin`;
+   * when none resolves, no organization claim is validated.
    */
   invitation?: string;
 }
@@ -718,13 +772,45 @@ export interface RevokeRefreshTokenOptions {
   token?: string;
 }
 
-export interface LogoutOptions {
-  returnTo: string;
+/**
+ * Options for `ServerClient.logout()`: `returnTo`, plus the optional `federated`, `hint`, `state` and `strategy`.
+ * `state` and `strategy` work as in `BuildLogoutUrlOptions` from `@auth0/auth0-auth-js`. The SDK takes the hint from
+ * the session, so `idTokenHint` and `logoutHint` can't be passed; choose which one it sends with `hint`.
+ */
+export interface LogoutOptions extends Pick<BuildLogoutUrlOptions, 'returnTo' | 'state' | 'strategy'> {
   /**
    * When true, terminates the upstream identity provider session via federated logout.
    * Required for Enterprise Connect to end the enterprise IdP session.
    */
   federated?: boolean;
+  /**
+   * The hint that the SDK takes from the session and adds to the logout URL, so Auth0 can skip the logout
+   * confirmation prompt.
+   *
+   * - `'none'` (default): sends no hint, so Auth0 asks the user to confirm the logout. Any other value does the same.
+   * - `'id_token_hint'`: sends the session's ID token as `id_token_hint`, but only when the token has a `sid`
+   *   claim and was issued to this application. Otherwise the SDK sends the session's `sid` as `logout_hint`,
+   *   when it knows it.
+   * - `'logout_hint'`: sends the session's `sid` as `logout_hint`. Use it to keep the ID token, which carries the
+   *   user's profile claims, out of the URL. It also keeps the URL short.
+   *
+   * The SDK sends one hint at most. It sends none when there is no session, when the session belongs to another
+   * Auth0 domain, or when it knows no `sid`: a passkey or passwordless login gives an ID token without one, and an
+   * ID token without a `sid` names no session, so Auth0 asks the user instead.
+   *
+   * Only pass a hint when your own route has checked that the user triggered the logout. Code that can't check, like a
+   * logout route built into a framework, should keep the default.
+   *
+   * Hints are only used by the RP-Initiated Logout endpoint (`/oidc/logout`), not by `/v2/logout`. Enterprise
+   * Connect keeps no session in the SDK, so it sends no hint either.
+   *
+   * With a hint, Auth0 ends its session without asking the user, so make sure only the user can trigger the route
+   * that redirects to the logout URL.
+   *
+   * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-server-js/EXAMPLES.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
+   * @default 'none'
+   */
+  hint?: 'id_token_hint' | 'logout_hint' | 'none';
 }
 
 export interface StartEnterpriseLoginOptions {
@@ -737,6 +823,14 @@ export interface StartEnterpriseLoginOptions {
    * The URL to redirect to after login completes.
    */
   returnTo?: string;
+  /**
+   * Authorization parameters for this login, as in `startInteractiveLogin`. In resolver mode, pass the
+   * `redirect_uri` of the current host here, so the callback reaches the host that holds the transaction.
+   *
+   * `login_hint` is always set to `email`. Avoid `connection`, `organization`, `show_organization_prompt`,
+   * `prompt: 'login'` and `invitation`: they skip or change the routing of the email to its enterprise connection.
+   */
+  authorizationParams?: AuthorizationParameters;
 }
 
 export interface StartLinkUserOptions<TAppState = unknown> {
@@ -760,7 +854,7 @@ export interface SessionConfiguration {
    * When enabled, the session will continue to be extended as long as it is used within the inactivity duration.
    * Once the upper bound, set via the `absoluteDuration`, has been reached, the session will no longer be extended.
    *
-   * Default: `true`.
+   * Default: `true`, when `rolling` is `undefined`. A `null` turns rolling sessions off.
    */
   rolling?: boolean;
   /**
@@ -792,6 +886,33 @@ export interface SessionStore<TStoreOptions> {
   set(identifier: string, stateData: StateData): Promise<void>;
   get(identifier: string): Promise<StateData | undefined>;
   deleteByLogoutToken(claims: LogoutTokenClaims, options?: TStoreOptions | undefined): Promise<void>;
+  /**
+   * Atomic check-and-update: write `stateData` only when a row for `identifier` already exists.
+   * Resolves `true` when the row was updated, `false` when no matching row was found.
+   *
+   * The SDK calls any `update` method it finds on the store, and treats a falsy result (`false`,
+   * `undefined`, `0`) as "no row": it then skips the cookie write, so the session cookie is not extended.
+   * A store that already has an `update` method with another meaning must rename that method.
+   *
+   * It must not create the row. That is what lets the SDK skip a rolling-session write when a
+   * logout (or a back-channel logout) has already deleted the session, instead of bringing it back.
+   * Implement it as one conditional write, for example `UPDATE ... WHERE id = ?` and a check of the
+   * matched row count, or Redis `SET key value XX EX <seconds>`. A `get()` followed by a `set()` inside
+   * `update()` leaves the gap described below.
+   *
+   * Like `set()`, it must renew the session's expiry, or an active session expires in the store while
+   * its cookie is still extended. Plain Redis `SET key value XX` removes the key's TTL, so pass the new
+   * one with `EX`. Resolve `true` for a matched row even when its data did not change:
+   * with MongoDB, check `matchedCount`, not `modifiedCount`, which is `0` for an unchanged document.
+   *
+   * The SDK calls it only when it saves an existing session, such as after a token refresh. A new
+   * login always uses `set()`.
+   *
+   * When omitted, the SDK reads the row with `get()` and writes it with `set()` only if it is still
+   * there. That skips the write when the logout came before the read. The two calls are not atomic,
+   * so a logout that lands between them can still be undone.
+   */
+  update?(identifier: string, stateData: StateData): Promise<boolean>;
 }
 
 /**

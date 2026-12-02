@@ -5,10 +5,12 @@ import { SessionExpiredError } from '../errors.js';
 import {
   updateStateData,
   updateStateDataForConnectionTokenSet,
+  matchesConnectionTokenSet,
   extractSessionExpiry,
   isSessionExpiryReached,
   isSessionExpiryInPast,
   applySessionExpiryAtLogin,
+  checkSessionExpiryAtLogin,
   SESSION_EXPIRY_LEEWAY,
 } from './utils.js';
 
@@ -494,6 +496,14 @@ test('updateStateDataForConnectionTokenSet - should update when connectionTokenS
   expect(updatedConnectionTokenSet!.accessToken).toBe('<access_token_for_connection_2>');
 });
 
+test('matchesConnectionTokenSet - an empty loginHint is treated as no hint', () => {
+  const unhinted = { connection: '<connection>', accessToken: '<access_token>', expiresAt: 0, scope: '<scope>' };
+  const hinted = { ...unhinted, loginHint: '<login_hint>' };
+
+  expect(matchesConnectionTokenSet(unhinted, { connection: '<connection>', loginHint: '' })).toBe(true);
+  expect(matchesConnectionTokenSet(hinted, { connection: '<connection>', loginHint: '' })).toBe(false);
+});
+
 test('updateStateData - should persist domain for new sessions', () => {
   const response = {
     idToken: '<id_token>',
@@ -701,6 +711,24 @@ test('isSessionExpiryInPast - falls back to now when iat is in milliseconds (a b
   const now = Math.floor(Date.now() / 1000);
   // ms iat would, if trusted, make any seconds ceiling look "in the past"; it must fall back to now.
   expect(isSessionExpiryInPast(now + 3600, Date.now())).toBe(false);
+});
+
+// --- checkSessionExpiryAtLogin: extract + lockout, shared with the Enterprise Connect login ---
+
+test('checkSessionExpiryAtLogin - returns the ceiling, or undefined when the claim is absent', () => {
+  const iat = Math.floor(Date.now() / 1000);
+
+  expect(checkSessionExpiryAtLogin({ sub: '<sub>', iat, session_expiry: iat + 3600 } as never)).toBe(iat + 3600);
+  expect(checkSessionExpiryAtLogin({ sub: '<sub>', iat } as never)).toBeUndefined();
+  expect(checkSessionExpiryAtLogin(undefined)).toBeUndefined();
+});
+
+test('checkSessionExpiryAtLogin - throws SessionExpiredError when session_expiry is at or before iat', () => {
+  const iat = Math.floor(Date.now() / 1000);
+
+  expect(() => checkSessionExpiryAtLogin({ sub: '<sub>', iat, session_expiry: iat } as never)).toThrow(
+    SessionExpiredError
+  );
 });
 
 // --- applySessionExpiryAtLogin: extract + lockout + stamp, used by the login sites ---
