@@ -451,18 +451,17 @@ export class EnterpriseConnectNotSupportedError extends Error {
 }
 
 /**
- * Error thrown when `domain` is given as a URL that cannot be used: a scheme other than
- * `https` (or `http` with `allowInsecureRequests`), a query, a fragment, or credentials.
+ * Error thrown when `domain` cannot be used: a URL with a scheme other than
+ * `https` (or `http` with `allowInsecureRequests`), a query, a fragment or credentials, or a value that
+ * cannot be parsed as a host or URL.
  *
  * Thrown by the constructor, before any request is made.
  *
  * @category Errors
  */
-export class DomainValidationError extends Error {
-  public code: string = 'domain_validation_error';
-
+export class DomainValidationError extends ApiError {
   constructor(message: string) {
-    super(message);
+    super('domain_validation_error', message);
     this.name = 'DomainValidationError';
   }
 }

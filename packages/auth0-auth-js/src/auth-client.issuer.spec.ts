@@ -89,6 +89,34 @@ describe('resolveAuthorizationServer', () => {
     expect(() => resolveAuthorizationServer(domain, true)).toThrow(DomainValidationError);
   });
 
+  test.each(['', 'ho st', '[::1'])(
+    'a bare host that cannot be parsed (%j) is refused with DomainValidationError',
+    (domain) => {
+      expect(() => resolveAuthorizationServer(domain)).toThrow(DomainValidationError);
+    }
+  );
+
+  test.each(['httpbin.example.com', 'http.example.com'])(
+    'a bare host starting with "http" (%s) is used as a host',
+    (domain) => {
+      const resolved = resolveAuthorizationServer(domain);
+      expect(resolved.baseUrl).toBe(`https://${domain}`);
+      expect(resolved.issuer.href).toBe(`https://${domain}/`);
+    }
+  );
+
+  test('the error has a code and the ApiError shape', () => {
+    const error = (() => {
+      try {
+        resolveAuthorizationServer('http://localhost:3000');
+      } catch (e) {
+        return e as DomainValidationError;
+      }
+    })();
+    expect(error).toBeInstanceOf(DomainValidationError);
+    expect(error!.cause).toBeUndefined();
+  });
+
   test('the error has a code', () => {
     expect(() => resolveAuthorizationServer('http://localhost:3000')).toThrow(
       expect.objectContaining({ name: 'DomainValidationError', code: 'domain_validation_error' })

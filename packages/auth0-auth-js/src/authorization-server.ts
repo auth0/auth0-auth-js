@@ -25,15 +25,21 @@ const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
  *   in the discovery document is compared with it exactly.
  * - `http` is accepted only with `allowInsecureRequests`.
  *
- * @throws {DomainValidationError} For a URL with another scheme, `http` without `allowInsecureRequests`,
+ * @throws {DomainValidationError} For a value that cannot be parsed, a URL with another scheme, `http` without `allowInsecureRequests`,
  *   a query, a fragment, or credentials.
  * @internal
  */
 export function resolveAuthorizationServer(domain: string, allowInsecureRequests = false): AuthorizationServer {
   if (!SCHEME.test(domain)) {
+    let issuer: URL;
+    try {
+      issuer = new URL(`https://${domain}`);
+    } catch {
+      throw new DomainValidationError('domain is not a valid host or URL.');
+    }
     return {
       baseUrl: `https://${domain}`,
-      issuer: new URL(`https://${domain}`),
+      issuer,
       cacheKey: domain.toLowerCase(),
     };
   }
