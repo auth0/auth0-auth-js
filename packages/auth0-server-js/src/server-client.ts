@@ -85,6 +85,13 @@ const normalizeDomain = (value: string) => {
   return parsed.host.toLowerCase();
 };
 
+// The `max_age` to enforce at the callback: a non-negative finite number, or a string holding one. Anything else
+// (blank, not numeric, negative) is not a usable `max_age`, so nothing is enforced for it; it is still sent as given.
+const parseMaxAge = (value: unknown): number | undefined => {
+  const parsed = typeof value === 'string' ? (value.trim() === '' ? NaN : Number(value)) : value;
+  return typeof parsed === 'number' && Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+};
+
 const decodeIssuer = (token: string) => {
   try {
     const { iss } = decodeJwt(token);
@@ -799,14 +806,10 @@ export class ServerClient<TStoreOptions = unknown> {
     }
 
     // Same precedence as the /authorize request: the per-login value overrides the client-level one.
-    // `max_age` may be a number or a numeric string; it is checked against `auth_time` at callback.
-    const maxAge = { ...this.#options.authorizationParams, ...options?.authorizationParams }.max_age;
-    if (
-      (typeof maxAge === 'number' || typeof maxAge === 'string') &&
-      maxAge !== '' &&
-      Number.isFinite(Number(maxAge))
-    ) {
-      transactionState.maxAge = Number(maxAge);
+    // It is checked against `auth_time` at callback, when it is a usable `max_age`.
+    const maxAge = parseMaxAge({ ...this.#options.authorizationParams, ...options?.authorizationParams }.max_age);
+    if (maxAge !== undefined) {
+      transactionState.maxAge = maxAge;
     }
 
     if (options?.appState) {

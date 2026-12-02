@@ -12833,6 +12833,40 @@ describe('completeInteractiveLogin - max_age', () => {
     expect(transactionStore.set.mock.calls[1]![1]).toStrictEqual(expect.objectContaining({ maxAge: 300 }));
   });
 
+  test.each([
+    [0, 0],
+    ['0', 0],
+    [300, 300],
+    [' 300 ', 300],
+    ['', undefined],
+    ['   ', undefined],
+    ['abc', undefined],
+    [-5, undefined],
+    ['-5', undefined],
+    [NaN, undefined],
+    [Infinity, undefined],
+    [true, undefined],
+  ])('startInteractiveLogin stores max_age %j as %j', async (maxAge, expected) => {
+    const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      authorizationParams: { redirect_uri: '/callback' },
+      transactionStore,
+      stateStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() },
+    });
+
+    await serverClient.startInteractiveLogin({ authorizationParams: { max_age: maxAge as unknown as number } });
+
+    const stored = transactionStore.set.mock.calls[0]![1];
+    if (expected === undefined) {
+      expect(stored).not.toHaveProperty('maxAge');
+    } else {
+      expect(stored.maxAge).toBe(expected);
+    }
+  });
+
   test('startInteractiveLogin stores no max_age when none is sent', async () => {
     const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
     const serverClient = new ServerClient({

@@ -445,7 +445,9 @@ export interface TransactionData {
   expiresAt?: number;
   /**
    * The effective `max_age` (in seconds) sent on the authorization request, if any. Carried across
-   * the redirect so the ID token's `auth_time` can be checked against it at callback.
+   * the redirect so the ID token's `auth_time` can be checked against it at callback. Set only for a
+   * usable `max_age`: a non-negative finite number, or a string holding one. A blank, non-numeric or
+   * negative value is still sent but not enforced at callback.
    */
   maxAge?: number;
   [key: string]: unknown;
