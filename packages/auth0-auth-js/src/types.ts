@@ -465,6 +465,11 @@ export interface TokenByCodeOptions {
    * The `max_age` (in seconds) that was sent on the authorization request, if any. When provided,
    * the ID token's `auth_time` claim must be present and no older than `maxAge` seconds, or the
    * exchange is rejected with {@link TokenByCodeError}. Must be provided whenever `max_age` was sent.
+   *
+   * The check allows the same 30 second clock tolerance as the other time claims of the ID token
+   * (openid-client's default), so that a small difference between this server's clock and the
+   * authorization server's does not reject a login that just happened, `maxAge: 0` included. An
+   * authentication up to `maxAge` + 30 seconds old is therefore accepted.
    */
   maxAge?: number;
   /**

@@ -206,7 +206,7 @@ function validateSubjectToken(token: string): void {
 /**
  * Validates a token type input (`subject_token_type`, `actor_token_type`): RFC 8693 section 3
  * defines token types as URIs, so it must be a non-blank absolute URI such as `urn:acme:token`
- * or `https://acme.com/token`. Only the URI form is checked; Auth0 applies its own rules
+ * or `https://acme.com/token`, without a fragment. Only the URI form is checked; Auth0 applies its own rules
  * (reserved namespaces, matching a Token Exchange Profile).
  */
 function validateTokenType(name: 'subject_token_type' | 'actor_token_type', type: unknown): void {
@@ -216,8 +216,9 @@ function validateTokenType(name: 'subject_token_type' | 'actor_token_type', type
   if (type !== type.trim()) {
     throw new TokenExchangeError(`${name} must not include leading or trailing whitespace`);
   }
-  // RFC 3986 absolute URI: a scheme, a colon, then the rest (no whitespace).
-  if (!/^[a-z][a-z0-9+.-]*:\S+$/i.test(type)) {
+  // RFC 3986 absolute URI: a scheme, a colon, then the rest (no whitespace, and no fragment: an
+  // absolute-URI has none).
+  if (!/^[a-z][a-z0-9+.-]*:[^\s#]+$/i.test(type)) {
     throw new TokenExchangeError(`${name} must be an absolute URI, such as 'urn:acme:legacy-token'`);
   }
 }
@@ -1320,8 +1321,7 @@ export class AuthClient {
     requestOptions?: RequestOptions,
     capture?: boolean
   ): Promise<TokenResponse | ApiResponse<TokenResponse>> {
-    const { configuration } = await this.#discoverForRequest(requestOptions);
-
+    // Validate the input first, so invalid input fails before any request, discovery included.
     validateSubjectToken(options.subjectToken);
     validateTokenType('subject_token_type', options.subjectTokenType);
 
@@ -1329,6 +1329,9 @@ export class AuthClient {
       assertValidOrganization(options.organization);
     }
 
+    if (options.actorToken !== undefined && typeof options.actorToken !== 'string') {
+      throw new TokenExchangeError('actorToken must be a string');
+    }
     // RFC 8693 section 2.1: actor_token_type is required with actor_token and must not be sent
     // without it. An empty actor token counts as no actor token, so its type is dropped as well.
     const hasActorToken = typeof options.actorToken === 'string' && options.actorToken.length > 0;
@@ -1338,6 +1341,8 @@ export class AuthClient {
       }
       validateTokenType('actor_token_type', options.actorTokenType);
     }
+
+    const { configuration } = await this.#discoverForRequest(requestOptions);
 
     const tokenRequestParams = new URLSearchParams({
       subject_token_type: options.subjectTokenType,
