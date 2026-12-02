@@ -9,6 +9,11 @@ import type {
   GetAnonymousAccessTokenOptions,
 } from './types.js';
 
+/**
+ * Upper bound (seconds) for `expires_in` in an anonymous token response: 30 days, the maximum
+ * access token lifetime Auth0 allows for an API.
+ */
+const MAX_EXPIRES_IN = 2592000;
 
 /**
  * Parses an Auth0 token API response into an {@link AnonymousTokens} object.
@@ -21,6 +26,12 @@ function parseTokenResponse(apiResponse: AnonymousTokenApiResponse): AnonymousTo
   const expiresIn = apiResponse.expires_in;
   if (typeof expiresIn !== 'number' || !Number.isFinite(expiresIn)) {
     throw new AnonymousSessionError('server_error', 'expires_in missing or invalid in anonymous token response');
+  }
+  // A zero or negative lifetime would hand out a token that is already expired (and make every
+  // cached read renew it); an oversized one (e.g. milliseconds sent as seconds) would keep serving
+  // the token long after the JWT itself has expired.
+  if (expiresIn <= 0 || expiresIn > MAX_EXPIRES_IN) {
+    throw new AnonymousSessionError('server_error', `expires_in out of bounds in anonymous token response: ${expiresIn}`);
   }
   return {
     accessToken: apiResponse.access_token,
@@ -93,6 +104,7 @@ async function parseErrorResponse(response: Response): Promise<AnonymousSessionA
 export class AnonymousSessionClient {
   readonly #domain: string;
   readonly #baseUrl: string;
+  readonly #resolveBaseUrl?: () => Promise<string>;
   readonly #clientId: string;
   readonly #clientSecret?: string;
   readonly #clientAssertionSigningKey?: string | CryptoKey;
@@ -106,6 +118,7 @@ export class AnonymousSessionClient {
   constructor(options: AnonymousSessionClientOptions) {
     this.#domain = options.domain;
     this.#baseUrl = `https://${options.domain}`;
+    this.#resolveBaseUrl = options.resolveBaseUrl;
     this.#clientId = options.clientId;
     this.#clientSecret = options.clientSecret;
     this.#clientAssertionSigningKey = options.clientAssertionSigningKey;
@@ -277,7 +290,7 @@ export class AnonymousSessionClient {
    * ```
    */
   async logout(): Promise<void> {
-    const url = `${this.#baseUrl}/anonymous/logout`;
+    const url = `${await this.#getBaseUrl()}/anonymous/logout`;
 
     const body: Record<string, unknown> = {
       client_id: this.#clientId,
@@ -327,8 +340,6 @@ export class AnonymousSessionClient {
    * ```
    */
   async mintTransferToken(sessionToken: string): Promise<string | null> {
-    const url = `${this.#baseUrl}/anonymous/token`;
-
     const body: Record<string, unknown> = {
       client_id: this.#clientId,
       session_token: sessionToken,
@@ -336,6 +347,8 @@ export class AnonymousSessionClient {
     };
 
     try {
+      // Inside the `try`, so a base URL that cannot be resolved also returns `null`.
+      const url = `${await this.#getBaseUrl()}/anonymous/token`;
       const authFields = await buildClientAuthBody(
         {
           clientSecret: this.#clientSecret,
@@ -365,10 +378,18 @@ export class AnonymousSessionClient {
   }
 
   /**
+   * The base URL for a request: resolved per request when a resolver is set (under mTLS, the origin of the
+   * mTLS token endpoint alias), otherwise the fixed one.
+   */
+  #getBaseUrl(): Promise<string> {
+    return this.#resolveBaseUrl ? this.#resolveBaseUrl() : Promise.resolve(this.#baseUrl);
+  }
+
+  /**
    * Shared helper that calls `POST /anonymous/token` and returns parsed tokens.
    */
   async #postAnonymousToken(body: Record<string, unknown>): Promise<AnonymousTokens> {
-    const url = `${this.#baseUrl}/anonymous/token`;
+    const url = `${await this.#getBaseUrl()}/anonymous/token`;
 
     const authFields = await buildClientAuthBody(
       {
