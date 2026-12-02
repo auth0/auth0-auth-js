@@ -34,6 +34,7 @@ module.exports = {
     'Backchannel Logout',
     'MFA',
     'Passkeys',
+    'Embedded Authorization',
     'Passwordless',
     'Database',
     'Anonymous Sessions',
