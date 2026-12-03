@@ -601,7 +601,7 @@ const serverClient = new ServerClient({
 });
 ```
 
-For local development and tests against a mock server over `http`, pass an `http` URL and set `allowInsecureRequests`. Every request to the authorization server is then allowed over `http`. It is meant for local development and tests only; do not enable it in production. Without it, an `http` URL is sent to `https`, as before.
+For local development and tests against a mock server over `http`, pass an `http` URL and set `allowInsecureRequests`. Every request to the authorization server is then allowed over `http`. This includes `http` endpoints listed in the discovery document, even when `domain` uses `https`. It is meant for local development and tests only; do not enable it in production. Without it, an `http` URL is sent to `https`, as before.
 
 ```ts
 const serverClient = new ServerClient({
@@ -612,6 +612,8 @@ const serverClient = new ServerClient({
 ```
 
 `allowInsecureRequests` applies to a static `domain` only. A value returned by a domain resolver always uses `https`, so a value derived from a request cannot switch the SDK to `http`.
+
+An invalid `domain`, such as a `/.well-known/` metadata URL with `keepDomainPath`, is refused with the `DomainValidationError` of `@auth0/auth0-auth-js`. Backchannel logout requires a `jwks_uri` that uses `https`; an `http` `jwks_uri` is accepted only in static mode with `allowInsecureRequests`.
 
 ### Configuring a request time limit
 

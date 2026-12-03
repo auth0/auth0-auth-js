@@ -88,8 +88,9 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
   /**
    * The Auth0 domain, or a {@link DomainResolver}.
    *
-   * Either a host, or a URL. The path of a URL is ignored, unless `keepDomainPath` is set. `https` is always
-   * used, except for an `http` URL in static mode with `allowInsecureRequests`.
+   * Either a host, or a URL. The path of a URL is ignored, unless `keepDomainPath` is set. Discovery uses
+   * `https`, except for an `http` URL in static mode with `allowInsecureRequests`; see `allowInsecureRequests`
+   * for the endpoints listed in the discovery document.
    */
   domain: string | DomainResolver<TStoreOptions>;
   clientId: string;
@@ -144,10 +145,11 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    */
   customFetch?: typeof fetch;
   /**
-   * Allows `http` for the authorization server when `domain` is an `http` URL, for local development and
-   * tests against a mock server (for example `domain: 'http://localhost:3000'`). Every request to the
-   * authorization server is then allowed over `http`. Static mode only: a value returned by a
-   * {@link DomainResolver} always uses `https`. Do not enable it in production.
+   * Allows `http` for the authorization server, for local development and tests against a mock server (for
+   * example `domain: 'http://localhost:3000'`). Every request to the authorization server is then allowed over
+   * `http`. This includes `http` endpoints listed in the discovery document, even when `domain` uses `https`.
+   * Static mode only: a value returned by a {@link DomainResolver} always uses `https`. Do not enable it in
+   * production.
    *
    * @default false
    */

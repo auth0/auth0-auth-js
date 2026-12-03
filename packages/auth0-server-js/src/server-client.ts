@@ -84,7 +84,7 @@ import { ServerAnonymousClient } from './anonymous/server-anonymous-client.js';
 // keeps two issuers on one host apart. Without it the path is ignored, as before.
 const normalizeDomain = (value: string, keepPath = false) => {
   const trimmed = value.trim();
-  const parsed = trimmed.startsWith('http') ? new URL(trimmed) : new URL(`https://${trimmed}`);
+  const parsed = /^https?:\/\//i.test(trimmed) ? new URL(trimmed) : new URL(`https://${trimmed}`);
   const path = keepPath && parsed.pathname !== '/' ? parsed.pathname : '';
   return `${parsed.host.toLowerCase()}${path}`;
 };
