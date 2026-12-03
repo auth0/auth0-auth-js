@@ -470,6 +470,11 @@ export interface TokenByCodeOptions {
    * (openid-client's default), so that a small difference between this server's clock and the
    * authorization server's does not reject a login that just happened, `maxAge: 0` included. An
    * authentication up to `maxAge` + 30 seconds old is therefore accepted.
+   *
+   * When this check fails, the error message names `auth_time` and `max_age` (too old, or the claim
+   * is missing). `cause` holds the normalized error: `cause.message` is openid-client's original
+   * message, and `cause.error` and `cause.error_description` are empty because the check runs
+   * locally.
    */
   maxAge?: number;
   /**
@@ -574,7 +579,9 @@ export interface ExchangeProfileOptions {
    * - http://okta.com, https://okta.com
    * - urn:ietf, urn:auth0, urn:okta
    *
-   * The SDK rejects a blank value, or one that is not an absolute URI, before sending the request.
+   * The SDK throws a {@link TokenExchangeError} before any request, discovery included, when it is
+   * blank or not an absolute URI (a scheme, a colon, no whitespace, and parseable as a URL). This is
+   * a format check only; Auth0 applies its own rules.
    *
    * @example "urn:acme:legacy-token"
    * @example "http://acme.com/mcp-token"
@@ -638,8 +645,9 @@ export interface ExchangeProfileOptions {
   /**
    * A URI that identifies the type of the actor token (RFC 8693).
    *
-   * Must be a syntactically valid URI. Reserved namespaces are validated by the
-   * Auth0 platform, not the SDK.
+   * When `actorToken` is set, it must be an absolute URI (a scheme, a colon, no whitespace, and
+   * parseable as a URL), or the SDK throws a {@link TokenExchangeError} before any request. This is
+   * a format check only: reserved namespaces are validated by the Auth0 platform, not the SDK.
    *
    * Required when `actorToken` is set. Sent only together with `actorToken`: without an
    * actor token (or with an empty one) it is not sent, as RFC 8693 section 2.1 requires.
