@@ -204,6 +204,61 @@ function validateSubjectToken(token: string): void {
   }
 }
 
+/** Returns whether `value` parses as a URL (the WHATWG URL parser, available in every runtime). */
+function parsesAsUrl(value: string): boolean {
+  try {
+    new URL(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validates a token type input (`subject_token_type`, `actor_token_type`): RFC 8693 section 3
+ * defines token types as URIs, so it must be a non-blank absolute URI such as `urn:acme:token`
+ * or `https://acme.com/token` (a fragment is allowed): a scheme, a colon, no whitespace, and
+ * parseable as a URL. This is a format check only; Auth0 applies its own rules (reserved
+ * namespaces, matching a Token Exchange Profile).
+ */
+function validateTokenType(name: 'subject_token_type' | 'actor_token_type', type: unknown): void {
+  if (typeof type !== 'string' || type.trim().length === 0) {
+    throw new TokenExchangeError(`${name} is required and cannot be blank or whitespace`);
+  }
+  if (type !== type.trim()) {
+    throw new TokenExchangeError(`${name} must not include leading or trailing whitespace`);
+  }
+  // RFC 3986 URI: a scheme, a colon, then the rest (no whitespace), and parseable as a URL, which
+  // rejects malformed values such as `http://[bad` or `https://`. A fragment is allowed, as in
+  // `urn:acme:token#v1`: RFC 8693 section 3 says token types are URIs, and Auth0 accepts it.
+  if (!/^[a-z][a-z0-9+.-]*:\S+$/i.test(type) || !parsesAsUrl(type)) {
+    throw new TokenExchangeError(`${name} must be an absolute URI, such as 'urn:acme:legacy-token'`);
+  }
+}
+
+/**
+ * Returns a clear message when `e`, thrown by openid-client's `authorizationCodeGrant`, comes from
+ * the `maxAge` check of the ID token `auth_time`, and `undefined` for any other error.
+ */
+function maxAgeErrorMessage(e: unknown, maxAge: number | undefined): string | undefined {
+  if (maxAge === undefined || !(e instanceof client.ClientError)) return undefined;
+  const inner = e.cause as { message?: unknown; cause?: { claim?: unknown } } | undefined;
+  if (e.code === 'OAUTH_JWT_TIMESTAMP_CHECK_FAILED' && inner?.cause?.claim === 'auth_time') {
+    return (
+      `The ID token auth_time is older than max_age (${maxAge} seconds, plus 30 seconds of clock tolerance). ` +
+      'The user must log in again.'
+    );
+  }
+  if (
+    e.code === 'OAUTH_INVALID_RESPONSE' &&
+    typeof inner?.message === 'string' &&
+    inner.message.includes('"auth_time"')
+  ) {
+    return 'The ID token has no valid auth_time claim, which is required when max_age is set.';
+  }
+  return undefined;
+}
+
 /**
  * Appends extra parameters to URLSearchParams while enforcing security constraints.
  */
@@ -1314,17 +1369,28 @@ export class AuthClient {
     requestOptions?: RequestOptions,
     capture?: boolean
   ): Promise<TokenResponse | ApiResponse<TokenResponse>> {
-    const { configuration } = await this.#discoverForRequest(requestOptions);
-
+    // Validate the input first, so invalid input fails before any request, discovery included.
     validateSubjectToken(options.subjectToken);
+    validateTokenType('subject_token_type', options.subjectTokenType);
 
     if (options.organization !== undefined) {
       assertValidOrganization(options.organization);
     }
 
-    if (options.actorToken !== undefined && options.actorTokenType === undefined) {
-      throw new TokenExchangeError('actorTokenType is required when actorToken is provided');
+    if (options.actorToken !== undefined && typeof options.actorToken !== 'string') {
+      throw new TokenExchangeError('actorToken must be a string');
     }
+    // RFC 8693 section 2.1: actor_token_type is required with actor_token and must not be sent
+    // without it. An empty actor token counts as no actor token, so its type is dropped as well.
+    const hasActorToken = typeof options.actorToken === 'string' && options.actorToken.length > 0;
+    if (hasActorToken) {
+      if (options.actorTokenType === undefined || options.actorTokenType === '') {
+        throw new TokenExchangeError('actorTokenType is required when actorToken is provided');
+      }
+      validateTokenType('actor_token_type', options.actorTokenType);
+    }
+
+    const { configuration } = await this.#discoverForRequest(requestOptions);
 
     const tokenRequestParams = new URLSearchParams({
       subject_token_type: options.subjectTokenType,
@@ -1343,11 +1409,9 @@ export class AuthClient {
     if (options.organization) {
       tokenRequestParams.append('organization', options.organization);
     }
-    if (options.actorToken) {
-      tokenRequestParams.append('actor_token', options.actorToken);
-    }
-    if (options.actorTokenType) {
-      tokenRequestParams.append('actor_token_type', options.actorTokenType);
+    if (hasActorToken) {
+      tokenRequestParams.append('actor_token', options.actorToken!);
+      tokenRequestParams.append('actor_token_type', options.actorTokenType!);
     }
 
     appendExtraParams(tokenRequestParams, options.extra);
@@ -1578,8 +1642,9 @@ export class AuthClient {
       try {
         const tokenEndpointResponse = await client.authorizationCodeGrant(captureConfig, url, {
           pkceCodeVerifier: options.codeVerifier,
+          maxAge: options.maxAge,
           // An empty string is unset, as on the authorize side, which sends no `state` for it.
-        expectedState: options.expectedState || undefined,
+          expectedState: options.expectedState || undefined,
         });
         data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         capturedResponse = capturingFetch.getCapturedResponse();
@@ -1588,7 +1653,10 @@ export class AuthClient {
         }
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
-        const err = new TokenByCodeError('There was an error while trying to request a token.', toOAuth2Error(e));
+        const err = new TokenByCodeError(
+          maxAgeErrorMessage(e, options.maxAge) ?? 'There was an error while trying to request a token.',
+          toOAuth2Error(e)
+        );
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
         err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -1610,13 +1678,17 @@ export class AuthClient {
     try {
       const tokenEndpointResponse = await client.authorizationCodeGrant(bareCaptureConfig, url, {
         pkceCodeVerifier: options.codeVerifier,
+        maxAge: options.maxAge,
         // An empty string is unset, as on the authorize side, which sends no `state` for it.
         expectedState: options.expectedState || undefined,
       });
 
       tokenResponse = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
-      const err = new TokenByCodeError('There was an error while trying to request a token.', toOAuth2Error(e));
+      const err = new TokenByCodeError(
+        maxAgeErrorMessage(e, options.maxAge) ?? 'There was an error while trying to request a token.',
+        toOAuth2Error(e)
+      );
       const _bareCap = bareCapturingFetch.getCapturedResponse();
       err.statusCode = _bareCap?.status;
       err.headers = _bareCap ? filterSensitiveHeaders(_bareCap.headers) : undefined;
