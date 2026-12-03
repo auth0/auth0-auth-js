@@ -3,9 +3,20 @@ import type { AuthorizationParameters } from './types.js';
 export const DEFAULT_SCOPES = 'openid profile email offline_access';
 
 /**
+ * The one definition of "no audience" for the audience a token is stored under: `undefined`, `null` and the empty
+ * string all mean no audience, so the token is stored under the synthetic `'default'` key. What is sent is unchanged:
+ * auth-js sends an empty `audience` on the authorize and CIBA requests, and drops it everywhere else.
+ *
+ * @param audience An audience as passed by a caller or configured on the client
+ * @returns The audience, or `undefined` when it means no audience.
+ */
+export const normalizeAudience = (audience: string | null | undefined): string | undefined =>
+  typeof audience === 'string' && audience !== '' ? audience : undefined;
+
+/**
  * Resolves the audience that the authorize request carries. The request spreads the call's
  * `authorizationParams` over the client's, so an `audience` key in the call wins, also when it is
- * `undefined` or `null`, which mean no audience.
+ * `undefined`, `null` or `''`, which mean no audience.
  *
  * @param clientParams The `authorizationParams` of the client
  * @param callParams The `authorizationParams` of the call
@@ -14,10 +25,22 @@ export const DEFAULT_SCOPES = 'openid profile email offline_access';
 export const resolveAudience = (
   clientParams: AuthorizationParameters | undefined,
   callParams: AuthorizationParameters | undefined
-): string | undefined => {
-  const audience = callParams && 'audience' in callParams ? callParams.audience : clientParams?.audience;
-  return audience ?? undefined;
-};
+): string | undefined => resolveAudienceOption(callParams, clientParams?.audience);
+
+/**
+ * Resolves the audience of a call that takes it as a top-level `audience` option, by the same rule as
+ * {@link resolveAudience}: an `audience` key in the call wins over the default, also when it is `undefined`, `null`
+ * or `''`, which mean no audience (see {@link normalizeAudience}). Only a call without the key gets the default.
+ *
+ * @param options The options of the call, or the `authorizationParams` of the call.
+ * @param defaultAudience The audience to use when the call has no `audience` key.
+ * @returns The audience of the call, or `undefined` when it has none.
+ */
+export const resolveAudienceOption = (
+  options: { audience?: string | null } | undefined,
+  defaultAudience: string | undefined
+): string | undefined =>
+  normalizeAudience(options && 'audience' in options ? options.audience : defaultAudience);
 
 /**
  * Turns each `null` in the `authorizationParams` of a call into `undefined`, keeping the key. A `null`

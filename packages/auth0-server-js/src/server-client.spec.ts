@@ -4306,7 +4306,7 @@ test('getAccessToken - should return from auth0 when access_token expired', asyn
   expect(state.tokenSets.length).toBe(2);
 });
 
-test('getAccessToken - should return from auth0 and append to the state when audience differ', async () => {
+test('getAccessToken - without an audience, should refresh the token set of the latest login in place, not store it under the client audience', async () => {
   const mockStateStore = {
     get: vi.fn(),
     set: vi.fn(),
@@ -4351,8 +4351,13 @@ test('getAccessToken - should return from auth0 and append to the state when aud
   const args = mockStateStore.set.mock.calls[0];
   const state = args?.[1];
 
+  // The refresh requests no audience, so Auth0 issues it for the audience of the session's refresh token: the only
+  // login was for '<audience_2>', so it is stored and returned under that, not under the client's '<audience>'.
   expect(accessTokenResult.accessToken).toBe(accessToken);
-  expect(state.tokenSets.length).toBe(2);
+  expect(accessTokenResult.audience).toBe('<audience_2>');
+  expect(state.tokenSets.length).toBe(1);
+  expect(state.tokenSets[0].audience).toBe('<audience_2>');
+  expect(state.tokenSets[0].accessToken).toBe(accessToken);
 });
 
 test('getAccessToken - should return from auth0 and append to the state when scope differ', async () => {

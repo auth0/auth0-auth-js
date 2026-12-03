@@ -1,7 +1,7 @@
 import { decodeJwt } from 'jose';
 import { AnonymousSessionError } from '@auth0/auth0-auth-js';
 import { AnonymousSessionExpiredError, MissingAnonymousSessionError } from '../errors.js';
-import { compareScopes } from '../utils.js';
+import { compareScopes, resolveAudienceOption } from '../utils.js';
 import type {
   CreateAnonymousSessionOptions,
   GetAnonymousAccessTokenOptions,
@@ -183,7 +183,7 @@ export class ServerAnonymousClient<TStoreOptions = unknown> {
     storeOptions?: TStoreOptions
   ): Promise<TokenSet> {
     const domain = await this.#options.resolveDomain(storeOptions);
-    const requestedAudience = options?.audience ?? this.#options.defaultAudience;
+    const requestedAudience = resolveAudienceOption(options, this.#options.defaultAudience);
     const audience = requestedAudience ?? DEFAULT_AUDIENCE_CACHE_KEY;
     const scope = options?.scope;
 
@@ -268,7 +268,7 @@ export class ServerAnonymousClient<TStoreOptions = unknown> {
       );
     }
 
-    const requestedAudience = options?.audience ?? this.#options.defaultAudience;
+    const requestedAudience = resolveAudienceOption(options, this.#options.defaultAudience);
     const audience = requestedAudience ?? DEFAULT_AUDIENCE_CACHE_KEY;
     const scope = options?.scope;
 
