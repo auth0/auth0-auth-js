@@ -255,6 +255,28 @@ await serverClient.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, st
 });
 ```
 
+### Login or step-up: pass `origin`
+
+`verify()` completes two different things, and the `mfaToken` is sealed, so the SDK cannot tell which one it is. The code that caught the `mfa_required` error knows, so pass it as `origin`:
+
+| `origin` | Auth0 answered `mfa_required` to | What `verify()` saves |
+|---|---|---|
+| `'login'` | a login method: `completePasswordless()`, `completePasswordlessMagicLink()`, `passkey.getToken()`, `passkey.complete()` or `loginWithCustomTokenExchange()` | The session of a login: this token set goes first, `user`, `sid` and the session start time come from its ID token, and a different user or organization starts a fresh session. |
+| `'refresh'` (default) | `getAccessToken()`, which is a step-up of the session you already have | The session keeps its `user`, `sid` and start time, and the token set is added after the ones it has. |
+
+```ts
+try {
+  await serverClient.completePasswordless({ connection: 'email', email, verificationCode }, storeOptions);
+} catch (error) {
+  if (isMfaRequiredError(error)) {
+    // Later, once the user has entered the code:
+    await serverClient.mfa.verify({ mfaToken: error.cause.mfa_token, factorType: 'otp', otp, origin: 'login' }, storeOptions);
+  }
+}
+```
+
+Without `origin: 'login'`, a login that completes for a user who still has a session keeps that session's old identity, and its token set is added after the others. Because the new refresh token belongs to this login, a later `getAccessToken()` without an audience can then store its token under the wrong audience.
+
 To target a specific audience when storing the token set, pass `audience` in the verify options:
 
 ```ts

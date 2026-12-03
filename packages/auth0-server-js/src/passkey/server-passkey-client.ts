@@ -1,7 +1,7 @@
 import { OrganizationValidationError, PasskeyGetTokenError } from '@auth0/auth0-auth-js';
 import { MissingRequiredArgumentError, MissingTransactionError } from '../errors.js';
 import { applySessionExpiryAtLogin, runBeforeSessionSaved, updateStateData } from '../state/utils.js';
-import { ensureOpenIdScope, resolveAudienceOption } from '../utils.js';
+import { audienceLabel, ensureOpenIdScope, resolveAudienceOption } from '../utils.js';
 import {
   assertVerificationCodes,
   createPasskeyTransaction,
@@ -460,7 +460,7 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
 
     const stateData = await runBeforeSessionSaved(
       applySessionExpiryAtLogin(
-        updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, {
+        updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
           domain,
           login: true,
           requestedScope: scope,

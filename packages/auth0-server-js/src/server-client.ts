@@ -77,6 +77,8 @@ import {
   ensureOpenIdScope,
   isGeneratedState,
   mergeScopes,
+  audienceLabel,
+  DEFAULT_AUDIENCE_LABEL,
   normalizeAudience,
   normalizeNullParams,
   resolveAudience,
@@ -420,7 +422,7 @@ export class ServerClient<TStoreOptions = unknown> {
         domain,
         stateStore: this.#stateStore,
         stateStoreIdentifier: this.#stateStoreIdentifier,
-        defaultAudience: this.#options.authorizationParams?.audience ?? 'default',
+        defaultAudience: audienceLabel(this.#options.authorizationParams?.audience),
         defaultScope: this.#options.authorizationParams?.scope,
         onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
       });
@@ -997,7 +999,7 @@ export class ServerClient<TStoreOptions = unknown> {
         user,
         // Nothing is stored in this mode, so the issued tokens are returned to the application.
         idToken: tokenEndpointResponse.idToken,
-        tokenSet: createUpdatedTokenSet(transactionData.audience ?? 'default', tokenEndpointResponse),
+        tokenSet: createUpdatedTokenSet(audienceLabel(transactionData.audience), tokenEndpointResponse),
         sessionExpiresAt,
         anonymousSessionLinked,
       };
@@ -1005,7 +1007,7 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
     let stateData = applySessionExpiryAtLogin(
-      updateStateData(transactionData.audience ?? 'default', existingStateData, tokenEndpointResponse, {
+      updateStateData(audienceLabel(transactionData.audience), existingStateData, tokenEndpointResponse, {
         domain,
         login: true,
         requestedScope: transactionData.scope,
@@ -1267,7 +1269,7 @@ export class ServerClient<TStoreOptions = unknown> {
     // An empty audience is still sent, but stored under 'default'.
     const audience = resolveAudience(this.#options.authorizationParams, authorizationParams);
     const stateData = applySessionExpiryAtLogin(
-      updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, {
+      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
         domain,
         login: true,
         requestedScope: scope,
@@ -1423,6 +1425,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {PasswordlessVerifyError} If the code is invalid, expired, or rate-limited. When the
    *   connection requires MFA, the server responds with `mfa_required`; narrow the thrown error
    *   with `isMfaRequiredError(error)` to read `cause.mfa_token`.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
    * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
@@ -1495,11 +1498,14 @@ export class ServerClient<TStoreOptions = unknown> {
 
     // Stored under the audience that was sent.
     const stateData = await runBeforeSessionSaved(
-      updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, {
-        domain,
-        login: true,
-        requestedScope: scope,
-      }),
+      applySessionExpiryAtLogin(
+        updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
+          domain,
+          login: true,
+          requestedScope: scope,
+        }),
+        tokenEndpointResponse.claims
+      ),
       tokenEndpointResponse,
       loginOptions
     );
@@ -1540,6 +1546,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *   `enableParallelTransactions` on, only when a transaction was found under the fixed identifier.
    * @throws {TokenByCodeError} If the token exchange fails. With `enableParallelTransactions`, the transaction is
    *   then deleted.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
    * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted, and the
    * transaction is not deleted (as for any error before the session is saved; its code is already spent).
    *
@@ -1602,11 +1609,14 @@ export class ServerClient<TStoreOptions = unknown> {
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
     const stateData = await runBeforeSessionSaved(
-      updateStateData(transactionData.audience ?? 'default', existingStateData, tokenEndpointResponse, {
-        domain,
-        login: true,
-        requestedScope: transactionData.scope,
-      }),
+      applySessionExpiryAtLogin(
+        updateStateData(audienceLabel(transactionData.audience), existingStateData, tokenEndpointResponse, {
+          domain,
+          login: true,
+          requestedScope: transactionData.scope,
+        }),
+        tokenEndpointResponse.claims
+      ),
       tokenEndpointResponse,
       loginOptions
     );
@@ -1823,7 +1833,7 @@ export class ServerClient<TStoreOptions = unknown> {
       requestedAudience ??
       stateData?.tokenSets[0]?.audience ??
       normalizeAudience(this.#options.authorizationParams?.audience) ??
-      'default';
+      DEFAULT_AUDIENCE_LABEL;
     // The scope asked for, as nextjs-auth0 computes it: the call's scope merged with the configured one, or
     // the call's scope alone with `mergeScopes: false`. It is the lookup key and is saved with the new token.
     const configuredScope = this.#options.authorizationParams?.scope;
@@ -2298,6 +2308,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @throws {TokenExchangeError} If the exchange fails or the subject token is invalid.
    * @throws {MissingClientAuthError} If client credentials are not configured.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
    *
    * @returns A promise resolving to an object containing `authorizationDetails` when RAR was used.
    *
@@ -2346,11 +2357,14 @@ export class ServerClient<TStoreOptions = unknown> {
     // Stored under the audience that was sent: the exchange sends only `options.audience`, with no fallback to the
     // client's audience.
     const audience = resolveAudienceOption(options, undefined);
-    const stateData = updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, {
-      domain,
-      login: true,
-      requestedScope: scope,
-    });
+    const stateData = applySessionExpiryAtLogin(
+      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
+        domain,
+        login: true,
+        requestedScope: scope,
+      }),
+      tokenEndpointResponse.claims
+    );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
     await this.#clearAnonymousSessionAfterLogin(storeOptions);
@@ -2663,7 +2677,9 @@ export class ServerClient<TStoreOptions = unknown> {
     // agent session — it does not persist anything about the STT. It requests no audience, so it
     // is stored under the latest login's audience, as a `getAccessToken()` refresh is.
     const audience =
-      stateData.tokenSets[0]?.audience ?? normalizeAudience(this.#options.authorizationParams?.audience) ?? 'default';
+      stateData.tokenSets[0]?.audience ??
+      normalizeAudience(this.#options.authorizationParams?.audience) ??
+      DEFAULT_AUDIENCE_LABEL;
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
     // No session now means a logout deleted it during the refresh: do not save a new session, which
     // would undo the logout.

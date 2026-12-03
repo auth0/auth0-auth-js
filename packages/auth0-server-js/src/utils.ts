@@ -14,6 +14,22 @@ export const normalizeAudience = (audience: string | null | undefined): string |
   typeof audience === 'string' && audience !== '' ? audience : undefined;
 
 /**
+ * The key a token is stored under when it has no audience. It is only a cache key: it is never sent to Auth0.
+ */
+export const DEFAULT_AUDIENCE_LABEL = 'default';
+
+/**
+ * The audience label a token is stored under: the audience when there is one, else {@link DEFAULT_AUDIENCE_LABEL}.
+ * `undefined`, `null` and `''` all mean no audience (see {@link normalizeAudience}). Every login and refresh stores
+ * its token under this label, so they agree on the key.
+ *
+ * @param audience The audience of the call, as resolved by {@link resolveAudience} or {@link resolveAudienceOption}
+ * @returns The label to store the token under.
+ */
+export const audienceLabel = (audience: string | null | undefined): string =>
+  normalizeAudience(audience) ?? DEFAULT_AUDIENCE_LABEL;
+
+/**
  * Resolves the audience that the authorize request carries. The request spreads the call's
  * `authorizationParams` over the client's, so an `audience` key in the call wins, also when it is
  * `undefined`, `null` or `''`, which mean no audience.

@@ -15671,3 +15671,91 @@ describe('getAccessToken - beforeSessionSaved', () => {
     });
   });
 });
+
+describe('logins that complete without a redirect apply the session_expiry ceiling', () => {
+  const iat = Math.floor(Date.now() / 1000);
+  const logins = {
+    'completePasswordless (OTP)': (serverClient: ServerClient) =>
+      serverClient.completePasswordless({ connection: 'email', email: 'user@example.com', verificationCode: '123456' }),
+    'completePasswordlessMagicLink': (serverClient: ServerClient) =>
+      serverClient.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=s1`)),
+    'loginWithCustomTokenExchange': (serverClient: ServerClient) =>
+      serverClient.loginWithCustomTokenExchange({ subjectToken: 'x', subjectTokenType: 'urn:acme:legacy-token' }),
+  } as const;
+
+  const setup = async (idTokenClaims: Record<string, unknown>, existing?: { sessionExpiresAt?: number }) => {
+    server.use(
+      http.post(mockOpenIdConfiguration.token_endpoint, async () =>
+        HttpResponse.json({
+          access_token: accessToken,
+          id_token: await generateToken(domain, 'user_123', '<client_id>', undefined, { iat, ...idTokenClaims }),
+          expires_in: 86400,
+          token_type: 'Bearer',
+          scope: 'openid',
+        })
+      )
+    );
+    const stateStore = {
+      get: vi.fn().mockResolvedValue(
+        existing && {
+          user: { sub: 'user_123', iss: `https://${domain}/` },
+          idToken: 'old',
+          refreshToken: 'old-rt',
+          tokenSets: [],
+          internal: { sid: 'old-sid', createdAt: 1 },
+          ...existing,
+        }
+      ),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const transactionStore = {
+      get: vi.fn().mockResolvedValue({ state: 's1', domain }),
+      set: vi.fn(),
+      delete: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      stateStore,
+      transactionStore,
+    });
+    return { serverClient, stateStore };
+  };
+
+  describe.each(Object.entries(logins))('%s', (_, login) => {
+    test('throws SessionExpiredError and persists nothing when session_expiry is already past at login', async () => {
+      const { serverClient, stateStore } = await setup({ session_expiry: iat });
+
+      await expect(login(serverClient)).rejects.toBeInstanceOf(SessionExpiredError);
+
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('stores the ceiling of the login', async () => {
+      const { serverClient, stateStore } = await setup({ session_expiry: iat + 3600 });
+
+      await login(serverClient);
+
+      expect(stateStore.set.mock.calls[0]![1].sessionExpiresAt).toBe(iat + 3600);
+    });
+
+    test('a login again replaces the ceiling of the earlier login with its own', async () => {
+      const { serverClient, stateStore } = await setup({ session_expiry: iat + 7200 }, { sessionExpiresAt: iat + 60 });
+
+      await login(serverClient);
+
+      expect(stateStore.set.mock.calls[0]![1].sessionExpiresAt).toBe(iat + 7200);
+    });
+
+    test('a login again without a ceiling clears the ceiling of the earlier login', async () => {
+      const { serverClient, stateStore } = await setup({}, { sessionExpiresAt: iat + 60 });
+
+      await login(serverClient);
+
+      expect(stateStore.set.mock.calls[0]![1].sessionExpiresAt).toBeUndefined();
+    });
+  });
+});

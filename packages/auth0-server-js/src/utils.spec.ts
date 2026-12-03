@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import type { AuthorizationParameters } from './types.js';
 import {
   cacheKeyScope,
@@ -9,6 +9,8 @@ import {
   normalizeNullParams,
   resolveAudience,
   resolveAudienceOption,
+  audienceLabel,
+  DEFAULT_AUDIENCE_LABEL,
 } from './utils.js';
 
 test('digestAnonymousSessionToken returns the hex-encoded SHA-256 digest', async () => {
@@ -247,4 +249,19 @@ test('cacheKeyScope - is the requested scope, else the granted scope', () => {
   expect(cacheKeyScope({ scope: 'a', requestedScope: 'a b' })).toBe('a b');
   expect(cacheKeyScope({ scope: 'a' })).toBe('a');
   expect(cacheKeyScope({ scope: undefined })).toBeUndefined();
+});
+
+describe('audienceLabel', () => {
+  test.each([
+    ['an audience', 'https://api.example.com', 'https://api.example.com'],
+    ['undefined', undefined, DEFAULT_AUDIENCE_LABEL],
+    ['null', null, DEFAULT_AUDIENCE_LABEL],
+    ["''", '', DEFAULT_AUDIENCE_LABEL],
+  ])('%s', (_, audience, expected) => {
+    expect(audienceLabel(audience)).toBe(expected);
+  });
+
+  test('the label of no audience is "default"', () => {
+    expect(DEFAULT_AUDIENCE_LABEL).toBe('default');
+  });
 });

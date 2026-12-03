@@ -1,6 +1,6 @@
 import { updateStateData, applySessionExpiryAtLogin, runBeforeSessionSaved } from '../state/utils.js';
 import type { CompleteLoginOptions } from '../types.js';
-import { mergeScopes } from '../utils.js';
+import { audienceLabel, mergeScopes, resolveAudienceOption } from '../utils.js';
 import type { ServerMfaClientOptions, MfaVerifyResponse, ServerMfaVerifyOptions } from './types.js';
 import type {
   ListAuthenticatorsOptions,
@@ -62,12 +62,16 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * Exchanges the MFA token and verification code for access, ID, and refresh tokens,
    * then saves them into the user's session automatically.
    *
-   * Unlike a login method, this does not start a fresh session. Verifying MFA completes the step-up of a session
-   * that already exists, so the `user`, `sid` and session start time of that session are kept, like on a refresh.
+   * What it saves depends on `options.origin`, which tells what Auth0 answered with `mfa_required`:
+   * - `'login'`: this completes a login (`completePasswordless`, `passkey.getToken`, ...), so the session is saved as
+   *   after any login: this token set goes first, `user`, `sid` and the session start time come from its ID token,
+   *   and a different user or organization starts a fresh session.
+   * - `'refresh'` (the default): this completes the step-up of a session that already exists (`getAccessToken()`), so
+   *   the `user`, `sid` and session start time of that session are kept, like on a refresh.
    *
-   * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify. Pass the
-   *   `scope` of the `getAccessToken()` call that Auth0 answered with `mfa_required`, so the new token is found
-   *   again for it.
+   * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify. Pass `origin`
+   *   (see {@link ServerMfaVerifyOptions}), and the `scope` of the `getAccessToken()` call that Auth0 answered with
+   *   `mfa_required`, so the new token is found again for it.
    * @param storeOptions - Optional options forwarded to the session store. Can be omitted when
    *   using the built-in stores; required if your custom store needs extra context (e.g. a request object).
    * @param requestOptions - Optional per-request options (signal, headers, customFetch).
@@ -85,7 +89,8 @@ export class ServerMfaClient<TStoreOptions = unknown> {
   ): Promise<MfaVerifyResponse> {
     const tokenResponse = await this.#options.authClient.mfa.verify(options, requestOptions);
 
-    const audience = options.audience ?? this.#options.defaultAudience;
+    // Aligned with the logins: an `audience` key in the call wins, also when it is `''` or `undefined` (no audience).
+    const audience = audienceLabel(resolveAudienceOption(options, this.#options.defaultAudience));
     const existingStateData = await this.#options.stateStore.get(
       this.#options.stateStoreIdentifier,
       storeOptions
@@ -95,6 +100,7 @@ export class ServerMfaClient<TStoreOptions = unknown> {
       applySessionExpiryAtLogin(
         updateStateData(audience, existingStateData, tokenResponse, {
           domain: this.#options.domain,
+          login: options.origin === 'login',
           requestedScope: options.scope ? mergeScopes(this.#options.defaultScope, options.scope) : undefined,
         }),
         tokenResponse.claims

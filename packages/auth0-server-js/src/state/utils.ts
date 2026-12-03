@@ -224,7 +224,8 @@ export function checkSessionExpiryAtLogin(claims: TokenResponse['claims']): numb
 /**
  * Stamps the IPSIE `session_expiry` ceiling onto freshly-built login state.
  *
- * Call this ONLY at the login sites (interactive login, backchannel login, MFA verify, passkey login) — i.e.
+ * Call this ONLY at the login sites (every login: interactive, backchannel, passwordless, magic link, custom token
+ * exchange, passkey, MFA verify) — i.e.
  * with the state produced by {@link updateStateData} from a genuine authentication response.
  * It must NOT be called on the refresh path: the ceiling is write-once per authentication and
  * preserved unchanged across refreshes (see {@link updateStateData}).
@@ -415,7 +416,7 @@ export function updateStateData(
     }
 
     // The `session_expiry` ceiling is intentionally NOT derived here. It is stamped once at the
-    // login sites (interactive login, backchannel login, MFA verify, passkey login) and preserved across every
+    // login sites (every login: interactive, backchannel, passwordless, magic link, custom token exchange, passkey, MFA verify) and preserved across every
     // refresh via the `...stateData` spread below. A refresh-token grant must never overwrite the
     // ceiling — even when a Post-Login Action stamps `session_expiry` on the refreshed ID token —
     // because that would let the session outlive the bound asserted at the original login.
