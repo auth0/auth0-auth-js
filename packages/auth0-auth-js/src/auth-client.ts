@@ -67,6 +67,7 @@ import {
 } from './types.js';
 import { resolveCacheConfig, DiscoveryCacheFactory } from './cache-provider.js';
 import type { DiscoveryCache } from './cache-provider.js';
+import { resolveAuthorizationServer, type AuthorizationServer } from './authorization-server.js';
 
 const DEFAULT_SCOPES = 'openid profile email offline_access';
 
@@ -201,6 +202,61 @@ function validateSubjectToken(token: string): void {
   if (/^bearer\s+/i.test(token)) {
     throw new TokenExchangeError("subject_token must not include the 'Bearer ' prefix");
   }
+}
+
+/** Returns whether `value` parses as a URL (the WHATWG URL parser, available in every runtime). */
+function parsesAsUrl(value: string): boolean {
+  try {
+    new URL(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validates a token type input (`subject_token_type`, `actor_token_type`): RFC 8693 section 3
+ * defines token types as URIs, so it must be a non-blank absolute URI such as `urn:acme:token`
+ * or `https://acme.com/token` (a fragment is allowed): a scheme, a colon, no whitespace, and
+ * parseable as a URL. This is a format check only; Auth0 applies its own rules (reserved
+ * namespaces, matching a Token Exchange Profile).
+ */
+function validateTokenType(name: 'subject_token_type' | 'actor_token_type', type: unknown): void {
+  if (typeof type !== 'string' || type.trim().length === 0) {
+    throw new TokenExchangeError(`${name} is required and cannot be blank or whitespace`);
+  }
+  if (type !== type.trim()) {
+    throw new TokenExchangeError(`${name} must not include leading or trailing whitespace`);
+  }
+  // RFC 3986 URI: a scheme, a colon, then the rest (no whitespace), and parseable as a URL, which
+  // rejects malformed values such as `http://[bad` or `https://`. A fragment is allowed, as in
+  // `urn:acme:token#v1`: RFC 8693 section 3 says token types are URIs, and Auth0 accepts it.
+  if (!/^[a-z][a-z0-9+.-]*:\S+$/i.test(type) || !parsesAsUrl(type)) {
+    throw new TokenExchangeError(`${name} must be an absolute URI, such as 'urn:acme:legacy-token'`);
+  }
+}
+
+/**
+ * Returns a clear message when `e`, thrown by openid-client's `authorizationCodeGrant`, comes from
+ * the `maxAge` check of the ID token `auth_time`, and `undefined` for any other error.
+ */
+function maxAgeErrorMessage(e: unknown, maxAge: number | undefined): string | undefined {
+  if (maxAge === undefined || !(e instanceof client.ClientError)) return undefined;
+  const inner = e.cause as { message?: unknown; cause?: { claim?: unknown } } | undefined;
+  if (e.code === 'OAUTH_JWT_TIMESTAMP_CHECK_FAILED' && inner?.cause?.claim === 'auth_time') {
+    return (
+      `The ID token auth_time is older than max_age (${maxAge} seconds, plus 30 seconds of clock tolerance). ` +
+      'The user must log in again.'
+    );
+  }
+  if (
+    e.code === 'OAUTH_INVALID_RESPONSE' &&
+    typeof inner?.message === 'string' &&
+    inner.message.includes('"auth_time"')
+  ) {
+    return 'The ID token has no valid auth_time claim, which is required when max_age is set.';
+  }
+  return undefined;
 }
 
 /**
@@ -338,6 +394,7 @@ export class AuthClient {
   #serverMetadata: client.ServerMetadata | undefined;
   #clientAuthPromise: Promise<client.ClientAuth> | undefined;
   readonly #options: AuthClientOptions;
+  readonly #server: AuthorizationServer;
   readonly #customFetch: typeof fetch;
   readonly #telemetryConfig: TelemetryConfig;
   #jwks?: ReturnType<typeof createRemoteJWKSet>;
@@ -386,6 +443,8 @@ export class AuthClient {
   /** @category Getting Started */
   constructor(options: AuthClientOptions) {
     this.#options = options;
+    // Validated first, so an unusable `domain` throws before anything else is set up.
+    this.#server = resolveAuthorizationServer(options.domain, options.allowInsecureRequests);
 
     // When mTLS is being used, a custom fetch implementation is required.
     if (options.useMtls && !options.customFetch) {
@@ -414,6 +473,7 @@ export class AuthClient {
 
     this.mfa = new MfaClient({
       domain: this.#options.domain,
+      baseUrl: this.#server.baseUrl,
       clientId: this.#options.clientId,
       clientSecret: this.#options.clientSecret,
       customFetch: this.#customFetch,
@@ -435,6 +495,7 @@ export class AuthClient {
     // client-authentication method.
     this.passkey = new PasskeyClient({
       domain: this.#options.domain,
+      baseUrl: this.#server.baseUrl,
       clientId: this.#options.clientId,
       clientSecret: this.#options.clientSecret,
       useMtls: this.#options.useMtls,
@@ -483,6 +544,7 @@ export class AuthClient {
     // without the passkey JSON fetch shim, since this is a normal form-encoded grant.
     this.passwordless = new PasswordlessClient({
       domain: this.#options.domain,
+      baseUrl: this.#server.baseUrl,
       clientId: this.#options.clientId,
       customFetch: this.#customFetch,
       telemetryConfig: this.#telemetryConfig,
@@ -532,6 +594,7 @@ export class AuthClient {
 
     this.database = new DatabaseClient({
       domain: this.#options.domain,
+      baseUrl: this.#server.baseUrl,
       clientId: this.#options.clientId,
       customFetch: this.#customFetch,
       telemetryConfig: this.#telemetryConfig,
@@ -539,6 +602,7 @@ export class AuthClient {
 
     this.anonymous = new AnonymousSessionClient({
       domain: this.#options.domain,
+      baseUrl: this.#server.baseUrl,
       // Under mTLS the anonymous endpoints are reached through the origin of the mTLS token endpoint alias,
       // which only discovery knows. `#discover()` throws the missing-alias error when none is advertised.
       ...(this.#options.useMtls && {
@@ -564,8 +628,7 @@ export class AuthClient {
   }
 
   #getDiscoveryCacheKey(): string {
-    const domain = this.#options.domain.toLowerCase();
-    return `${domain}|mtls:${this.#options.useMtls ? '1' : '0'}`;
+    return `${this.#server.cacheKey}|mtls:${this.#options.useMtls ? '1' : '0'}`;
   }
 
   async #createConfiguration(
@@ -593,6 +656,9 @@ export class AuthClient {
       clientAuth
     );
     configuration[client.customFetch] = fetchImpl ?? this.#customFetch;
+    if (this.#options.allowInsecureRequests) {
+      client.allowInsecureRequests(configuration);
+    }
     if (this.#options.httpTimeout !== undefined) {
       configuration.timeout = openidClientTimeoutSeconds(this.#options.httpTimeout);
     }
@@ -690,12 +756,13 @@ export class AuthClient {
     // fetch shareable between strict and optional callers.
     const discoveryPromise = (async () => {
       const configuration = await client.discovery(
-        new URL(`https://${this.#options.domain}`),
+        this.#server.issuer,
         this.#options.clientId,
         { use_mtls_endpoint_aliases: this.#options.useMtls },
         client.None(),
         {
           [client.customFetch]: this.#customFetch,
+          ...(this.#options.allowInsecureRequests && { execute: [client.allowInsecureRequests] }),
           ...(this.#options.httpTimeout !== undefined && {
             timeout: openidClientTimeoutSeconds(this.#options.httpTimeout),
           }),
@@ -1301,17 +1368,28 @@ export class AuthClient {
     requestOptions?: RequestOptions,
     capture?: boolean
   ): Promise<TokenResponse | ApiResponse<TokenResponse>> {
-    const { configuration } = await this.#discoverForRequest(requestOptions);
-
+    // Validate the input first, so invalid input fails before any request, discovery included.
     validateSubjectToken(options.subjectToken);
+    validateTokenType('subject_token_type', options.subjectTokenType);
 
     if (options.organization !== undefined) {
       assertValidOrganization(options.organization);
     }
 
-    if (options.actorToken !== undefined && options.actorTokenType === undefined) {
-      throw new TokenExchangeError('actorTokenType is required when actorToken is provided');
+    if (options.actorToken !== undefined && typeof options.actorToken !== 'string') {
+      throw new TokenExchangeError('actorToken must be a string');
     }
+    // RFC 8693 section 2.1: actor_token_type is required with actor_token and must not be sent
+    // without it. An empty actor token counts as no actor token, so its type is dropped as well.
+    const hasActorToken = typeof options.actorToken === 'string' && options.actorToken.length > 0;
+    if (hasActorToken) {
+      if (options.actorTokenType === undefined || options.actorTokenType === '') {
+        throw new TokenExchangeError('actorTokenType is required when actorToken is provided');
+      }
+      validateTokenType('actor_token_type', options.actorTokenType);
+    }
+
+    const { configuration } = await this.#discoverForRequest(requestOptions);
 
     const tokenRequestParams = new URLSearchParams({
       subject_token_type: options.subjectTokenType,
@@ -1330,11 +1408,9 @@ export class AuthClient {
     if (options.organization) {
       tokenRequestParams.append('organization', options.organization);
     }
-    if (options.actorToken) {
-      tokenRequestParams.append('actor_token', options.actorToken);
-    }
-    if (options.actorTokenType) {
-      tokenRequestParams.append('actor_token_type', options.actorTokenType);
+    if (hasActorToken) {
+      tokenRequestParams.append('actor_token', options.actorToken!);
+      tokenRequestParams.append('actor_token_type', options.actorTokenType!);
     }
 
     appendExtraParams(tokenRequestParams, options.extra);
@@ -1564,8 +1640,9 @@ export class AuthClient {
       try {
         const tokenEndpointResponse = await client.authorizationCodeGrant(captureConfig, url, {
           pkceCodeVerifier: options.codeVerifier,
+          maxAge: options.maxAge,
           // An empty string is unset, as on the authorize side, which sends no `state` for it.
-        expectedState: options.expectedState || undefined,
+          expectedState: options.expectedState || undefined,
         });
         data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         capturedResponse = capturingFetch.getCapturedResponse();
@@ -1574,7 +1651,10 @@ export class AuthClient {
         }
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
-        const err = new TokenByCodeError('There was an error while trying to request a token.', toOAuth2Error(e));
+        const err = new TokenByCodeError(
+          maxAgeErrorMessage(e, options.maxAge) ?? 'There was an error while trying to request a token.',
+          toOAuth2Error(e)
+        );
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
         err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -1596,13 +1676,17 @@ export class AuthClient {
     try {
       const tokenEndpointResponse = await client.authorizationCodeGrant(bareCaptureConfig, url, {
         pkceCodeVerifier: options.codeVerifier,
+        maxAge: options.maxAge,
         // An empty string is unset, as on the authorize side, which sends no `state` for it.
         expectedState: options.expectedState || undefined,
       });
 
       tokenResponse = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
-      const err = new TokenByCodeError('There was an error while trying to request a token.', toOAuth2Error(e));
+      const err = new TokenByCodeError(
+        maxAgeErrorMessage(e, options.maxAge) ?? 'There was an error while trying to request a token.',
+        toOAuth2Error(e)
+      );
       const _bareCap = bareCapturingFetch.getCapturedResponse();
       err.statusCode = _bareCap?.status;
       err.headers = _bareCap ? filterSensitiveHeaders(_bareCap.headers) : undefined;
@@ -2343,7 +2427,7 @@ export class AuthClient {
     // This can happen for tenants that do not have RP-Initiated Logout enabled.
     // The v2 endpoint takes none of `id_token_hint`, `logout_hint` or `state`.
     if (strategy === 'v2' || !serverMetadata.end_session_endpoint) {
-      const url = new URL(`https://${this.#options.domain}/v2/logout`);
+      const url = new URL(`${this.#server.baseUrl}/v2/logout`);
       url.searchParams.set('returnTo', options.returnTo);
       url.searchParams.set('client_id', this.#options.clientId);
       if (options.federated) {
@@ -2375,7 +2459,11 @@ export class AuthClient {
    * Verifies whether a logout token is valid.
    * @param options Options used to verify the logout token.
    *
-   * @throws {VerifyLogoutTokenError} If there was an issue verifying the logout token.
+   * The keys are fetched from the `jwks_uri` in the discovery document, which must use `https`
+   * (`http` is accepted only with `allowInsecureRequests`).
+   *
+   * @throws {VerifyLogoutTokenError} If there was an issue verifying the logout token, or if the `jwks_uri`
+   *   does not use `https` and `allowInsecureRequests` is not set.
    *
    * @returns An object containing the `sid` and `sub` claims from the logout token, and `iss`, the verified issuer of the logout token.
    *
@@ -2384,9 +2472,13 @@ export class AuthClient {
   async verifyLogoutToken(options: VerifyLogoutTokenOptions): Promise<VerifyLogoutTokenResult> {
     const { serverMetadata } = await this.#discover();
     const cacheConfig = resolveCacheConfig(this.#options.discoveryCache);
-    const jwksUri = serverMetadata!.jwks_uri!;
+    const jwksUri = new URL(serverMetadata!.jwks_uri!);
+    // jose fetches `jwks_uri` as given, so apply the https rule openid-client applies to the other endpoints.
+    if (jwksUri.protocol !== 'https:' && !(this.#options.allowInsecureRequests && jwksUri.protocol === 'http:')) {
+      throw new VerifyLogoutTokenError('jwks_uri must use https, unless allowInsecureRequests is set.');
+    }
 
-    this.#jwks ||= createRemoteJWKSet(new URL(jwksUri), {
+    this.#jwks ||= createRemoteJWKSet(jwksUri, {
       cacheMaxAge: cacheConfig.ttlMs,
       // jose puts its own signal (5 s by default) on the key fetch; `undefined` keeps that default.
       timeoutDuration:

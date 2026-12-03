@@ -1491,6 +1491,167 @@ test('getTokenByCode - should throw when token exchange failed', async () => {
   );
 });
 
+describe('getTokenByCode - maxAge', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+
+  const respondWithIdToken = (claims: Record<string, unknown>) =>
+    server.use(
+      http.post(mockOpenIdConfiguration.token_endpoint, async () =>
+        HttpResponse.json({
+          access_token: accessToken,
+          id_token: await generateToken(domain, 'user_123', '<client_id>', undefined, undefined, undefined, claims),
+          expires_in: 60,
+          token_type: 'Bearer',
+        })
+      )
+    );
+
+  const createClient = () => new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+
+  test('accepts an ID token whose auth_time is within maxAge', async () => {
+    respondWithIdToken({ auth_time: now() - 10 });
+
+    const result = await createClient().getTokenByCode(new URL(`https://${domain}?code=123`), {
+      codeVerifier: 'abc',
+      maxAge: 300,
+    });
+
+    expect(result.accessToken).toBe(accessToken);
+  });
+
+  test.each([
+    ['too old', { auth_time: now() - 3600 }],
+    ['missing', {}],
+  ])('rejects with TokenByCodeError and the response status when auth_time is %s', async (_, claims) => {
+    respondWithIdToken(claims);
+
+    await expect(
+      createClient().getTokenByCode(new URL(`https://${domain}?code=123`), { codeVerifier: 'abc', maxAge: 300 })
+    ).rejects.toThrowError(expect.objectContaining({ name: 'TokenByCodeError', statusCode: 200 }));
+  });
+
+  test('rejects with TokenByCodeError when auth_time is too old (fullResponse)', async () => {
+    respondWithIdToken({ auth_time: now() - 3600 });
+
+    await expect(
+      createClient().getTokenByCode(new URL(`https://${domain}?code=123`), {
+        codeVerifier: 'abc',
+        maxAge: 300,
+        fullResponse: true,
+      })
+    ).rejects.toThrowError(expect.objectContaining({ name: 'TokenByCodeError', statusCode: 200 }));
+  });
+
+  const getTokenByCode = (maxAge: number, fullResponse: boolean) => {
+    const url = new URL(`https://${domain}?code=123`);
+    return fullResponse
+      ? createClient().getTokenByCode(url, { codeVerifier: 'abc', maxAge, fullResponse: true })
+      : createClient().getTokenByCode(url, { codeVerifier: 'abc', maxAge });
+  };
+
+  test.each([false, true])(
+    'accepts an auth_time up to maxAge plus the 30 second clock tolerance, and rejects beyond it (fullResponse: %s)',
+    async (fullResponse) => {
+      respondWithIdToken({ auth_time: now() - 300 - 20 });
+      await expect(getTokenByCode(300, fullResponse)).resolves.toBeDefined();
+
+      respondWithIdToken({ auth_time: now() - 300 - 60 });
+      await expect(getTokenByCode(300, fullResponse)).rejects.toThrowError(
+        expect.objectContaining({ name: 'TokenByCodeError' })
+      );
+    }
+  );
+
+  test.each([false, true])('maxAge: 0 accepts a login that just happened (fullResponse: %s)', async (fullResponse) => {
+    respondWithIdToken({ auth_time: now() - 1 });
+
+    await expect(getTokenByCode(0, fullResponse)).resolves.toBeDefined();
+  });
+
+  test('does not check auth_time when maxAge is not provided', async () => {
+    respondWithIdToken({ auth_time: now() - 3600 });
+
+    const result = await createClient().getTokenByCode(new URL(`https://${domain}?code=123`), { codeVerifier: 'abc' });
+
+    expect(result.accessToken).toBe(accessToken);
+  });
+
+  test.each([false, true])(
+    'names auth_time and max_age in the message when auth_time is too old (fullResponse: %s)',
+    async (fullResponse) => {
+      respondWithIdToken({ auth_time: now() - 3600 });
+
+      const error = await getTokenByCode(300, fullResponse).catch((e) => e);
+
+      expect(error).toMatchObject({ name: 'TokenByCodeError' });
+      expect(error.message).toMatch(/auth_time is older than max_age \(300 seconds/);
+      expect(error.message).toContain('The user must log in again.');
+      // `cause` holds the normalized error: openid-client's original message, and empty `error` and
+      // `error_description` because the check runs locally (no OAuth error from the server).
+      expect(error.cause).toEqual({
+        error: '',
+        error_description: '',
+        message: expect.any(String),
+        mfa_token: undefined,
+        mfa_requirements: undefined,
+      });
+      expect(error.cause.message).not.toBe(error.message);
+    }
+  );
+
+  test.each([false, true])(
+    'explains that auth_time is required when it is missing (fullResponse: %s)',
+    async (fullResponse) => {
+      respondWithIdToken({});
+
+      await expect(getTokenByCode(300, fullResponse)).rejects.toThrowError(
+        expect.objectContaining({
+          name: 'TokenByCodeError',
+          message: 'The ID token has no valid auth_time claim, which is required when max_age is set.',
+        })
+      );
+    }
+  );
+
+  test.each([false, true])(
+    'keeps the generic message for other errors when maxAge is set (fullResponse: %s)',
+    async (fullResponse) => {
+      server.use(
+        http.post(mockOpenIdConfiguration.token_endpoint, () =>
+          HttpResponse.json({ error: 'invalid_grant', error_description: 'Invalid code' }, { status: 400 })
+        )
+      );
+
+      await expect(getTokenByCode(300, fullResponse)).rejects.toThrowError(
+        expect.objectContaining({
+          name: 'TokenByCodeError',
+          message: 'There was an error while trying to request a token.',
+          statusCode: 400,
+        })
+      );
+    }
+  );
+
+  test.each([false, true])(
+    'keeps the generic message when maxAge is not provided (fullResponse: %s)',
+    async (fullResponse) => {
+      server.use(
+        http.post(mockOpenIdConfiguration.token_endpoint, () =>
+          HttpResponse.json({ error: 'invalid_grant', error_description: 'Invalid code' }, { status: 400 })
+        )
+      );
+      const url = new URL(`https://${domain}?code=123`);
+      const request = fullResponse
+        ? createClient().getTokenByCode(url, { codeVerifier: 'abc', fullResponse: true })
+        : createClient().getTokenByCode(url, { codeVerifier: 'abc' });
+
+      await expect(request).rejects.toThrowError(
+        expect.objectContaining({ message: 'There was an error while trying to request a token.' })
+      );
+    }
+  );
+});
+
 test('getTokenByMagicLinkCode - should return tokens without sending a PKCE code_verifier (UT-30)', async () => {
   const authClient = new AuthClient({
     domain,
@@ -4264,6 +4425,165 @@ describe('exchangeToken — actor token support', () => {
       code: 'token_exchange_error',
       message: 'actorTokenType is required when actorToken is provided',
     });
+  });
+
+  /** Captures the actor parameters of the next token exchange request. */
+  const captureActorParams = () => {
+    const captured: { actorToken?: string | null; actorTokenType?: string | null; requests: number } = { requests: 0 };
+    server.use(
+      http.post(mockOpenIdConfiguration.token_endpoint, async ({ request }) => {
+        const info = await request.formData();
+        captured.requests += 1;
+        captured.actorToken = info.get('actor_token') as string | null;
+        captured.actorTokenType = info.get('actor_token_type') as string | null;
+        return HttpResponse.json({
+          access_token: accessToken,
+          id_token: await generateToken(domain, 'user_cte', '<client_id>'),
+          expires_in: 3600,
+          token_type: 'Bearer',
+        });
+      })
+    );
+    return captured;
+  };
+
+  test.each([
+    ['without actorToken', undefined, 'urn:acme:actor-token'],
+    ['with an empty actorToken', '', 'urn:acme:actor-token'],
+    // Without an actor token, actorTokenType is neither validated nor sent.
+    ['without actorToken, even when it is not a URI', undefined, 'not-a-uri'],
+    ['with an empty actorToken, even when it is not a URI', '', 'not-a-uri'],
+    ['without actorToken, even when it is empty', undefined, ''],
+    ['with an empty actorToken, even when it is empty', '', ''],
+  ])('does not send actor_token_type %s (RFC 8693 section 2.1)', async (_, actorToken, actorTokenType) => {
+    const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+    const captured = captureActorParams();
+
+    await authClient.exchangeToken({ ...baseOptions, actorToken, actorTokenType });
+
+    expect(captured.requests).toBe(1);
+    expect(captured.actorToken).toBeNull();
+    expect(captured.actorTokenType).toBeNull();
+  });
+
+  test('throws when actorToken is set and actorTokenType is empty, instead of sending actor_token alone', async () => {
+    const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+    const captured = captureActorParams();
+
+    await expect(
+      authClient.exchangeToken({ ...baseOptions, actorToken: 'actor-token-abc', actorTokenType: '' })
+    ).rejects.toMatchObject({
+      name: 'TokenExchangeError',
+      message: 'actorTokenType is required when actorToken is provided',
+    });
+    expect(captured.requests).toBe(0);
+  });
+
+  test.each(['   ', 'actor-token', ' urn:acme:actor-token', 'urn:acme:actor-token #v1', 'http://[bad', 'https://'])(
+    'throws before any request when actorTokenType is %o',
+    async (actorTokenType) => {
+      const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+      const captured = captureActorParams();
+
+      await expect(
+        authClient.exchangeToken({ ...baseOptions, actorToken: 'actor-token-abc', actorTokenType })
+      ).rejects.toMatchObject({ name: 'TokenExchangeError', message: expect.stringContaining('actor_token_type') });
+      expect(captured.requests).toBe(0);
+    }
+  );
+
+  test.each([123, true, {}, ['actor-token-abc'], null])(
+    'throws before any request when actorToken is not a string (%o)',
+    async (actorToken) => {
+      const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+      const captured = captureActorParams();
+
+      await expect(
+        authClient.exchangeToken({
+          ...baseOptions,
+          actorToken: actorToken as unknown as string,
+          actorTokenType: 'urn:acme:actor-token',
+        })
+      ).rejects.toMatchObject({ name: 'TokenExchangeError', message: 'actorToken must be a string' });
+      expect(captured.requests).toBe(0);
+    }
+  );
+
+  test('invalid input fails before discovery, so no request is made at all', async () => {
+    const customFetch = vi.fn();
+    const authClient = new AuthClient({
+      // Discovery is cached per domain, so a domain no other test uses keeps discovery cold here.
+      domain: 'cold-discovery.auth0.local',
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      customFetch,
+    });
+
+    await expect(
+      authClient.exchangeToken({ ...baseOptions, subjectTokenType: 'not-a-uri' })
+    ).rejects.toMatchObject({ name: 'TokenExchangeError' });
+    // Matches the scheme-and-colon pattern but does not parse as a URL.
+    await expect(
+      authClient.exchangeToken({ ...baseOptions, subjectTokenType: 'http://[bad' })
+    ).rejects.toMatchObject({ name: 'TokenExchangeError' });
+    await expect(
+      authClient.exchangeToken({ ...baseOptions, actorToken: 'actor-token-abc', actorTokenType: 'https://' })
+    ).rejects.toMatchObject({ name: 'TokenExchangeError' });
+    await expect(
+      authClient.exchangeToken({ ...baseOptions, actorToken: 123 as unknown as string })
+    ).rejects.toMatchObject({ name: 'TokenExchangeError' });
+
+    expect(customFetch).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    '',
+    '   ',
+    'custom-token',
+    'urn:acme:custom-token ',
+    'urn:acme:custom-token #v1',
+    // These match the scheme-and-colon pattern but do not parse as a URL.
+    'http://[bad',
+    'http://',
+    'https://',
+  ])(
+    'throws before any request when subjectTokenType is %o',
+    async (subjectTokenType) => {
+      const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+      const captured = captureActorParams();
+
+      await expect(authClient.exchangeToken({ ...baseOptions, subjectTokenType })).rejects.toMatchObject({
+        name: 'TokenExchangeError',
+        message: expect.stringContaining('subject_token_type'),
+      });
+      expect(captured.requests).toBe(0);
+    }
+  );
+
+  test.each([
+    'urn:acme:custom-token',
+    'https://acme.com/custom-token',
+    'http://acme.com/custom-token',
+    'urn:acme:custom-token#v1',
+    'https://acme.com/custom-token#v1',
+    'myapp:token',
+    'urn:ietf:params:oauth:token-type:jwt',
+  ])('accepts the URI subjectTokenType %s', async (subjectTokenType) => {
+    const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+    const captured = captureActorParams();
+
+    await authClient.exchangeToken({ ...baseOptions, subjectTokenType });
+
+    expect(captured.requests).toBe(1);
+  });
+
+  test('exposes the raw expires_in as expiresIn', async () => {
+    const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+    captureActorParams();
+
+    const result = await authClient.exchangeToken(baseOptions);
+
+    expect(result.expiresIn).toBe(3600);
   });
 
   test('should not set act when access token is opaque and no id_token is returned', async () => {

@@ -34,6 +34,10 @@ const tokens = await authClient.exchangeToken({
 console.log(tokens.accessToken);
 ```
 
+Token types must be URIs (RFC 8693), such as `urn:acme:legacy-token` or `https://acme.com/legacy-token`; a fragment (`urn:acme:legacy-token#v1`) is allowed. A `subjectTokenType` throws a `TokenExchangeError` before any request, discovery included, when it is blank or not an absolute URI (a scheme, a colon, no whitespace, and parseable as a URL). So does such an `actorTokenType` when you pass a non-empty `actorToken`; without one (or with an empty one), `actorTokenType` is neither checked nor sent. This is a format check only; Auth0 applies its own rules.
+
+`tokens.expiresIn` is the raw `expires_in` the server sent, in seconds. Prefer it over `expiresAt` when you need the token lifetime.
+
 When `organization` is provided, it is sent with the exchange. Auth0 validates it and puts `org_id` in the access token. The ID token has no organization claims on this grant, so the SDK does not check it. A blank `organization` throws an `OrganizationValidationError` before the token request is sent; an organization the tenant rejects surfaces as a `TokenExchangeError`.
 
 ```ts

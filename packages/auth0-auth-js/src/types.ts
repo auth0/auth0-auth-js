@@ -11,9 +11,25 @@ export type { TelemetryConfig } from './telemetry.js';
 export interface AuthClientOptions {
   /**
    * The Auth0 domain to use for authentication.
-   * @example 'example.auth0.com' (without https://)
+   *
+   * Either a host, or an issuer URL. A URL keeps its port and path, for an issuer that is not at the root
+   * of its host (for example an Okta custom authorization server). It must use `https`, unless
+   * `allowInsecureRequests` is set. Surrounding whitespace is trimmed. It cannot contain a query, a fragment
+   * or credentials, and must be the issuer itself, not a `/.well-known/` metadata URL.
+   *
+   * @example 'example.auth0.com'
+   * @example 'https://myorg.okta.com/oauth2/default'
    */
   domain: string;
+  /**
+   * Allows `http` for the authorization server, for local development and tests against a mock server
+   * (for example `domain: 'http://localhost:3000'`). Every request to the authorization server is then
+   * allowed over `http`, including the JWKS fetch for logout-token verification (`verifyLogoutToken`), whose
+   * `jwks_uri` must otherwise use `https`. Do not enable it in production.
+   *
+   * @default false
+   */
+  allowInsecureRequests?: boolean;
   /**
    * The client ID of the application.
    */
@@ -462,6 +478,22 @@ export interface TokenByCodeOptions {
    */
   organization?: string;
   /**
+   * The `max_age` (in seconds) that was sent on the authorization request, if any. When provided,
+   * the ID token's `auth_time` claim must be present and no older than `maxAge` seconds, or the
+   * exchange is rejected with {@link TokenByCodeError}. Must be provided whenever `max_age` was sent.
+   *
+   * The check allows the same 30 second clock tolerance as the other time claims of the ID token
+   * (openid-client's default), so that a small difference between this server's clock and the
+   * authorization server's does not reject a login that just happened, `maxAge: 0` included. An
+   * authentication up to `maxAge` + 30 seconds old is therefore accepted.
+   *
+   * When this check fails, the error message names `auth_time` and `max_age` (too old, or the claim
+   * is missing). `cause` holds the normalized error: `cause.message` is openid-client's original
+   * message, and `cause.error` and `cause.error_description` are empty because the check runs
+   * locally.
+   */
+  maxAge?: number;
+  /**
    * The expected `state` value, originally generated and embedded in the authorization URL when
    * login was started. When provided, it is validated against the `state` returned on the callback
    * URL (anti-forgery binding). When omitted, `openid-client` expects no `state` on the response —
@@ -563,6 +595,10 @@ export interface ExchangeProfileOptions {
    * - http://okta.com, https://okta.com
    * - urn:ietf, urn:auth0, urn:okta
    *
+   * The SDK throws a {@link TokenExchangeError} before any request, discovery included, when it is
+   * blank or not an absolute URI (a scheme, a colon, no whitespace, and parseable as a URL). This is
+   * a format check only; Auth0 applies its own rules.
+   *
    * @example "urn:acme:legacy-token"
    * @example "http://acme.com/mcp-token"
    */
@@ -625,10 +661,12 @@ export interface ExchangeProfileOptions {
   /**
    * A URI that identifies the type of the actor token (RFC 8693).
    *
-   * Must be a syntactically valid URI. Reserved namespaces are validated by the
-   * Auth0 platform, not the SDK.
+   * When `actorToken` is set, it must be an absolute URI (a scheme, a colon, no whitespace, and
+   * parseable as a URL), or the SDK throws a {@link TokenExchangeError} before any request. This is
+   * a format check only: reserved namespaces are validated by the Auth0 platform, not the SDK.
    *
-   * Must be used together with `actorToken`.
+   * Required when `actorToken` is set. Sent only together with `actorToken`: without an
+   * actor token (or with an empty one) it is not sent, as RFC 8693 section 2.1 requires.
    *
    * @example "urn:acme:actor-token"
    * @example "http://acme.com/service-token"
@@ -885,6 +923,12 @@ export class TokenResponse {
    */
   expiresAt: number;
   /**
+   * The token lifetime in seconds, exactly as the server sent it in `expires_in`.
+   * Undefined when the server did not send it. Prefer it over `expiresAt - now` when
+   * you need the lifetime itself: `expiresAt` is rounded down to the second.
+   */
+  expiresIn?: number;
+  /**
    * The scope of the access token.
    */
   scope?: string;
@@ -970,6 +1014,9 @@ export class TokenResponse {
     );
 
     tokenResponse.tokenType = response.token_type;
+    if (response.expires_in !== undefined && Number.isFinite(Number(response.expires_in))) {
+      tokenResponse.expiresIn = Number(response.expires_in);
+    }
     tokenResponse.issuedTokenType = (response as typeof response & { issued_token_type?: string }).issued_token_type;
 
     return tokenResponse;
