@@ -1321,6 +1321,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {PasswordlessVerifyError} If the code is invalid, expired, or rate-limited. When the
    *   connection requires MFA, the server responds with `mfa_required`; narrow the thrown error
    *   with `isMfaRequiredError(error)` to read `cause.mfa_token`.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -1434,6 +1435,8 @@ export class ServerClient<TStoreOptions = unknown> {
    *   `enableParallelTransactions` on, only when a transaction was found under the fixed identifier.
    * @throws {TokenByCodeError} If the token exchange fails. With `enableParallelTransactions`, the transaction is
    *   then deleted.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. The spent transaction is deleted
+   *   first.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -1534,11 +1537,13 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param options Either {@link ChallengeWithEmailOptions} or {@link ChallengeWithPhoneNumberOptions}.
    * @param storeOptions Optional options passed to the resolver / stores. Accepted so the domain
    *   resolves correctly in resolver (multi-tenant) mode, even though nothing is written.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair).
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    *
    * @throws {PasswordlessChallengeError} If the challenge request fails.
    *
    * @returns A promise resolving to a {@link PasswordlessChallenge} (`{ authSession }`).
+   *
+   * @category Passwordless
    */
   public async challengePasswordlessDbConnection(
     options: ChallengeWithEmailOptions | ChallengeWithPhoneNumberOptions,
@@ -1566,18 +1571,21 @@ export class ServerClient<TStoreOptions = unknown> {
    * session, and returns the `authorizationDetails` (when RAR was used).
    *
    * Like the other login methods, `openid` is always included in the requested scope (added to
-   * `options.scope` when missing), so the response carries an ID token for the session's `user`.
+   * `options.scope`, or to the client's `authorizationParams.scope` when the call has none, when missing), so the response carries an ID token for the session's `user`.
    *
    * @param options {@link TokenByPasswordlessDbConnectionOptions} (`{ authSession, otp, scope?, audience? }`).
    * @param storeOptions Optional options passed to the resolver / stores.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair).
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    *   Applied to the token request.
    *
    * @throws {PasswordlessDbGetTokenError} If the OTP is invalid, expired, or rate-limited. When the
    *   connection requires a further factor, the server responds with `mfa_required`; narrow the thrown
    *   error with `isMfaRequiredError(error)` to read `cause.mfa_token` and continue via `serverClient.mfa`.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
+   *
+   * @category Passwordless
    */
   public async completePasswordlessDbConnection(
     options: TokenByPasswordlessDbConnectionOptions & { fullResponse: true },
@@ -1599,7 +1607,7 @@ export class ServerClient<TStoreOptions = unknown> {
 
     // The core exchange does not inject `openid`; ensure it here so an ID token (and its claims) always
     // comes back, otherwise a login could be merged into another user's existing session.
-    const scope = ensureOpenIdScope(options.scope);
+    const scope = ensureOpenIdScope(options.scope ?? this.#options.authorizationParams?.scope);
     // Request and store the same audience, like the passkey client does: the one given on the call, else the
     // client's. The request must carry it, because the token endpoint only adds it when it is set.
     const audience = options.audience ?? this.#options.authorizationParams?.audience;

@@ -12708,8 +12708,119 @@ describe('database-connection passwordless (session layer)', () => {
       { ctx: 1 } as never
     );
 
-    expect(domainResolver).toHaveBeenCalled();
+    // Each method must hand the caller's storeOptions to the resolver, not `undefined`.
+    expect(domainResolver).toHaveBeenCalledTimes(2);
+    expect(domainResolver).toHaveBeenNthCalledWith(1, { ctx: 1 });
+    expect(domainResolver).toHaveBeenNthCalledWith(2, { ctx: 1 });
     expect(lastOtpForm!.get('auth_session')).toBe('sess-mcd');
+  });
+
+  test('exchange without a scope uses the client authorizationParams.scope, with openid ensured', async () => {
+    captureOtp();
+    await newServerClient({
+      authorizationParams: { scope: 'profile read:messages' },
+    }).completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(lastOtpForm!.get('scope')).toBe('openid profile read:messages');
+  });
+
+  test('exchange prefers options.scope over the client authorizationParams.scope', async () => {
+    captureOtp();
+    await newServerClient({
+      authorizationParams: { scope: 'profile read:messages' },
+    }).completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456', scope: 'openid email' });
+
+    expect(lastOtpForm!.get('scope')).toBe('openid email');
+  });
+
+  test('exchange stores the token with the scope it was requested with', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    await newServerClient({
+      stateStore,
+      authorizationParams: { scope: 'openid read:messages' },
+    }).completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.tokenSets[0]!.scope).toBe('openid read:messages');
+  });
+
+  test('challengePasswordlessDbConnection - should forward requestOptions to challengeWithEmail', async () => {
+    captureChallenge();
+    const serverClient = newServerClient();
+    const requestOptions = { headers: { 'X-Custom': 'value' } };
+    const spy = vi.spyOn(serverClient.authClient.passwordless, 'challengeWithEmail');
+
+    await serverClient.challengePasswordlessDbConnection(
+      { email: 'user@example.com', connection: 'my-db' },
+      undefined,
+      requestOptions
+    );
+
+    expect(spy).toHaveBeenCalledWith(expect.any(Object), requestOptions);
+    spy.mockRestore();
+  });
+
+  test('challengePasswordlessDbConnection - should forward requestOptions to challengeWithPhoneNumber', async () => {
+    captureChallenge();
+    const serverClient = newServerClient();
+    const requestOptions = { signal: new AbortController().signal };
+    const spy = vi.spyOn(serverClient.authClient.passwordless, 'challengeWithPhoneNumber');
+
+    await serverClient.challengePasswordlessDbConnection(
+      { phoneNumber: '+14155550100', connection: 'my-db' },
+      undefined,
+      requestOptions
+    );
+
+    expect(spy).toHaveBeenCalledWith(expect.any(Object), requestOptions);
+    spy.mockRestore();
+  });
+
+  test('completePasswordlessDbConnection - should forward requestOptions to getTokenByPasswordlessDbConnection', async () => {
+    captureOtp();
+    const serverClient = newServerClient();
+    const requestOptions = { headers: { 'X-Custom': 'value' } };
+    const spy = vi.spyOn(serverClient.authClient.passwordless, 'getTokenByPasswordlessDbConnection');
+
+    await serverClient.completePasswordlessDbConnection(
+      { authSession: '<auth_session>', otp: '123456' },
+      undefined,
+      requestOptions
+    );
+
+    expect(spy).toHaveBeenCalledWith(expect.any(Object), requestOptions);
+    spy.mockRestore();
+  });
+
+  test('completePasswordlessDbConnection - should forward requestOptions on the fullResponse path', async () => {
+    captureOtp();
+    const serverClient = newServerClient();
+    const requestOptions = { signal: new AbortController().signal };
+    const spy = vi.spyOn(serverClient.authClient.passwordless, 'getTokenByPasswordlessDbConnection');
+
+    await serverClient.completePasswordlessDbConnection(
+      { authSession: '<auth_session>', otp: '123456', fullResponse: true },
+      undefined,
+      requestOptions
+    );
+
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ fullResponse: true }), requestOptions);
+    spy.mockRestore();
+  });
+
+  test('completePasswordlessDbConnection - passes storeOptions to the state store', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const storeOptions = { ctx: 1 } as never;
+
+    await newServerClient({ stateStore }).completePasswordlessDbConnection(
+      { authSession: '<auth_session>', otp: '123456' },
+      storeOptions
+    );
+
+    expect(stateStore.get).toHaveBeenCalledWith(expect.any(String), storeOptions);
+    expect(stateStore.set).toHaveBeenCalledWith(expect.any(String), expect.any(Object), true, storeOptions);
   });
 });
 
