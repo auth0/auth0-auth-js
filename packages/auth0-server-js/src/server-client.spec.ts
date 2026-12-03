@@ -13510,6 +13510,38 @@ describe('completeInteractiveLogin - max_age', () => {
     expect(transactionStore.set.mock.calls[0]![1]).not.toHaveProperty('maxAge');
   });
 
+  test.each([3600, 'abc'])(
+    'startInteractiveLogin stores the max_age it sent when the caller changes it to %j while the request is pending',
+    async (changed) => {
+      const params: { max_age: unknown } = { max_age: 300 };
+      let sentMaxAge: string | null | undefined;
+      server.use(
+        http.post(mockOpenIdConfiguration.pushed_authorization_request_endpoint, async ({ request }) => {
+          sentMaxAge = new URLSearchParams(await request.text()).get('max_age');
+          params.max_age = changed;
+          return HttpResponse.json({ request_uri: 'request_uri_123', expires_in: 60 }, { status: 201 });
+        })
+      );
+      const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+      const serverClient = new ServerClient({
+        domain,
+        clientId: '<client_id>',
+        clientSecret: '<client_secret>',
+        authorizationParams: { redirect_uri: '/callback' },
+        transactionStore,
+        stateStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() },
+      });
+
+      await serverClient.startInteractiveLogin({
+        pushedAuthorizationRequests: true,
+        authorizationParams: params as { max_age: number },
+      });
+
+      expect(sentMaxAge).toBe('300');
+      expect(transactionStore.set.mock.calls[0]![1]).toStrictEqual(expect.objectContaining({ maxAge: 300 }));
+    }
+  );
+
   test('completeInteractiveLogin passes the transaction max_age to getTokenByCode', async () => {
     const spy = vi.spyOn(AuthClient.prototype, 'getTokenByCode').mockResolvedValue(loginTokenResponse());
     const { serverClient } = setup({ maxAge: 300 });

@@ -820,9 +820,10 @@ export class ServerClient<TStoreOptions = unknown> {
       transactionState.organization = resolvedOrganization;
     }
 
-    // Same precedence as the /authorize request: the per-login value overrides the client-level one.
+    // Same precedence as the /authorize request: the per-login value overrides the client-level one. It reads the
+    // same normalized params the request was built from, so the stored value matches the one sent.
     // It is checked against `auth_time` at callback, when it is a usable `max_age`.
-    const maxAge = parseMaxAge({ ...this.#options.authorizationParams, ...options?.authorizationParams }.max_age);
+    const maxAge = parseMaxAge({ ...this.#options.authorizationParams, ...authorizationParams }.max_age);
     if (maxAge !== undefined) {
       transactionState.maxAge = maxAge;
     }
