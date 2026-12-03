@@ -45,6 +45,7 @@ import {
   TokenExchangeErrorCode,
 } from './errors.js';
 import {
+  isRefreshOfLogin,
   updateStateData,
   updateStateDataForConnectionTokenSet,
   matchesConnectionTokenSet,
@@ -72,8 +73,6 @@ import {
 } from '@auth0/auth0-auth-js';
 import type { BuildLogoutUrlOptions, RequestOptions } from '@auth0/auth0-auth-js';
 import {
-  cacheKeyScope,
-  compareScopes,
   digestAnonymousSessionToken,
   ensureOpenIdScope,
   isGeneratedState,
@@ -1901,19 +1900,8 @@ export class ServerClient<TStoreOptions = unknown> {
         await this.#getAuthClient(domainForSession).getTokenByRefreshToken(tokenByRefreshTokenOptions, requestOptions);
     }
 
-    // The user of the session follows the refresh of the token set that the login created. The claims of an ID token
-    // follow the scope of the request, so a refresh for another audience, or for a scope that leaves out part of the
-    // scope of the login, can come with other claims. That must not change who the session says the user is.
-    //
-    // The login is what the session stored: its token set is the first one, under the audience it was issued for, and
-    // keyed on the scope the login asked for, per-login overrides included. A request with no scope gets the grant of
-    // the refresh token, which is the login's.
-    const loginTokenSet = stateData.tokenSets[0];
-    const sentScope = hasTokenOptions ? scope : undefined;
-    const refreshesLoginTokenSet =
-      !!loginTokenSet &&
-      audience === loginTokenSet.audience &&
-      (!sentScope || compareScopes(ensureOpenIdScope(sentScope), ensureOpenIdScope(cacheKeyScope(loginTokenSet))));
+    // The user of the session follows this refresh only when it is the refresh of the token set of the login.
+    const refreshesLoginTokenSet = isRefreshOfLogin(stateData.tokenSets, audience, hasTokenOptions ? scope : undefined);
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, resolvedStoreOptions);
     // No session now means a logout deleted it during the refresh: return the tokens, but do not save

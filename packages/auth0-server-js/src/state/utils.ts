@@ -1,7 +1,7 @@
 import type { AccessTokenForConnectionOptions, CompleteLoginOptions, ConnectionTokenSet, StateData, TokenSet, UserClaims } from '../types.js';
 import { TokenResponse } from '@auth0/auth0-auth-js';
 import { SessionExpiredError } from '../errors.js';
-import { cacheKeyScope, compareScopes, mergeScopes, splitScopes } from '../utils.js';
+import { cacheKeyScope, compareScopes, ensureOpenIdScope, mergeScopes, splitScopes } from '../utils.js';
 
 /**
  * Negative leeway (in seconds) applied to the `session_expiry` ceiling to absorb
@@ -308,6 +308,36 @@ function userAfterRefresh(existingUser: UserClaims, claims: UserClaims): UserCla
   }
 
   return user;
+}
+
+/**
+ * Whether a refresh is the refresh of the token set that the login created, so the user of the session may follow it.
+ *
+ * The claims of an ID token depend on the scope that was asked for, so a refresh for another audience, or for less
+ * scope than the login had, can come back with fewer claims (no `email`, say). It must not change the user.
+ *
+ * The login is what the session saved, not the client configuration: the latest login's token set is the first one,
+ * stored under the audience it was issued for and keyed on the scope that login asked for. That scope can be wider
+ * than the client's, when `startInteractiveLogin()` was given its own.
+ *
+ * @param tokenSets The token sets of the session. The first is the latest login's.
+ * @param audience The audience of the refresh.
+ * @param sentScope The scope the refresh sends to Auth0, or `undefined` when it sends none.
+ * @returns `true` when the refresh is for the audience of the login and covers the scope the login asked for.
+ */
+export function isRefreshOfLogin(tokenSets: TokenSet[], audience: string, sentScope: string | undefined): boolean {
+  const login = tokenSets[0];
+
+  if (!login || login.audience !== audience) {
+    return false;
+  }
+
+  // No scope sent: Auth0 answers with the grant of the refresh token, which is the login's.
+  if (!sentScope) {
+    return true;
+  }
+
+  return compareScopes(ensureOpenIdScope(sentScope), ensureOpenIdScope(cacheKeyScope(login)));
 }
 
 /**
