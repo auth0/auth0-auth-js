@@ -614,7 +614,7 @@ describe('ServerMfaClient', () => {
       }
     });
 
-    test('static mode keeps merging a response without an ID token into the stored session', async () => {
+    test('static mode merges a response without an ID token into a session stored under another domain', async () => {
       const stateStore = new DefaultStateStore({ secret: 'test-secret-that-is-at-least-32-chars' });
       const client = new ServerClient({
         domain,
@@ -623,8 +623,10 @@ describe('ServerMfaClient', () => {
         transactionStore: new DefaultTransactionStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
         stateStore,
       });
-      // A session written by an older version, before `domain` was stored.
+      // A session written while the app was on another (canonical) domain. Static mode has one
+      // tenant, so it must still be merged, and re-stamped with the configured domain.
       await stateStore.set('__a0_session', {
+        domain: 'old.example.com',
         user: { sub: 'user|123' },
         idToken,
         refreshToken: 'stored_refresh_token',
@@ -645,6 +647,7 @@ describe('ServerMfaClient', () => {
       expect(stored!.user!.sub).toBe('user|123');
       expect(stored!.refreshToken).toBe('stored_refresh_token');
       expect(stored!.tokenSets.map((t) => t.accessToken)).toEqual(['stored_access_token', 'access_only']);
+      expect(stored!.domain).toBe(domain);
     });
 
     test('should handle verify response without id_token', async () => {

@@ -258,7 +258,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * leaving the `authSession` to the application; use them only when the application keeps the
    * flow itself.
    *
-   * Unlike `mfa`, this property is available in both static and resolver (multi-tenant)
+   * Like `mfa` and `database`, this property is available in both static and resolver (multi-tenant)
    * domain modes. `complete()` uses the tenant that started the flow. With `register()`/`challenge()`,
    * the `storeOptions` passed to `getToken()` must make the domain resolver return the tenant that
    * issued the `authSession`.
