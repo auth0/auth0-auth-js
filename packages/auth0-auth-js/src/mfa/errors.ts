@@ -1,15 +1,30 @@
-import { extractHttpMetadata } from '../errors.js';
+import { extractHttpMetadata, type MfaRequirements } from '../errors.js';
 
 /**
  * Interface to represent an MFA API error response.
  *
  * Optional HTTP metadata fields (`statusCode`, `headers`, `body`) may be supplied
  * so the thrown error can surface HTTP response context.
+ *
+ * @category Errors
  */
 export interface MfaApiErrorResponse {
   error: string;
   error_description: string;
   message?: string;
+  /**
+   * Present when the error is itself an `mfa_required` (a chained challenge): the
+   * fresh ticket the caller uses to continue the MFA chain.
+   *
+   * This is a credential: treat it as a secret. It is printed by `console.error(err)` and
+   * `JSON.stringify(err)`, so do not log the whole `cause`.
+   */
+  mfa_token?: string;
+  /**
+   * Present when the error is itself an `mfa_required` (a chained challenge): the
+   * outstanding factors to challenge or enroll.
+   */
+  mfa_requirements?: MfaRequirements;
   /**
    * HTTP status code from the error response, when available.
    */
@@ -52,6 +67,8 @@ abstract class MfaError extends Error {
       error: cause.error,
       error_description: cause.error_description,
       message: cause.message,
+      mfa_token: cause.mfa_token,
+      mfa_requirements: cause.mfa_requirements,
     };
 
     // Additive, non-breaking: surface HTTP metadata from the cause when present.
@@ -64,6 +81,8 @@ abstract class MfaError extends Error {
 
 /**
  * Error thrown when listing authenticators fails.
+ *
+ * @category Errors
  */
 export class MfaListAuthenticatorsError extends MfaError {
   constructor(message: string, cause?: MfaApiErrorResponse) {
@@ -74,6 +93,8 @@ export class MfaListAuthenticatorsError extends MfaError {
 
 /**
  * Error thrown when enrolling an authenticator fails.
+ *
+ * @category Errors
  */
 export class MfaEnrollmentError extends MfaError {
   constructor(message: string, cause?: MfaApiErrorResponse) {
@@ -84,6 +105,8 @@ export class MfaEnrollmentError extends MfaError {
 
 /**
  * Error thrown when deleting an authenticator fails.
+ *
+ * @category Errors
  */
 export class MfaDeleteAuthenticatorError extends MfaError {
   constructor(message: string, cause?: MfaApiErrorResponse) {
@@ -94,6 +117,8 @@ export class MfaDeleteAuthenticatorError extends MfaError {
 
 /**
  * Error thrown when initiating an MFA challenge fails.
+ *
+ * @category Errors
  */
 export class MfaChallengeError extends MfaError {
   constructor(message: string, cause?: MfaApiErrorResponse) {
@@ -104,6 +129,8 @@ export class MfaChallengeError extends MfaError {
 
 /**
  * Error thrown when MFA verification fails (e.g., invalid OTP, invalid MFA token).
+ *
+ * @category Errors
  */
 export class MfaVerifyError extends MfaError {
   constructor(message: string, cause?: MfaApiErrorResponse) {
