@@ -3972,8 +3972,8 @@ describe('exchangeToken', () => {
     expect(capturedCustomParam).toBe('allowed');
   });
 
-  // For a token exchange Auth0 puts the organization claims in the access token, never in the ID
-  // token, so the ID token is not checked against the requested organization.
+  // The ID token is not checked against the requested organization: its organization claim can be
+  // absent or differ from the requested organization, so the SDK does not require it to match.
   describe('organization', () => {
     const useOrgTokenHandler = (orgClaims: Record<string, unknown>) => {
       server.use(
@@ -4017,7 +4017,7 @@ describe('exchangeToken', () => {
       expect(result.accessToken).toBe(accessToken);
     });
 
-    test('returns the tokens when the ID token has no organization claim (as Auth0 answers)', async () => {
+    test('returns the tokens when the ID token has no organization claim', async () => {
       useOrgTokenHandler({});
       const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
       const result = await authClient.exchangeToken({ ...baseOptions, organization: 'org_abc123' });

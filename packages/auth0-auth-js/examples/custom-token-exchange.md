@@ -38,7 +38,7 @@ Token types must be URIs (RFC 8693), such as `urn:acme:legacy-token` or `https:/
 
 `tokens.expiresIn` is the raw `expires_in` the server sent, in seconds. Prefer it over `expiresAt` when you need the token lifetime.
 
-When `organization` is provided, it is sent with the exchange. Auth0 validates it and puts `org_id` in the access token. The ID token has no organization claims on this grant, so the SDK does not check it. A blank `organization` throws an `OrganizationValidationError` before the token request is sent; an organization the tenant rejects surfaces as a `TokenExchangeError`.
+When `organization` is provided, it is sent with the exchange. The SDK does not check it against the ID token, whose organization claim may be absent or differ from the requested value. A blank `organization` throws an `OrganizationValidationError` before the token request is sent; an organization the tenant rejects surfaces as a `TokenExchangeError`.
 
 ```ts
 const tokens = await authClient.exchangeToken({

@@ -1318,8 +1318,8 @@ export class AuthClient {
    * Finalizes post-processing for profile token exchange: act-claim population.
    * Called by both capture and non-capture paths in #exchangeProfileToken.
    *
-   * The organization is not checked against the ID token here: for a token exchange Auth0 puts the
-   * organization claims in the access token, never in the ID token, so such a check could never pass.
+   * The organization is not checked against the ID token here: the ID token's organization claim can be
+   * absent or differ from the requested organization, so the SDK does not require it to match.
    *
    * @private
    * @param tokenResponse The token response to finalize (mutated in place)
@@ -1485,8 +1485,8 @@ export class AuthClient {
    * services) for Auth0 tokens targeting a specific API audience. Requires a Token
    * Exchange Profile configured in Auth0.
    *
-   * When `organization` is provided, it is sent with the exchange. Auth0 puts the organization
-   * claims in the access token, not in the ID token, so the ID token is not checked against it.
+   * When `organization` is provided, it is sent with the exchange. The ID token is not checked against
+   * it: its organization claim can be absent or differ from the requested organization.
    *
    * @param options Token Exchange Profile configuration (without `connection` parameter)
    * @param requestOptions Optional per-request options (signal, headers, customFetch).
