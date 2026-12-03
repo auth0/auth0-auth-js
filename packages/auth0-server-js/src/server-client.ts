@@ -2680,8 +2680,11 @@ export class ServerClient<TStoreOptions = unknown> {
     // No session now means a logout deleted it during the refresh: do not save a new session, which
     // would undo the logout.
     if (existingStateData) {
-      // Nothing scope-wise is sent, so Auth0 returns the login token's grant: keep it keyed on the
-      // configured scope, as `getAccessToken()` asks for, rather than on what was granted.
+      // The refresh above sends no audience or scope, so Auth0 refreshes the grant of the login, and its ID token
+      // describes the same user: the user always follows it. If this refresh ever takes an audience or a scope, it needs
+      // the same check as `getAccessToken()` (`refreshesLoginTokenSet`) instead of `true`.
+      // Nothing scope-wise is sent, so the token stays keyed on the configured scope, as `getAccessToken()` asks for,
+      // rather than on what was granted.
       let updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
         domain: sessionDomain,
         requestedScope: this.#options.authorizationParams?.scope,

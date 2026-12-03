@@ -281,6 +281,9 @@ export async function runBeforeSessionSaved(
  * A refresh-token grant is not a new login, so the session keeps the values it has from the login. Auth0 does not
  * repeat `amr`, `acr` and `nonce` in the ID token of a refresh, and a Post-Login Action can set `session_expiry` on it.
  * Neither must change what the session says about its login.
+ *
+ * A claim that starts describing the login, rather than the user, has to be added to this list, or a refresh will
+ * overwrite it. `session_expiry` is the same claim that {@link applySessionExpiryAtLogin} reads at login.
  */
 const LOGIN_CLAIMS: readonly string[] = ['sid', 'auth_time', 'amr', 'acr', 'nonce', 'session_expiry', 'act'];
 

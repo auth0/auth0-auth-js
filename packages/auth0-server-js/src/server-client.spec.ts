@@ -9536,6 +9536,93 @@ test('requestSessionTransferToken - keeps the user of the agent session in sync 
   }
 });
 
+test('requestSessionTransferToken - keeps the login claims of the agent session when the refreshed ID token omits them', async () => {
+  const expiredIdToken = await generateToken(domain, 'agent_123', '<client_id>', undefined, undefined, '-1h');
+  const freshIdToken = await generateToken(domain, 'agent_123', '<client_id>');
+  const loginClaims = { sid: '<sid_at_login>', auth_time: 1_700_000_000, amr: ['pwd', 'mfa'] };
+  // Like the ID token of a real refresh, this one has no `amr`, and carries another `sid`.
+  const refreshedResponse = new TokenResponse(
+    '<new_access_token>',
+    Date.now() / 1000 + 3600,
+    freshIdToken,
+    '<new_refresh_token>',
+    undefined,
+    asIdTokenClaims({ sub: 'agent_123', name: 'Agent Renamed', sid: '<sid_of_refresh>' })
+  );
+  const mockStateStore = {
+    get: vi.fn().mockResolvedValue({
+      ...sessionStateWith(expiredIdToken, '<refresh_token>'),
+      user: { sub: 'agent_123', name: 'Agent', ...loginClaims },
+    }),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+    stateStore: mockStateStore,
+  });
+
+  const refreshSpy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshedResponse);
+  const exchangeSpy = vi.spyOn(AuthClient.prototype, 'exchangeToken');
+
+  try {
+    await serverClient.requestSessionTransferToken({
+      subjectToken: 'customer-proof-token',
+      subjectTokenType: 'urn:acme:customer-subject',
+    });
+
+    const persisted = mockStateStore.set.mock.calls[0]?.[1] as StateData;
+    expect(persisted.user).toEqual({ sub: 'agent_123', name: 'Agent Renamed', ...loginClaims });
+  } finally {
+    refreshSpy.mockRestore();
+    exchangeSpy.mockRestore();
+  }
+});
+
+test('requestSessionTransferToken - does not save a session that a logout deleted during the actor refresh', async () => {
+  const expiredIdToken = await generateToken(domain, 'agent_123', '<client_id>', undefined, undefined, '-1h');
+  const freshIdToken = await generateToken(domain, 'agent_123', '<client_id>');
+  const refreshSpy = vi
+    .spyOn(AuthClient.prototype, 'getTokenByRefreshToken')
+    .mockResolvedValue(new TokenResponse('<new_access_token>', Date.now() / 1000 + 3600, freshIdToken, '<new_refresh_token>'));
+  const exchangeSpy = vi.spyOn(AuthClient.prototype, 'exchangeToken');
+
+  const mockStateStore = {
+    // The session is there when the actor is read, and gone when it is read again after the refresh.
+    get: vi.fn().mockResolvedValueOnce(sessionStateWith(expiredIdToken, '<refresh_token>')).mockResolvedValue(undefined),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+    stateStore: mockStateStore,
+  });
+
+  try {
+    await serverClient.requestSessionTransferToken({
+      subjectToken: 'customer-proof-token',
+      subjectTokenType: 'urn:acme:customer-subject',
+    });
+
+    expect(mockStateStore.get).toHaveBeenCalledTimes(2);
+    expect(mockStateStore.set).not.toHaveBeenCalled();
+    expect(exchangeSpy).toHaveBeenCalledWith(expect.objectContaining({ actorToken: freshIdToken }), undefined);
+  } finally {
+    refreshSpy.mockRestore();
+    exchangeSpy.mockRestore();
+  }
+});
+
 test('requestSessionTransferToken - throws ACTOR_UNAVAILABLE when refresh fails', async () => {
   const expiredIdToken = await generateToken(domain, 'agent_123', '<client_id>', undefined, undefined, '-1h');
   const refreshSpy = vi
