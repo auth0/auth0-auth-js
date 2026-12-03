@@ -185,7 +185,7 @@ export class ServerClient<TStoreOptions = unknown> {
   readonly #authClientOptions: Omit<AuthClientOptions, 'domain'>;
   readonly #staticDomain?: string;
   readonly #authClient?: AuthClient;
-  readonly #mfaClient?: ServerMfaClient<TStoreOptions>;
+  readonly #mfaClient: ServerMfaClient<TStoreOptions>;
   readonly #passkeyClient: ServerPasskeyClient<TStoreOptions>;
   readonly #databaseClient: ServerDatabaseClient<TStoreOptions>;
   readonly #anonymousClient?: ServerAnonymousClient<TStoreOptions>;
@@ -238,15 +238,14 @@ export class ServerClient<TStoreOptions = unknown> {
    * The `verify` method integrates with the session state store, persisting tokens
    * and user data after successful MFA verification.
    *
-   * This property can only be used when `domain` is configured as a static string.
-   * In resolver mode (`domain` as a function), MFA is not supported.
+   * Like `passkey` and `database`, this property resolves the domain per call, so it
+   * is available in both static and resolver (multi-tenant) domain modes. In resolver
+   * mode, pass the same `storeOptions` to the MFA methods so each request resolves the
+   * intended tenant.
    *
    * @category MFA
    */
   public get mfa(): ServerMfaClient<TStoreOptions> {
-    if (!this.#mfaClient) {
-      throw new InvalidConfigurationError('mfa is only available when using a static domain configuration.');
-    }
     return this.#mfaClient;
   }
 
@@ -260,7 +259,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * leaving the `authSession` to the application; use them only when the application keeps the
    * flow itself.
    *
-   * Unlike `mfa`, this property is available in both static and resolver (multi-tenant)
+   * Like `mfa` and `database`, this property is available in both static and resolver (multi-tenant)
    * domain modes. `complete()` uses the tenant that started the flow. With `register()`/`challenge()`,
    * the `storeOptions` passed to `getToken()` must make the domain resolver return the tenant that
    * issued the `authSession`.
@@ -399,15 +398,6 @@ export class ServerClient<TStoreOptions = unknown> {
         ...this.#authClientOptions,
         telemetry: getTelemetryConfig(this.#options.telemetry),
       });
-
-      this.#mfaClient = new ServerMfaClient({
-        authClient: this.#authClient,
-        domain,
-        stateStore: this.#stateStore,
-        stateStoreIdentifier: this.#stateStoreIdentifier,
-        defaultAudience: this.#options.authorizationParams?.audience ?? 'default',
-        onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
-      });
     }
 
     // The other store identifiers that the passkey transaction identifier must not start with, or be the start of.
@@ -422,6 +412,22 @@ export class ServerClient<TStoreOptions = unknown> {
         identifier: this.#anonymousSessionIdentifier,
       });
     }
+
+    // The MFA client resolves the domain per call, so it is available in both static and
+    // resolver (multi-tenant) modes. In static mode `#resolveDomain` returns the normalized
+    // static domain and `#getAuthClient` returns the same cached `#authClient`, so behavior is
+    // identical to the previous fixed-client construction.
+    this.#mfaClient = new ServerMfaClient({
+      resolveDomain: (storeOptions) => this.#resolveDomain(storeOptions),
+      getAuthClient: (domain) => this.#getAuthClient(domain),
+      stateStore: this.#stateStore,
+      stateStoreIdentifier: this.#stateStoreIdentifier,
+      defaultAudience: this.#options.authorizationParams?.audience ?? 'default',
+      // Static mode has one tenant, so only resolver mode compares the stored session's domain.
+      isSessionForDomain: (stateData, domain) =>
+        !this.#isResolverMode() || this.#getSessionDomain(stateData) === domain,
+      onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
+    });
 
     // The passkey client resolves the domain per call, so it is available in both
     // static and resolver (multi-tenant) modes.
