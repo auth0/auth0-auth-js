@@ -34,7 +34,7 @@ const tokens = await authClient.exchangeToken({
 console.log(tokens.accessToken);
 ```
 
-When `organization` is provided and the exchange returns an ID token, its organization claim is validated against the requested value (an `org_` prefix is matched exactly against `org_id`, otherwise the value is matched case-insensitively against `org_name`). A missing or mismatched claim throws an `OrganizationValidationError`.
+When `organization` is provided, it is sent with the exchange. Auth0 validates it and puts `org_id` in the access token. The ID token has no organization claims on this grant, so the SDK does not check it. A blank `organization` throws an `OrganizationValidationError` before the token request is sent; an organization the tenant rejects surfaces as a `TokenExchangeError`.
 
 ```ts
 const tokens = await authClient.exchangeToken({
@@ -112,7 +112,7 @@ try {
   });
 } catch (error) {
   if (error instanceof OrganizationValidationError) {
-    // The ID token's organization claim did not match the requested organization.
+    // `organization` was blank (thrown before the token request is sent).
     console.error(error.message);
     console.error(error.code);          // 'organization_validation_error'
   } else if (error instanceof TokenExchangeError) {

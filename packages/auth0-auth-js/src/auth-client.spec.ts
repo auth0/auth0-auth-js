@@ -3828,7 +3828,7 @@ describe('exchangeToken', () => {
       );
     };
 
-    test('passes when org_id matches', async () => {
+    test('returns the ID token org_id claim as is', async () => {
       useOrgTokenHandler({ org_id: 'org_abc123' });
       const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
       const result = await authClient.exchangeToken({ ...baseOptions, organization: 'org_abc123' });
@@ -3842,7 +3842,7 @@ describe('exchangeToken', () => {
       expect(result.accessToken).toBe(accessToken);
     });
 
-    test('passes when org_name matches case-insensitively', async () => {
+    test('returns the ID token org_name claim as is', async () => {
       useOrgTokenHandler({ org_name: 'acme-corp' });
       const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
       const result = await authClient.exchangeToken({ ...baseOptions, organization: 'ACME-Corp' });
@@ -3913,7 +3913,7 @@ describe('exchangeToken', () => {
       expect(result.accessToken).toBe(accessToken);
     });
 
-    test('no validation when organization is not set', async () => {
+    test('returns the tokens when organization is not set', async () => {
       useOrgTokenHandler({ org_id: 'org_abc123' });
       const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
       const result = await authClient.exchangeToken(baseOptions);
