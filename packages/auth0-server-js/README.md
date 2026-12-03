@@ -4,6 +4,7 @@ Using this SDK as-is in your application may not be trivial, as it is designed t
 
 ![Release](https://img.shields.io/npm/v/@auth0/auth0-server-js)
 ![Downloads](https://img.shields.io/npm/dw/@auth0/auth0-server-js)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/auth0/auth0-auth-js)
 [![License](https://img.shields.io/:license-mit-blue.svg?style=flat)](https://opensource.org/licenses/MIT)
 
 📚 [Documentation](#documentation) - 🚀 [Getting Started](#getting-started) - 💬 [Feedback](#feedback)
@@ -24,6 +25,7 @@ Using this SDK as-is in your application may not be trivial, as it is designed t
 - [5. Add logout to your application](#5-add-logout-to-your-application)
 - [6. Database Connections (Sign-up & Change Password)](#6-database-connections-sign-up--change-password)
 - [7. Anonymous Sessions](#7-anonymous-sessions)
+- [8. Passkeys](#8-passkeys)
 
 ### 1. Install the SDK
 
@@ -52,6 +54,8 @@ const auth0 = new ServerClient<StoreOptions>({
 
 The `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, and `AUTH0_CLIENT_SECRET` can be obtained from the [Auth0 Dashboard](https://manage.auth0.com) once you've created an application. **This application must be a `Regular Web Application`**.
 The `AUTH0_REDIRECT_URI` is needed to tell Auth0 what URL to redirect back to after successful authentication, e.g. `http://localhost:3000/auth/callback`. Your application needs to handle this endpoint and call the SDK's `completeInteractiveLogin(url: string)` to finish the authentication process. See below for more information.
+
+To put a time limit on each HTTP request the SDK makes to Auth0, set `httpTimeout` in milliseconds. It is not set by default. See [Configuring a request time limit](./EXAMPLES.md#configuring-a-request-time-limit).
 
 
 ### 3. Configuring the Store
@@ -258,6 +262,11 @@ fastify.get('/auth/logout', async (request, reply) => {
 > [!IMPORTANT]  
 > You will need to register the `RETURN_TO` in your Auth0 Application as an **Allowed Logout URLs** via the [Auth0 Dashboard](https://manage.auth0.com):
 
+By default, `logout()` adds no hint to the returned URL, so when RP-Initiated Logout is enabled, Auth0 asks the user to confirm the logout. Set the `hint` option to `'id_token_hint'` to send the session's ID token, or to `'logout_hint'` to send its `sid`, so Auth0 can end its session without asking. Read more in [Skipping the logout confirmation prompt](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-server-js/EXAMPLES.md#skipping-the-logout-confirmation-prompt).
+
+> [!IMPORTANT]  
+> With a hint, Auth0 ends its session without asking the user, so only pass `hint` from a route that only the user can trigger. The safest way is a `POST` request with CSRF protection. On a `GET` route like the one above, only send the hint when `Sec-Fetch-Site` is `same-origin` or `none`, `Sec-Fetch-Mode` is `navigate` and `Sec-Fetch-Dest` is `document`, and keep the default for every other request, so that Auth0 keeps asking.
+
 ### 6. Database Connections (Sign-up & Change Password)
 
 The `ServerClient` exposes a `database` sub-client with `signUp` and `changePassword` for self-service registration and password-reset requests against an Auth0 [database connection](https://auth0.com/docs/authenticate/database-connections). These are **pure passthrough** operations to the underlying Authentication API — they do **not** read or write the session/state store, so no store options are required for the operation itself.
@@ -332,9 +341,30 @@ Logging in and logging out both end the anonymous session for you. Every login m
 > Anonymous Sessions are in Early Access and have to be enabled on your tenant.
 
 > [!NOTE]
-> `startInteractiveLogin()` automatically links an active anonymous session to the user at login via a Session Transfer Ticket. For login methods that do not go through `/authorize` (`passkey.getToken()`, `completePasswordless()`, `loginBackchannel()`, and similar), the link is unavailable — do the merge in your own application with the anonymous `sub`.
+> `startInteractiveLogin()` automatically links an active anonymous session to the user at login via a Session Transfer Ticket. For login methods that do not go through `/authorize` (`passkey.complete()`, `passkey.getToken()`, `completePasswordless()`, `loginBackchannel()`, and similar), the link is unavailable — do the merge in your own application with the anonymous `sub`.
 
 For the full API, the store options, the clearing behaviour and the details on linking an anonymous session to the user created at login, see the [Anonymous Sessions section in EXAMPLES.md](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-server-js/EXAMPLES.md#anonymous-sessions).
+
+### 8. Passkeys
+
+The `ServerClient` exposes a `passkey` sub-client to sign up and log in users with passkeys (WebAuthn). A passkey flow takes two requests: one that starts it, and one that completes it with the credential from the browser. In between, the SDK keeps the flow, including the Auth0 `authSession`, in the Transaction Store.
+
+```ts
+// Start a signup, or a login with `auth0.passkey.startLogin()`, and return the result to the browser.
+const { authnParamsPublicKey, verificationRequired } = await auth0.passkey.startSignup(
+  { email: 'user@example.com' },
+  { request, reply }
+);
+
+// The browser passes `authnParamsPublicKey` to `navigator.credentials.create()` (`navigator.credentials.get()`
+// for a login) and sends the serialized credential back, together with the one-time codes Auth0 sent to the
+// identifiers in `verificationRequired`, if any. Exchange the credential for tokens and create the session:
+await auth0.passkey.complete({ credential, verification }, { request, reply });
+```
+
+The lower-level `passkey.register()`, `passkey.challenge()` and `passkey.getToken()` keep no flow state and leave the `authSession` to your application. Use them only when you need to keep the flow yourself.
+
+For the dashboard setup, identifier verification, error handling and how the two sets of methods differ, see the [Passkeys section in EXAMPLES.md](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-server-js/EXAMPLES.md#login-and-signup-using-passkeys).
 
 ## Feedback
 

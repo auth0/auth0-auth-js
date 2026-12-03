@@ -77,6 +77,8 @@ const tokenResponse = await authClient.getTokenByCode(url, {
 
 If the claim is missing or does not match, `getTokenByCode` throws an `OrganizationValidationError`.
 
+If the login was started with a `state`, pass the same value as `expectedState`. See [Passing `state`](./authorization-urls.md#passing-state).
+
 ## Retrieving a Token using a Refresh Token
 
 When a Refresh Token is available, the SDK's `getTokenByRefreshToken` can be used to retrieve a new Access Token by providing it said Refresh token:
@@ -170,6 +172,9 @@ const tokenResponse = await authClient.getTokenByPassword({
 });
 ```
 
+> [!NOTE]
+> When `realm` is set, the SDK uses the `http://auth0.com/oauth/grant-type/password-realm` grant type, so your application's allowed grant types (`grant_types`) must include it. If it does not, Auth0 rejects the request with `unauthorized_client`, available as `error.cause.error` on the `TokenByPasswordError`. Without `realm`, the `password` grant type is used and Auth0 authenticates against your tenant's default directory.
+
 ### Specifying Audience and Scope
 
 ```ts
@@ -215,6 +220,22 @@ const tokenResponse = await authClient.getTokenByClientCredentials({
 
 - `audience`: The audience (API identifier) for which the token should be requested.
 - `organization`: Optional organization identifier when requesting tokens for a specific organization.
+- `scope`: Optional space-separated list of scopes to request. Whitespace is normalized to single spaces before sending. Omit it (or pass `null`) to send no `scope` parameter. A blank or non-string value throws an `InvalidScopeError`, because Auth0 treats an empty `scope` as omitted and returns the full grant.
+
+```ts
+const tokenResponse = await authClient.getTokenByClientCredentials({
+  audience: 'https://my-api.example.com',
+  scope: 'read:data',
+});
+
+// What was actually granted:
+console.log(tokenResponse.scope);
+```
+
+> [!WARNING]
+> In Auth0, `scope` is only checked against the scopes granted to the client. If any requested scope is not granted, the token endpoint returns `403 access_denied`. When the request succeeds, the token still carries the client's full grant for the audience, so this option does not make the token narrower and is not a least-privilege control. Check `TokenResponse.scope` for what was granted.
+
+A missing `scope` field in the response does not show that the token is limited to the requested scopes, since a successful Auth0 token still carries the client's full grant for the audience. A `scope` field in the response, including an empty one, is the authoritative list of what was granted.
 
 > [!IMPORTANT]  
 > The Client Credentials flow requires your Auth0 application to be configured as a **Machine to Machine** application with the appropriate API permissions granted in the [Auth0 Dashboard](https://manage.auth0.com).
