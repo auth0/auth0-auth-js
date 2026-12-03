@@ -53,6 +53,7 @@
   - [Passing `StoreOptions`](#passing-storeoptions-3)
 - [Login using Client-Initiated Backchannel Authentication](#login-using-client-initiated-backchannel-authentication)
 - [Passwordless Authentication](#passwordless-authentication)
+  - [Database-Connection Passwordless (Email or Phone OTP)](#database-connection-passwordless-email-or-phone-otp)
   - [Using Rich Authorization Requests](#using-rich-authorization-requests)
   - [Passing `StoreOptions`](#passing-storeoptions-4)
 - [Login and Signup using Passkeys](#login-and-signup-using-passkeys)
@@ -2286,6 +2287,30 @@ const result = await serverClient.completePasswordlessMagicLink(
 >   --data '{"universal_login":{"passwordless":{"allow_magiclink_verify_without_session":true}}}'
 > ```
 
+### Database-Connection Passwordless (Email or Phone OTP)
+
+For a **database connection** configured with `email_otp` or `phone_otp` (rather than the Email/SMS passwordless connections above), use the two-step embedded flow. `challengePasswordlessDbConnection` sends the one-time code and returns an opaque `authSession`; `completePasswordlessDbConnection` submits that `authSession` together with the code the user entered, and persists the resulting session.
+
+```ts
+// Step 1: send the code. Pass `email` or `phoneNumber` (E.164), plus the database connection name.
+const { authSession } = await serverClient.challengePasswordlessDbConnection({
+  email: 'user@example.com',
+  connection: 'my-db',
+});
+// await serverClient.challengePasswordlessDbConnection({ phoneNumber: '+14155550100', connection: 'my-db' });
+
+// Step 2: exchange the code the user received. Keep `authSession` server-side between the two calls.
+await serverClient.completePasswordlessDbConnection({ authSession, otp: '123456' });
+```
+
+`challengePasswordlessDbConnection` writes no session. `completePasswordlessDbConnection` writes a fresh session and returns `{ authorizationDetails }` (set when Rich Authorization Requests were used).
+
+- `openid` is always added to the requested `scope` (and a missing `scope` requests `openid profile email offline_access`), so the response always carries an ID token for the session's `user`.
+- Pass `audience` to request a token for a specific API. The token is stored under that audience, and under `authorizationParams.audience` (or `default`) when you omit it.
+- Both methods resolve the domain per call, so they work in [Resolver Mode](#resolver-mode) when you pass `storeOptions`.
+- When the tenant requires a further factor, `completePasswordlessDbConnection` throws a `PasswordlessDbGetTokenError` that you can narrow with `isMfaRequiredError(error)`; read `error.cause.mfa_token` and continue with `serverClient.mfa`.
+- If the tenant enforces a session-expiry policy, the ceiling is stamped on the session at login, as with the other login methods. A login whose `session_expiry` has already passed throws `SessionExpiredError` and persists nothing.
+
 ### Passing `StoreOptions`
 
 Like other methods, all passwordless methods accept a second argument forwarded to the configured stores (and to the domain resolver in [Resolver Mode](#resolver-mode)):
@@ -2455,11 +2480,12 @@ Read more above in [Configuring the Store](#configuring-the-store)
 
 ## Accessing the full HTTP response
 
-When you need access to the raw HTTP response from the token endpoint (for example, to inspect custom headers, rate-limit headers, or debug unexpected behavior), you can pass `fullResponse: true` to any of the six server-js token methods:
+When you need access to the raw HTTP response from the token endpoint (for example, to inspect custom headers, rate-limit headers, or debug unexpected behavior), you can pass `fullResponse: true` to any of the seven server-js token methods:
 
 - `getAccessToken`
 - `loginBackchannel`
 - `completePasswordless`
+- `completePasswordlessDbConnection`
 - `getAccessTokenForConnection`
 - `loginWithCustomTokenExchange`
 - `customTokenExchange`
@@ -3139,6 +3165,8 @@ The methods on `ServerClient` that accept it, all in the `(…, storeOptions?, r
 | `startPasswordless` | The `/passwordless/start` request (email or SMS) |
 | `completePasswordless` | The passwordless token request |
 | `completePasswordlessMagicLink` | The magic-link code exchange |
+| `challengePasswordlessDbConnection` | The `/otp/challenge` request (email or phone) |
+| `completePasswordlessDbConnection` | The database-connection OTP token request |
 | `getAccessToken` | The refresh-token exchange, on a cache miss only |
 | `getAccessTokenForConnection` | The Token Vault exchange, on a cache miss only |
 | `revokeRefreshToken` | The token revocation request |
@@ -3208,13 +3236,13 @@ const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:3000' 
 
 ### Sub-client argument shapes
 
-The `database`, `passkey` and `mfa` sub-clients accept `requestOptions` too, but their argument shapes are not all the same. The three MFA methods that never touch the state store take `requestOptions` as their *second* argument, because they have no `storeOptions` to take:
+The `database`, `passkey` and `mfa` sub-clients accept `requestOptions` too, but their argument shapes are not all the same. The three MFA methods that never touch the state store take `requestOptions` as their *second* argument. Their optional `storeOptions` comes *third*, and is only used to resolve the tenant in [Resolver Mode](#resolver-mode):
 
 | Method | Shape |
 |--------|-------|
-| `mfa.listAuthenticators` | `(options, requestOptions?)` |
-| `mfa.enrollAuthenticator` | `(options, requestOptions?)` |
-| `mfa.challengeAuthenticator` | `(options, requestOptions?)` |
+| `mfa.listAuthenticators` | `(options, requestOptions?, storeOptions?)` |
+| `mfa.enrollAuthenticator` | `(options, requestOptions?, storeOptions?)` |
+| `mfa.challengeAuthenticator` | `(options, requestOptions?, storeOptions?)` |
 | `mfa.verify` | `(options, storeOptions?, requestOptions?)` |
 | `passkey.startSignup` | `(options, storeOptions?, requestOptions?)` |
 | `passkey.startLogin` | `(options?, storeOptions?, requestOptions?)` |
@@ -3225,14 +3253,17 @@ The `database`, `passkey` and `mfa` sub-clients accept `requestOptions` too, but
 | `database.signUp` | `(options, storeOptions?, requestOptions?)` |
 | `database.changePassword` | `(options, storeOptions?, requestOptions?)` |
 
-So `requestOptions` is the last argument everywhere, matching `ServerClient`'s own methods, but its position shifts:
+So `requestOptions` is the last argument everywhere except on those three MFA methods, where `storeOptions` follows it:
 
 ```ts
-// Second argument: no storeOptions on this method.
+// Second argument: requestOptions. storeOptions, if you need one, is the third.
 await serverClient.mfa.challengeAuthenticator(
   { mfaToken, challengeType: 'otp' },
   { signal: controller.signal }
 );
+
+// Resolver mode, no per-request options: pass `undefined` before storeOptions.
+await serverClient.mfa.challengeAuthenticator({ mfaToken, challengeType: 'otp' }, undefined, storeOptions);
 
 // Third argument: mfa.verify writes the session, so it takes storeOptions.
 await serverClient.mfa.verify(
@@ -3249,7 +3280,7 @@ await serverClient.database.signUp(
 );
 ```
 
-This mirrors `@auth0/auth0-auth-js`, where the same three MFA methods take `(options, requestOptions?)`. The asymmetry is intentional: a `storeOptions` parameter on a method that neither reads nor writes the store would be dead weight.
+`requestOptions` stays second on these three methods because that is where they have taken it since MFA was released, and where the same methods take it in `@auth0/auth0-auth-js`; moving it would silently turn an existing second argument into `storeOptions`. `storeOptions` is appended third because, in resolver mode, it selects the tenant. In static mode it has no effect, so most callers never pass it. `mfa.verify` writes the session, so it takes `storeOptions` second like the other session methods.
 
 ### Methods that do not accept `RequestOptions`
 

@@ -67,6 +67,7 @@ import {
 } from './types.js';
 import { resolveCacheConfig, DiscoveryCacheFactory } from './cache-provider.js';
 import type { DiscoveryCache } from './cache-provider.js';
+import { resolveAuthorizationServer, type AuthorizationServer } from './authorization-server.js';
 
 const DEFAULT_SCOPES = 'openid profile email offline_access';
 
@@ -203,11 +204,22 @@ function validateSubjectToken(token: string): void {
   }
 }
 
+/** Returns whether `value` parses as a URL (the WHATWG URL parser, available in every runtime). */
+function parsesAsUrl(value: string): boolean {
+  try {
+    new URL(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Validates a token type input (`subject_token_type`, `actor_token_type`): RFC 8693 section 3
  * defines token types as URIs, so it must be a non-blank absolute URI such as `urn:acme:token`
- * or `https://acme.com/token` (a fragment is allowed). Only the URI form is checked; Auth0
- * applies its own rules (reserved namespaces, matching a Token Exchange Profile).
+ * or `https://acme.com/token` (a fragment is allowed): a scheme, a colon, no whitespace, and
+ * parseable as a URL. This is a format check only; Auth0 applies its own rules (reserved
+ * namespaces, matching a Token Exchange Profile).
  */
 function validateTokenType(name: 'subject_token_type' | 'actor_token_type', type: unknown): void {
   if (typeof type !== 'string' || type.trim().length === 0) {
@@ -216,9 +228,10 @@ function validateTokenType(name: 'subject_token_type' | 'actor_token_type', type
   if (type !== type.trim()) {
     throw new TokenExchangeError(`${name} must not include leading or trailing whitespace`);
   }
-  // RFC 3986 URI: a scheme, a colon, then the rest (no whitespace). A fragment is allowed, as in
+  // RFC 3986 URI: a scheme, a colon, then the rest (no whitespace), and parseable as a URL, which
+  // rejects malformed values such as `http://[bad` or `https://`. A fragment is allowed, as in
   // `urn:acme:token#v1`: RFC 8693 section 3 says token types are URIs, and Auth0 accepts it.
-  if (!/^[a-z][a-z0-9+.-]*:\S+$/i.test(type)) {
+  if (!/^[a-z][a-z0-9+.-]*:\S+$/i.test(type) || !parsesAsUrl(type)) {
     throw new TokenExchangeError(`${name} must be an absolute URI, such as 'urn:acme:legacy-token'`);
   }
 }
@@ -381,6 +394,7 @@ export class AuthClient {
   #serverMetadata: client.ServerMetadata | undefined;
   #clientAuthPromise: Promise<client.ClientAuth> | undefined;
   readonly #options: AuthClientOptions;
+  readonly #server: AuthorizationServer;
   readonly #customFetch: typeof fetch;
   readonly #telemetryConfig: TelemetryConfig;
   #jwks?: ReturnType<typeof createRemoteJWKSet>;
@@ -429,6 +443,8 @@ export class AuthClient {
   /** @category Getting Started */
   constructor(options: AuthClientOptions) {
     this.#options = options;
+    // Validated first, so an unusable `domain` throws before anything else is set up.
+    this.#server = resolveAuthorizationServer(options.domain, options.allowInsecureRequests);
 
     // When mTLS is being used, a custom fetch implementation is required.
     if (options.useMtls && !options.customFetch) {
@@ -457,6 +473,7 @@ export class AuthClient {
 
     this.mfa = new MfaClient({
       domain: this.#options.domain,
+      baseUrl: this.#server.baseUrl,
       clientId: this.#options.clientId,
       clientSecret: this.#options.clientSecret,
       customFetch: this.#customFetch,
@@ -478,6 +495,7 @@ export class AuthClient {
     // client-authentication method.
     this.passkey = new PasskeyClient({
       domain: this.#options.domain,
+      baseUrl: this.#server.baseUrl,
       clientId: this.#options.clientId,
       clientSecret: this.#options.clientSecret,
       useMtls: this.#options.useMtls,
@@ -526,6 +544,7 @@ export class AuthClient {
     // without the passkey JSON fetch shim, since this is a normal form-encoded grant.
     this.passwordless = new PasswordlessClient({
       domain: this.#options.domain,
+      baseUrl: this.#server.baseUrl,
       clientId: this.#options.clientId,
       customFetch: this.#customFetch,
       telemetryConfig: this.#telemetryConfig,
@@ -575,6 +594,7 @@ export class AuthClient {
 
     this.database = new DatabaseClient({
       domain: this.#options.domain,
+      baseUrl: this.#server.baseUrl,
       clientId: this.#options.clientId,
       customFetch: this.#customFetch,
       telemetryConfig: this.#telemetryConfig,
@@ -582,6 +602,7 @@ export class AuthClient {
 
     this.anonymous = new AnonymousSessionClient({
       domain: this.#options.domain,
+      baseUrl: this.#server.baseUrl,
       // Under mTLS the anonymous endpoints are reached through the origin of the mTLS token endpoint alias,
       // which only discovery knows. `#discover()` throws the missing-alias error when none is advertised.
       ...(this.#options.useMtls && {
@@ -607,8 +628,7 @@ export class AuthClient {
   }
 
   #getDiscoveryCacheKey(): string {
-    const domain = this.#options.domain.toLowerCase();
-    return `${domain}|mtls:${this.#options.useMtls ? '1' : '0'}`;
+    return `${this.#server.cacheKey}|mtls:${this.#options.useMtls ? '1' : '0'}`;
   }
 
   async #createConfiguration(
@@ -636,6 +656,9 @@ export class AuthClient {
       clientAuth
     );
     configuration[client.customFetch] = fetchImpl ?? this.#customFetch;
+    if (this.#options.allowInsecureRequests) {
+      client.allowInsecureRequests(configuration);
+    }
     if (this.#options.httpTimeout !== undefined) {
       configuration.timeout = openidClientTimeoutSeconds(this.#options.httpTimeout);
     }
@@ -733,12 +756,13 @@ export class AuthClient {
     // fetch shareable between strict and optional callers.
     const discoveryPromise = (async () => {
       const configuration = await client.discovery(
-        new URL(`https://${this.#options.domain}`),
+        this.#server.issuer,
         this.#options.clientId,
         { use_mtls_endpoint_aliases: this.#options.useMtls },
         client.None(),
         {
           [client.customFetch]: this.#customFetch,
+          ...(this.#options.allowInsecureRequests && { execute: [client.allowInsecureRequests] }),
           ...(this.#options.httpTimeout !== undefined && {
             timeout: openidClientTimeoutSeconds(this.#options.httpTimeout),
           }),
@@ -2405,7 +2429,7 @@ export class AuthClient {
     // This can happen for tenants that do not have RP-Initiated Logout enabled.
     // The v2 endpoint takes none of `id_token_hint`, `logout_hint` or `state`.
     if (strategy === 'v2' || !serverMetadata.end_session_endpoint) {
-      const url = new URL(`https://${this.#options.domain}/v2/logout`);
+      const url = new URL(`${this.#server.baseUrl}/v2/logout`);
       url.searchParams.set('returnTo', options.returnTo);
       url.searchParams.set('client_id', this.#options.clientId);
       if (options.federated) {
@@ -2437,7 +2461,11 @@ export class AuthClient {
    * Verifies whether a logout token is valid.
    * @param options Options used to verify the logout token.
    *
-   * @throws {VerifyLogoutTokenError} If there was an issue verifying the logout token.
+   * The keys are fetched from the `jwks_uri` in the discovery document, which must use `https`
+   * (`http` is accepted only with `allowInsecureRequests`).
+   *
+   * @throws {VerifyLogoutTokenError} If there was an issue verifying the logout token, or if the `jwks_uri`
+   *   does not use `https` and `allowInsecureRequests` is not set.
    *
    * @returns An object containing the `sid` and `sub` claims from the logout token, and `iss`, the verified issuer of the logout token.
    *
@@ -2446,9 +2474,13 @@ export class AuthClient {
   async verifyLogoutToken(options: VerifyLogoutTokenOptions): Promise<VerifyLogoutTokenResult> {
     const { serverMetadata } = await this.#discover();
     const cacheConfig = resolveCacheConfig(this.#options.discoveryCache);
-    const jwksUri = serverMetadata!.jwks_uri!;
+    const jwksUri = new URL(serverMetadata!.jwks_uri!);
+    // jose fetches `jwks_uri` as given, so apply the https rule openid-client applies to the other endpoints.
+    if (jwksUri.protocol !== 'https:' && !(this.#options.allowInsecureRequests && jwksUri.protocol === 'http:')) {
+      throw new VerifyLogoutTokenError('jwks_uri must use https, unless allowInsecureRequests is set.');
+    }
 
-    this.#jwks ||= createRemoteJWKSet(new URL(jwksUri), {
+    this.#jwks ||= createRemoteJWKSet(jwksUri, {
       cacheMaxAge: cacheConfig.ttlMs,
       // jose puts its own signal (5 s by default) on the key fetch; `undefined` keeps that default.
       timeoutDuration:

@@ -102,7 +102,6 @@ async function parseErrorResponse(response: Response): Promise<AnonymousSessionA
  * @category Sub-clients
  */
 export class AnonymousSessionClient {
-  readonly #domain: string;
   readonly #baseUrl: string;
   readonly #resolveBaseUrl?: () => Promise<string>;
   readonly #clientId: string;
@@ -116,8 +115,7 @@ export class AnonymousSessionClient {
    * @internal
    */
   constructor(options: AnonymousSessionClientOptions) {
-    this.#domain = options.domain;
-    this.#baseUrl = `https://${options.domain}`;
+    this.#baseUrl = options.baseUrl ?? `https://${options.domain}`;
     this.#resolveBaseUrl = options.resolveBaseUrl;
     this.#clientId = options.clientId;
     this.#clientSecret = options.clientSecret;
@@ -357,7 +355,7 @@ export class AnonymousSessionClient {
           useMtls: this.#useMtls,
         },
         this.#clientId,
-        this.#domain
+        this.#baseUrl
       );
       Object.assign(body, authFields);
 
@@ -399,7 +397,7 @@ export class AnonymousSessionClient {
         useMtls: this.#useMtls,
       },
       this.#clientId,
-      this.#domain
+      this.#baseUrl
     );
     Object.assign(body, authFields);
 

@@ -7,9 +7,9 @@ import type { PasskeyTransactionData } from './passkey-transaction.js';
  * @internal
  * Options for constructing a ServerPasskeyClient.
  *
- * Unlike the MFA client, the passkey client resolves the domain per call so it
- * keeps working in resolver (multi-tenant) mode. It therefore receives the
- * parent client's `resolveDomain` and `getAuthClient` helpers instead of a
+ * Like the MFA and database clients, the passkey client resolves the domain per
+ * call so it keeps working in resolver (multi-tenant) mode. It therefore receives
+ * the parent client's `resolveDomain` and `getAuthClient` helpers instead of a
  * fixed domain/authClient.
  */
 export interface ServerPasskeyClientOptions<TStoreOptions = unknown> {
