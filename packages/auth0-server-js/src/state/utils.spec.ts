@@ -1092,7 +1092,8 @@ describe('updateStateData - the latest login goes first', () => {
 
     expect(state.tokenSets.map((t) => t.audience)).toEqual(['api-c', 'api-a', 'api-b']);
     expect(state.refreshToken).toBe('<rt_c>');
-    expect(state.internal).toEqual({ sid: '<sid>', createdAt: 1 });
+    // A login is a new authentication, so the session start time is the login's, not the old one.
+    expect(state.internal.createdAt).toBeGreaterThan(1);
   });
 
   test('a login replaces the token set with the same audience and scope, and moves it first', () => {
@@ -1325,4 +1326,108 @@ describe('isRefreshOfLogin', () => {
   ] as const)('%s', (_, sets, audience, sentScope, expected) => {
     expect(isRefreshOfLogin([...sets], audience, sentScope)).toBe(expected);
   });
+});
+
+// An existing session two days old, for user <sub> in org_A, with token sets for two audiences.
+const twoDaysAgo = () => Math.floor(Date.now() / 1000) - 2 * 86400;
+const existingOrgASession = (): StateData => ({
+  idToken: '<id_token>',
+  refreshToken: '<refresh_token>',
+  tokenSets: [
+    { accessToken: '<access_token_a>', scope: '<scope>', audience: '<audience>', expiresAt: Date.now() / 1000 + 500 },
+    {
+      accessToken: '<access_token_b>',
+      scope: '<scope>',
+      audience: '<other_audience>',
+      expiresAt: Date.now() / 1000 + 500,
+    },
+  ],
+  connectionTokenSets: [],
+  user: { sub: '<sub>', iss: '<iss>', org_id: 'org_A', name: 'Old Name' },
+  internal: { sid: '<old_sid>', createdAt: twoDaysAgo() },
+});
+const loginResponse = (claims: Record<string, unknown>) =>
+  ({
+    idToken: '<id_token_2>',
+    accessToken: '<access_token_2>',
+    refreshToken: '<refresh_token_2>',
+    expiresAt: Date.now() / 1000 + 500,
+    scope: '<scope>',
+    claims: { iss: '<iss>', aud: '<audience>', sub: '<sub>', iat: Date.now(), exp: Date.now() + 500, ...claims },
+  }) as TokenResponse;
+
+test('updateStateData with login - a same-user re-login refreshes user, sid and createdAt, and keeps other token sets', () => {
+  const before = Math.floor(Date.now() / 1000);
+  const updatedState = updateStateData(
+    '<audience>',
+    existingOrgASession(),
+    loginResponse({ org_id: 'org_A', name: 'New Name', sid: '<new_sid>' }),
+    { login: true }
+  );
+
+  expect(updatedState.user).toStrictEqual(
+    expect.objectContaining({ org_id: 'org_A', name: 'New Name', sid: '<new_sid>' })
+  );
+  expect(updatedState.internal.sid).toBe('<new_sid>');
+  expect(updatedState.internal.createdAt).toBeGreaterThanOrEqual(before);
+  expect(updatedState.idToken).toBe('<id_token_2>');
+  expect(updatedState.tokenSets.map((t) => t.accessToken)).toStrictEqual(['<access_token_2>', '<access_token_b>']);
+});
+
+test('updateStateData with login - an organization change starts a fresh session', () => {
+  const before = Math.floor(Date.now() / 1000);
+  const updatedState = updateStateData(
+    '<audience>',
+    existingOrgASession(),
+    loginResponse({ org_id: 'org_B', sid: '<new_sid>' }),
+    { login: true }
+  );
+
+  expect(updatedState.user!.org_id).toBe('org_B');
+  expect(updatedState.internal.sid).toBe('<new_sid>');
+  expect(updatedState.internal.createdAt).toBeGreaterThanOrEqual(before);
+  // Tokens issued in org_A's context are dropped.
+  expect(updatedState.tokenSets.map((t) => t.accessToken)).toStrictEqual(['<access_token_2>']);
+});
+
+test('updateStateData with login - leaving an organization starts a fresh session', () => {
+  const updatedState = updateStateData('<audience>', existingOrgASession(), loginResponse({ sid: '<new_sid>' }), {
+    login: true,
+  });
+
+  expect(updatedState.user!.org_id).toBeUndefined();
+  expect(updatedState.tokenSets.map((t) => t.accessToken)).toStrictEqual(['<access_token_2>']);
+});
+
+test('updateStateData - a refresh keeps user, sid and createdAt', () => {
+  const existing = existingOrgASession();
+  const updatedState = updateStateData(
+    '<audience>',
+    existing,
+    loginResponse({ org_id: 'org_A', name: 'New Name', sid: '<new_sid>' })
+  );
+
+  expect(updatedState.user).toStrictEqual(existing.user);
+  expect(updatedState.internal).toStrictEqual(existing.internal);
+  expect(updatedState.tokenSets.map((t) => t.accessToken)).toStrictEqual(['<access_token_2>', '<access_token_b>']);
+});
+
+test('updateStateData with login - a login without an ID token keeps the user, sid and start time of the session', () => {
+  const existing = existingOrgASession();
+  // No `openid` scope, so there are no claims to take an identity from.
+  const response = { ...loginResponse({}), idToken: undefined, claims: undefined } as TokenResponse;
+  const updatedState = updateStateData('<audience>', existing, response, { login: true });
+
+  expect(updatedState.user).toStrictEqual(existing.user);
+  expect(updatedState.internal).toStrictEqual(existing.internal);
+  expect(updatedState.tokenSets.map((t) => t.accessToken)).toStrictEqual(['<access_token_2>', '<access_token_b>']);
+});
+
+test('updateStateData - only a login changes the organization: a refresh with another org_id keeps the session', () => {
+  const existing = existingOrgASession();
+  const updatedState = updateStateData('<audience>', existing, loginResponse({ org_id: 'org_B', sid: '<new_sid>' }));
+
+  expect(updatedState.user).toStrictEqual(existing.user);
+  expect(updatedState.internal).toStrictEqual(existing.internal);
+  expect(updatedState.tokenSets.map((t) => t.accessToken)).toStrictEqual(['<access_token_2>', '<access_token_b>']);
 });

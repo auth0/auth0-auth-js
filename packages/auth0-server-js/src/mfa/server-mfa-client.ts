@@ -62,6 +62,9 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * Exchanges the MFA token and verification code for access, ID, and refresh tokens,
    * then saves them into the user's session automatically.
    *
+   * Unlike a login method, this does not start a fresh session. Verifying MFA completes the step-up of a session
+   * that already exists, so the `user`, `sid` and session start time of that session are kept, like on a refresh.
+   *
    * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify. Pass the
    *   `scope` of the `getAccessToken()` call that Auth0 answered with `mfa_required`, so the new token is found
    *   again for it.
@@ -92,7 +95,6 @@ export class ServerMfaClient<TStoreOptions = unknown> {
       applySessionExpiryAtLogin(
         updateStateData(audience, existingStateData, tokenResponse, {
           domain: this.#options.domain,
-          login: true,
           requestedScope: options.scope ? mergeScopes(this.#options.defaultScope, options.scope) : undefined,
         }),
         tokenResponse.claims

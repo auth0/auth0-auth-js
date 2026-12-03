@@ -354,6 +354,13 @@ export function isRefreshOfLogin(tokenSets: TokenSet[], audience: string, sentSc
  * @param context.syncUser `true` when the response comes from a refresh-token grant for the token set of the login: the user
  *                of the session then follows the claims of the refreshed ID token, so it does not go stale. Other
  *                responses leave the user of an existing session as it is.
+ *                `login` is `true` when the response completes a login, not a refresh. A login is a new authentication,
+ *                so when it merges into an existing session for the same user it takes the identity fields (`user`,
+ *                `internal.sid` and `internal.createdAt`) from the new ID token instead of keeping the old ones, and a
+ *                change of organization (`org_id`) starts a fresh session, like a `sub` or `iss` mismatch does, so that
+ *                tokens issued in the previous organization are not carried into the new one. Token sets for other
+ *                audiences are kept. A login without an ID token has no identity to take, so the session keeps the one
+ *                it has.
  * @returns Updated state data.
  */
 export function updateStateData(
@@ -373,8 +380,10 @@ export function updateStateData(
 
     const subMismatch = newSub !== undefined && existingSub !== undefined && newSub !== existingSub;
     const issMismatch = newIss !== undefined && existingIss !== undefined && newIss !== existingIss;
+    // Only a login can change organization. A refresh keeps the organization of the session it belongs to.
+    const orgMismatch = context?.login === true && tokenEndpointResponse.claims.org_id !== stateData.user?.org_id;
 
-    if (subMismatch || issMismatch) {
+    if (subMismatch || issMismatch || orgMismatch) {
       stateData = undefined;
     }
   }
@@ -390,13 +399,20 @@ export function updateStateData(
       }
     }
 
-    // A refresh brings a new ID token with the current profile of the user, so the user follows it, like `idToken`
-    // does. Without an ID token (no `openid` scope) there are no claims, and without a user there is nothing to keep
-    // in sync. In both cases the user stays as it is, so a refresh never gives a session without a user a user.
-    const user =
-      context?.syncUser && stateData.user && tokenEndpointResponse.claims
-        ? userAfterRefresh(stateData.user, tokenEndpointResponse.claims)
-        : stateData.user;
+    const claims = tokenEndpointResponse.claims;
+    let user = stateData.user;
+    let internal = stateData.internal;
+
+    if (claims && context?.login) {
+      // A login is a new authentication: the identity of the session comes from its ID token (see `context.login`).
+      user = claims;
+      internal = { ...internal, sid: claims.sid as string, createdAt: Math.floor(Date.now() / 1000) };
+    } else if (claims && context?.syncUser && user) {
+      // A refresh brings a new ID token with the current profile of the user, so the user follows it, like `idToken`
+      // does. Without an ID token (no `openid` scope) there are no claims, and without a user there is nothing to keep
+      // in sync. In both cases the user stays as it is, so a refresh never gives a session without a user a user.
+      user = userAfterRefresh(user, claims);
+    }
 
     // The `session_expiry` ceiling is intentionally NOT derived here. It is stamped once at the
     // login sites (interactive login, backchannel login, MFA verify, passkey login) and preserved across every
@@ -406,6 +422,7 @@ export function updateStateData(
     return {
       ...stateData,
       user,
+      internal,
       idToken: tokenEndpointResponse.idToken ?? stateData.idToken,
       refreshToken: tokenEndpointResponse.refreshToken ?? stateData.refreshToken,
       tokenSets,
