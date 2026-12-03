@@ -11,3 +11,6 @@ coverage
 tmp/
 docs
 package-lock.json
+
+# local manual-test app
+examples/example-express-audience
