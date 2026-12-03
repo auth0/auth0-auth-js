@@ -2505,6 +2505,9 @@ export class ServerClient<TStoreOptions = unknown> {
     // No session now means a logout deleted it during the refresh: do not save a new session, which
     // would undo the logout.
     if (existingStateData) {
+      // The refresh above sends no audience or scope, so Auth0 refreshes the grant of the login, and its ID token
+      // describes the same user: the user always follows it. If this refresh ever takes an audience or a scope, it needs
+      // the same check as `getAccessToken()` (`refreshesLoginTokenSet`) instead of `true`.
       const updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
         domain: sessionDomain,
         syncUser: true,
