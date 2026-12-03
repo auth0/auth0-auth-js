@@ -148,8 +148,8 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * Allows `http` for the authorization server, for local development and tests against a mock server (for
    * example `domain: 'http://localhost:3000'`). Every request to the authorization server is then allowed over
    * `http`. This includes `http` endpoints listed in the discovery document, even when `domain` uses `https`.
-   * Static mode only: a value returned by a {@link DomainResolver} always uses `https`. Do not enable it in
-   * production.
+   * Static mode only: a value returned by a {@link DomainResolver} always uses `https`. The Enterprise Connect
+   * domain lookup (WebFinger) always uses `https`. Do not enable it in production.
    *
    * @default false
    */

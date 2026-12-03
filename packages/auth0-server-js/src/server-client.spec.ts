@@ -13736,6 +13736,33 @@ describe('allowInsecureRequests and keepDomainPath', () => {
     expect(result).toBeNull();
     expect(lookups).toEqual(['/.well-known/webfinger']);
   });
+
+  test('looks up the Enterprise Connect domain over https even when allowInsecureRequests is on', async () => {
+    const origin = 'http://localhost:3997';
+    useAuthorizationServer(origin, `${origin}/`, `${origin}/.well-known/openid-configuration`);
+    const lookups: string[] = [];
+    server.use(
+      http.get('https://localhost:3997/.well-known/webfinger', ({ request }) => {
+        const url = new URL(request.url);
+        lookups.push(url.origin + url.pathname);
+        return HttpResponse.json({
+          subject: url.searchParams.get('resource'),
+          links: [{ rel: 'http://openid.net/specs/connect/1.0/issuer', href: `${origin}/` }],
+        });
+      })
+    );
+
+    const url = await newClient({
+      domain: origin,
+      allowInsecureRequests: true,
+      enterpriseConnect: true,
+      stateStore: undefined,
+    }).startEnterpriseLogin({ email: 'user@insecure-webfinger.example' });
+
+    expect(lookups).toEqual(['https://localhost:3997/.well-known/webfinger']);
+    expect(url).not.toBeNull();
+    expect(url!.origin + url!.pathname).toBe(`${origin}/authorize`);
+  });
 });
 
 
