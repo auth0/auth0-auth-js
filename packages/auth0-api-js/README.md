@@ -4,6 +4,7 @@ Using this SDK as-is in your API may not be trivial, as it is not a plug-and-pla
 
 ![Release](https://img.shields.io/npm/v/@auth0/auth0-api-js)
 ![Downloads](https://img.shields.io/npm/dw/@auth0/auth0-api-js)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/auth0/auth0-auth-js)
 [![License](https://img.shields.io/:license-mit-blue.svg?style=flat)](https://opensource.org/licenses/MIT)
 
 📚 [Documentation](#documentation) - 🚀 [Getting Started](#getting-started) - 💬 [Feedback](#feedback)

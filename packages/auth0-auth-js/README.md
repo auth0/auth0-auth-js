@@ -5,6 +5,7 @@ It contains methods to build Authorization URLs and Logout URLs, implement Backc
 
 ![Release](https://img.shields.io/npm/v/@auth0/auth0-auth-js)
 ![Downloads](https://img.shields.io/npm/dw/@auth0/auth0-auth-js)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/auth0/auth0-auth-js)
 [![License](https://img.shields.io/:license-mit-blue.svg?style=flat)](https://opensource.org/licenses/MIT)
 
 📚 [Documentation](#documentation) - 🚀 [Getting Started](#getting-started) - 💬 [Feedback](#feedback)
@@ -153,6 +154,8 @@ if (!tokenIsValid) {
 > **Security Note**: Never include PII, secrets, or sensitive data in the `extra` parameter.
 > These values may be logged by Auth0 or intermediary systems. Use `extra` only for
 > non-sensitive metadata like device IDs, session identifiers, or request context.
+
+Token types are URIs (RFC 8693): `subjectTokenType`, and `actorTokenType` when you send an `actorToken`, must be absolute URIs such as `urn:example:custom-token` or `https://example.com/custom-token`. Each one throws a `TokenExchangeError` before any request, discovery included, when it is blank or not an absolute URI (a scheme, a colon, no whitespace, and parseable as a URL). This is a format check only; Auth0 applies its own rules. So does an `actorToken` that is not a string. `actorTokenType` is required with `actorToken` and is only sent together with it. The response's `expiresIn` is the `expires_in` the server sent, in seconds.
 
 #### Token Vault Example
 
