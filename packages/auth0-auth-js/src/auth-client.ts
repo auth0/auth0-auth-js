@@ -1991,9 +1991,6 @@ export class AuthClient {
         },
         clientAuth,
       );
-      if (this.#options.allowInsecureRequests) {
-        client.allowInsecureRequests(requestConfig);
-      }
 
       // Reuse the request-scoped fetch already attached to `configuration` by
       // #discoverForRequest so per-request options (signal, headers, customFetch)
@@ -2392,7 +2389,11 @@ export class AuthClient {
    * Verifies whether a logout token is valid.
    * @param options Options used to verify the logout token.
    *
-   * @throws {VerifyLogoutTokenError} If there was an issue verifying the logout token.
+   * The keys are fetched from the `jwks_uri` in the discovery document, which must use `https`
+   * (`http` is accepted only with `allowInsecureRequests`).
+   *
+   * @throws {VerifyLogoutTokenError} If there was an issue verifying the logout token, or if the `jwks_uri`
+   *   does not use `https` and `allowInsecureRequests` is not set.
    *
    * @returns An object containing the `sid` and `sub` claims from the logout token, and `iss`, the verified issuer of the logout token.
    *
@@ -2401,9 +2402,13 @@ export class AuthClient {
   async verifyLogoutToken(options: VerifyLogoutTokenOptions): Promise<VerifyLogoutTokenResult> {
     const { serverMetadata } = await this.#discover();
     const cacheConfig = resolveCacheConfig(this.#options.discoveryCache);
-    const jwksUri = serverMetadata!.jwks_uri!;
+    const jwksUri = new URL(serverMetadata!.jwks_uri!);
+    // jose fetches `jwks_uri` as given, so apply the https rule openid-client applies to the other endpoints.
+    if (jwksUri.protocol !== 'https:' && !(this.#options.allowInsecureRequests && jwksUri.protocol === 'http:')) {
+      throw new VerifyLogoutTokenError('jwks_uri must use https, unless allowInsecureRequests is set.');
+    }
 
-    this.#jwks ||= createRemoteJWKSet(new URL(jwksUri), {
+    this.#jwks ||= createRemoteJWKSet(jwksUri, {
       cacheMaxAge: cacheConfig.ttlMs,
       // jose puts its own signal (5 s by default) on the key fetch; `undefined` keeps that default.
       timeoutDuration:
