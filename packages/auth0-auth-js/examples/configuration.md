@@ -146,7 +146,7 @@ const authClient = new AuthClient({
 
 The Auth0-specific endpoints, such as `/v2/logout`, MFA, passkeys and passwordless, stay at the root of the host.
 
-For local development and tests against a mock server over `http`, set `allowInsecureRequests`. Every request to the authorization server is then allowed over `http`. It is meant for local development and tests only; do not enable it in production.
+For local development and tests against a mock server over `http`, set `allowInsecureRequests`. Every request to the authorization server is then allowed over `http`, including the JWKS fetch made by `verifyLogoutToken` (whose `jwks_uri` must otherwise use `https`). It is meant for local development and tests only; do not enable it in production.
 
 ```ts
 const authClient = new AuthClient({
@@ -157,7 +157,7 @@ const authClient = new AuthClient({
 });
 ```
 
-The constructor throws a `DomainValidationError` for a URL that uses `http` without `allowInsecureRequests`, uses another scheme, or contains a query, a fragment or credentials.
+`domain` is trimmed of surrounding whitespace. The constructor throws a `DomainValidationError` for a URL that uses `http` without `allowInsecureRequests` or uses another scheme, and for a host or URL that contains a query, a fragment, credentials or `/.well-known/`. Pass the issuer, such as `https://myorg.okta.com/oauth2/default`, not its metadata URL.
 
 ### Configuring a request time limit
 
