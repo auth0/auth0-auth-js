@@ -470,6 +470,9 @@ export interface TokenByCodeOptions {
    * (openid-client's default), so that a small difference between this server's clock and the
    * authorization server's does not reject a login that just happened, `maxAge: 0` included. An
    * authentication up to `maxAge` + 30 seconds old is therefore accepted.
+   *
+   * When this check fails, the error message names `auth_time` and `max_age` (too old, or the claim
+   * is missing), and the underlying openid-client error is kept on `cause`.
    */
   maxAge?: number;
   /**
