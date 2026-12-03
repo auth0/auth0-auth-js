@@ -9691,7 +9691,7 @@ describe('requestSessionTransferToken - actor refresh, reason and expiresIn', ()
     expect(exchangeSpy).not.toHaveBeenCalled();
   });
 
-  test('passes requestOptions (e.g. dpopKeyPair, signal) to the actor refresh as well as the exchange', async () => {
+  test('passes requestOptions (signal, headers) to the actor refresh as well as the exchange', async () => {
     const stateStore = await expiredSession();
     const freshIdToken = await generateToken(domain, 'agent_123', '<client_id>');
     const refreshSpy = vi
@@ -9704,6 +9704,63 @@ describe('requestSessionTransferToken - actor refresh, reason and expiresIn', ()
 
     expect(refreshSpy).toHaveBeenCalledWith({ refreshToken: '<refresh_token>' }, requestOptions);
     expect(exchangeSpy).toHaveBeenCalledWith(expect.objectContaining({ actorToken: freshIdToken }), requestOptions);
+  });
+
+  /** A client on its own domain (so its discovery cache is cold) whose agent session ID token has expired. */
+  const clientWithExpiredSessionOn = async (clientDomain: string, customFetch: typeof fetch) => {
+    const idToken = await generateToken(clientDomain, 'agent_123', '<client_id>', undefined, undefined, '-1h');
+    return new ServerClient({
+      domain: clientDomain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      customFetch,
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore: {
+        get: vi.fn().mockResolvedValue({ ...sessionStateWith(idToken, '<refresh_token>'), domain: clientDomain }),
+        set: vi.fn(),
+        delete: vi.fn(),
+        deleteByLogoutToken: vi.fn(),
+      },
+    });
+  };
+
+  test('exposes statusCode and headers (without set-cookie) of a failed actor refresh, as getAccessToken does', async () => {
+    const clientDomain = 'stt-refresh-429.auth0.local';
+    const client = await clientWithExpiredSessionOn(clientDomain, (async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        return Response.json({
+          issuer: `https://${clientDomain}/`,
+          token_endpoint: `https://${clientDomain}/oauth/token`,
+        });
+      }
+      return new Response(JSON.stringify({ error: 'too_many_requests', error_description: 'slow down' }), {
+        status: 429,
+        headers: { 'content-type': 'application/json', 'retry-after': '30', 'set-cookie': 'did=<cookie>' },
+      });
+    }) as typeof fetch);
+
+    const error = (await client.requestSessionTransferToken(sttOptions).catch((e: unknown) => e)) as TokenExchangeError;
+
+    expect(error.code).toBe('actor_unavailable');
+    expect(error.cause?.error).toBe('too_many_requests');
+    expect(error.statusCode).toBe(429);
+    expect(error.headers?.get('retry-after')).toBe('30');
+    expect(error.headers?.has('set-cookie')).toBe(false);
+  });
+
+  test('does not expose the raw discovery response when the actor refresh fails on a cold discovery cache', async () => {
+    const client = await clientWithExpiredSessionOn(
+      'stt-refresh-cold.auth0.local',
+      (async () => new Response('down', { status: 503, headers: { 'set-cookie': 'edge=<cookie>' } })) as typeof fetch
+    );
+
+    const error = (await client.requestSessionTransferToken(sttOptions).catch((e: unknown) => e)) as TokenExchangeError;
+
+    expect(error.code).toBe('actor_unavailable');
+    expect(error.cause).toBeUndefined();
+    expect(error.statusCode).toBeUndefined();
+    expect(error.headers).toBeUndefined();
   });
 
   test.each([

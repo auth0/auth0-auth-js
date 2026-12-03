@@ -2078,6 +2078,8 @@ const result = await serverClient.requestSessionTransferToken(
     subjectTokenType: 'urn:acme:customer-subject',
     // Optional: an audited reason, readable by your Action as `event.request.body.reason`.
     // Include it in `setActor(...)` in your Action for it to appear as `act.reason`.
+    // Keep it short: at most 64 characters if your Action puts it in `setActor(...)`
+    // (a longer value makes the exchange fail with `invalid_request`).
     reason: 'Investigating TCK-4821',
     // Optional: any other custom context for your Action.
     extra: { ticketSystem: 'zendesk' },
@@ -2098,8 +2100,8 @@ The SDK checks that Auth0 actually issued a Session Transfer Token: if the respo
 
 By default the actor is the agent session's ID token, and the SDK refreshes it automatically when it has expired and a refresh token is available. That refresh works like the one in `getAccessToken`:
 
-- It gets the same `requestOptions` as the exchange, so `signal` cancels it and `dpopKeyPair` sends the DPoP proof a DPoP-bound refresh token needs.
-- When it fails, the `actor_unavailable` error carries the server's error as `cause`. If the refresh needs MFA, `isMfaRequiredError(error)` narrows it and `error.cause.mfa_token` lets you continue with `serverClient.mfa`.
+- It gets the same `requestOptions` as the exchange, so `signal` cancels it and `headers`/`customFetch` apply to it.
+- When it fails, the `actor_unavailable` error carries the server's error as `cause`, with `error.statusCode`/`error.headers` as in `getAccessToken`. If the refresh needs MFA, `isMfaRequiredError(error)` narrows it and `error.cause.mfa_token` lets you continue with `serverClient.mfa`.
 
 To supply the acting party explicitly, pass `actor`. An explicit `actor` takes precedence and **the session is not read at all** — the SDK never touches the state store, so this also works where there is no logged-in agent:
 

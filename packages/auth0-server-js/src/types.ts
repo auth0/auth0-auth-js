@@ -1019,6 +1019,10 @@ export interface RequestSessionTransferTokenOptions {
    * `event.request.body.reason`. To have it appear as `act.reason` on the target session's
    * tokens, your Action must include it in `setActor(...)`. When set, it wins over a `reason`
    * passed in `extra`.
+   *
+   * Keep it short: at most 64 characters if your Action puts it in `setActor(...)`. Auth0
+   * allows at most 64 characters for each custom property value there, so a longer `reason`
+   * makes the exchange fail with `invalid_request`.
    */
   reason?: string;
   /**

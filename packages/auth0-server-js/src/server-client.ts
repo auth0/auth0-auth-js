@@ -2263,11 +2263,11 @@ export class ServerClient<TStoreOptions = unknown> {
    * @remarks
    * If the actor's ID token has expired, it is refreshed before the session transfer token
    * exchange. The refresh gets the same `requestOptions` as the exchange, so `signal` aborts it
-   * and `dpopKeyPair` sends a DPoP proof (needed when the session's refresh token is DPoP-bound).
+   * and `headers`/`customFetch` apply to it.
    *
    * @param options Options including the developer-supplied `subjectToken`/`subjectTokenType` and an optional explicit `actor`.
    * @param storeOptions Optional options used to read the agent session (for the actor) and resolve the request domain.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the STT exchange, and to the refresh of an expired agent session ID token when one is needed to resolve the actor.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the STT exchange, and to the refresh of an expired agent session ID token when one is needed to resolve the actor.
    *
    * @throws {TokenExchangeError} With code `actor_unavailable` when no explicit actor is given and no usable session ID token can be resolved — no logged-in agent, a session that belongs to a different domain in resolver mode, or an expired ID token that cannot be refreshed (raised before the exchange). When the refresh itself failed, `cause` carries the server's error; for `mfa_required`, `isMfaRequiredError(error)` narrows it and `cause.mfa_token` is set. With code `unexpected_issued_token_type` when the server answers with a token that is not a session transfer token (`issued_token_type` missing or not the session-transfer URN). With the default code when the exchange itself fails; a server-side `setactor_required` or `session_transfer_disabled` condition is surfaced via `cause.error` / `cause.error_description`. An organization the tenant rejects also surfaces here.
    * @throws {MissingClientAuthError} When client credentials are not configured (STT requires a confidential client).
@@ -2474,7 +2474,12 @@ export class ServerClient<TStoreOptions = unknown> {
       // `isMfaRequiredError` and continued with its `mfa_token`, as with `getAccessToken`.
       throw actorUnavailableError(
         'Unable to resolve an actor for the session transfer token: refreshing the agent session ID token failed. Pass an explicit actor or re-authenticate the agent.',
-        (e as { cause?: TokenExchangeError['cause'] }).cause
+        // Only a refresh error carries an OAuth2 cause; its statusCode/headers (set-cookie already
+        // removed by auth-js) are not on `e.cause`, so carry them over. Anything else (e.g. a
+        // discovery failure whose cause is a raw `Response`) is not exposed.
+        e instanceof TokenByRefreshTokenError && e.cause
+          ? { ...e.cause, statusCode: e.statusCode, headers: e.headers }
+          : undefined
       );
     }
 
