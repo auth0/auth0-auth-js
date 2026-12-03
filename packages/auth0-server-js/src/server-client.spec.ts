@@ -12838,6 +12838,8 @@ describe('completeInteractiveLogin - max_age', () => {
     ['0', 0],
     [300, 300],
     [' 300 ', 300],
+    ['300', 300],
+    ['007', 7],
     ['', undefined],
     ['   ', undefined],
     ['abc', undefined],
@@ -12846,6 +12848,13 @@ describe('completeInteractiveLogin - max_age', () => {
     [NaN, undefined],
     [Infinity, undefined],
     [true, undefined],
+    ['.5', undefined],
+    ['1e3', undefined],
+    ['0x10', undefined],
+    ['1.0', undefined],
+    [1.5, undefined],
+    ['9007199254740993', undefined],
+    [1e21, undefined],
   ])('startInteractiveLogin stores max_age %j as %j', async (maxAge, expected) => {
     const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
     const serverClient = new ServerClient({
@@ -12866,6 +12875,35 @@ describe('completeInteractiveLogin - max_age', () => {
       expect(stored.maxAge).toBe(expected);
     }
   });
+
+  test.each(['startLinkUser', 'startUnlinkUser'] as const)(
+    '%s sends the client-level max_age but does not enforce it at callback',
+    async (method) => {
+      const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+      const stateStore = {
+        get: vi.fn().mockResolvedValue({ user: { sub: '<sub>' }, idToken: '<id_token>' }),
+        set: vi.fn(),
+        delete: vi.fn(),
+        deleteByLogoutToken: vi.fn(),
+      };
+      const serverClient = new ServerClient({
+        domain,
+        clientId: '<client_id>',
+        clientSecret: '<client_secret>',
+        authorizationParams: { redirect_uri: '/callback', max_age: 300 },
+        transactionStore,
+        stateStore,
+      });
+
+      const url =
+        method === 'startLinkUser'
+          ? await serverClient.startLinkUser({ connection: '<connection>', connectionScope: '<connection_scope>' })
+          : await serverClient.startUnlinkUser({ connection: '<connection>' });
+
+      expect(url.searchParams.get('max_age')).toBe('300');
+      expect(transactionStore.set.mock.calls[0]![1]).not.toHaveProperty('maxAge');
+    }
+  );
 
   test('startInteractiveLogin stores no max_age when none is sent', async () => {
     const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };

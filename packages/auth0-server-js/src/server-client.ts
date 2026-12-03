@@ -85,11 +85,12 @@ const normalizeDomain = (value: string) => {
   return parsed.host.toLowerCase();
 };
 
-// The `max_age` to enforce at the callback: a non-negative finite number, or a string holding one. Anything else
-// (blank, not numeric, negative) is not a usable `max_age`, so nothing is enforced for it; it is still sent as given.
+// The `max_age` to enforce at the callback: a non-negative whole number, or a string of digits (surrounding
+// whitespace allowed). Anything else (blank, fractional, negative, hex, exponent, unsafe integer) is not a usable
+// `max_age`, so nothing is enforced for it; it is still sent as given.
 const parseMaxAge = (value: unknown): number | undefined => {
-  const parsed = typeof value === 'string' ? (value.trim() === '' ? NaN : Number(value)) : value;
-  return typeof parsed === 'number' && Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+  const parsed = typeof value === 'string' && /^\s*\d+\s*$/.test(value) ? Number(value) : value;
+  return typeof parsed === 'number' && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
 };
 
 const decodeIssuer = (token: string) => {
@@ -837,8 +838,9 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {MissingTransactionError} When no transaction was found. With `enableParallelTransactions`, that
    *   includes a callback whose `state` is missing, malformed or belongs to no stored transaction.
    * @throws {TokenByCodeError} If there was an issue requesting the access token, or the ID token's `auth_time` does not satisfy
-   *   the `max_age` sent at login. With `enableParallelTransactions`, that also includes a callback whose `state` is missing or
-   *   doesn't match the one the login sent, and the transaction is then deleted.
+   *   the `max_age` sent at login (plus 30 seconds of clock tolerance). With `enableParallelTransactions`, that also
+   *   includes a callback whose `state` is missing or doesn't match the one the login sent, and the transaction is then
+   *   deleted.
    * @throws {OrganizationValidationError} When an organization was requested at login and the returned ID token's organization claim is missing or does not match; nothing is persisted.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. Also in Enterprise Connect mode.
    *
