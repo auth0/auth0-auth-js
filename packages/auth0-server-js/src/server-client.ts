@@ -49,6 +49,7 @@ import {
   applySessionExpiryAtLogin,
   checkSessionExpiryAtLogin,
   createUpdatedTokenSet,
+  findTokenSetIndex,
 } from './state/utils.js';
 import {
   TokenForConnectionError,
@@ -67,9 +68,9 @@ import {
 } from '@auth0/auth0-auth-js';
 import type { BuildLogoutUrlOptions, RequestOptions } from '@auth0/auth0-auth-js';
 import {
-  compareScopes,
   ensureOpenIdScope,
   isGeneratedState,
+  mergeScopes,
   normalizeAudience,
   normalizeNullParams,
   resolveAudience,
@@ -414,6 +415,7 @@ export class ServerClient<TStoreOptions = unknown> {
         stateStore: this.#stateStore,
         stateStoreIdentifier: this.#stateStoreIdentifier,
         defaultAudience: this.#options.authorizationParams?.audience ?? 'default',
+        defaultScope: this.#options.authorizationParams?.scope,
         onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
       });
     }
@@ -800,6 +802,7 @@ export class ServerClient<TStoreOptions = unknown> {
       audience: resolveAudience(this.#options.authorizationParams, authorizationParams),
       codeVerifier,
       domain,
+      scope,
     };
 
     if (resolvedOrganization) {
@@ -937,6 +940,7 @@ export class ServerClient<TStoreOptions = unknown> {
       updateStateData(transactionData.audience ?? 'default', existingStateData, tokenEndpointResponse, {
         domain,
         login: true,
+        requestedScope: transactionData.scope,
       }),
       tokenEndpointResponse.claims
     );
@@ -1187,6 +1191,7 @@ export class ServerClient<TStoreOptions = unknown> {
       updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, {
         domain,
         login: true,
+        requestedScope: scope,
       }),
       tokenEndpointResponse.claims
     );
@@ -1308,6 +1313,7 @@ export class ServerClient<TStoreOptions = unknown> {
     const transactionState: TransactionData = {
       audience,
       domain,
+      scope,
       state,
     };
     if (this.#enableParallelTransactions) {
@@ -1407,6 +1413,7 @@ export class ServerClient<TStoreOptions = unknown> {
     const stateData = updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, {
       domain,
       login: true,
+      requestedScope: scope,
     });
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
@@ -1505,6 +1512,7 @@ export class ServerClient<TStoreOptions = unknown> {
     const stateData = updateStateData(transactionData.audience ?? 'default', existingStateData, tokenEndpointResponse, {
       domain,
       login: true,
+      requestedScope: transactionData.scope,
     });
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
@@ -1639,8 +1647,11 @@ export class ServerClient<TStoreOptions = unknown> {
    * Also updates the store when a new token was retrieved from Auth0.
    *
    * When `options.audience` and/or `options.scope` are provided, the SDK uses the session's refresh token to
-   * request an access token for that audience/scope (Multi-Resource Refresh Tokens). Tokens are cached per
-   * audience and scope combination.
+   * request an access token for that audience/scope (Multi-Resource Refresh Tokens). `options.scope` is merged
+   * with the configured scope (`authorizationParams.scope`), and the merged scope is sent, unless
+   * `options.mergeScopes` is `false`. Tokens are cached per audience and the scope asked for, so a token is
+   * served again for the same ask even when Auth0 granted fewer scopes; the returned `scope` is always what
+   * Auth0 granted.
    *
    * When `options.fullResponse` is `true`, the method returns an {@link ApiResponse} envelope containing both
    * the token set and the raw {@link Response} from the token endpoint. The cache is bypassed in this case,
@@ -1673,11 +1684,12 @@ export class ServerClient<TStoreOptions = unknown> {
     const hasTokenOptions =
       // If second arg exists, first arg must be GetAccessTokenOptions
       storeOptions !== undefined ||
-      // OR if first arg has audience, scope, or fullResponse properties
+      // OR if first arg has audience, scope, mergeScopes, or fullResponse properties
       (!!tokenOptionsOrStoreOptions &&
         typeof tokenOptionsOrStoreOptions === 'object' &&
         ('audience' in tokenOptionsOrStoreOptions ||
          'scope' in tokenOptionsOrStoreOptions ||
+         'mergeScopes' in tokenOptionsOrStoreOptions ||
          'fullResponse' in tokenOptionsOrStoreOptions));
 
     const [resolvedOptions, resolvedStoreOptions] = hasTokenOptions
@@ -1693,7 +1705,13 @@ export class ServerClient<TStoreOptions = unknown> {
       stateData?.tokenSets[0]?.audience ??
       normalizeAudience(this.#options.authorizationParams?.audience) ??
       'default';
-    const scope = resolvedOptions?.scope ?? this.#options.authorizationParams?.scope;
+    // The scope asked for, as nextjs-auth0 computes it: the call's scope merged with the configured one, or
+    // the call's scope alone with `mergeScopes: false`. It is the lookup key and is saved with the new token.
+    const configuredScope = this.#options.authorizationParams?.scope;
+    const callScope = resolvedOptions?.scope;
+    const scope =
+      (callScope && resolvedOptions?.mergeScopes === false ? callScope : mergeScopes(configuredScope, callScope)) ||
+      undefined;
 
     const sessionDomain = stateData ? this.#getSessionDomain(stateData) : this.#staticDomain;
     if (this.#isResolverMode()) {
@@ -1714,21 +1732,25 @@ export class ServerClient<TStoreOptions = unknown> {
       throw new SessionExpiredError();
     }
 
-    const tokenSet = stateData?.tokenSets.find(
-      (tokenSet) => tokenSet.audience === audience && (!scope || compareScopes(tokenSet.scope, scope))
-    );
+    const tokenSetIndex = stateData ? findTokenSetIndex(stateData.tokenSets, audience, scope) : -1;
+    const tokenSet = tokenSetIndex === -1 ? undefined : stateData?.tokenSets[tokenSetIndex];
 
     if (tokenSet && tokenSet.expiresAt > Date.now() / 1000) {
       // Cache bypass: fullResponse requires a live HTTP Response; cache hits cannot produce one.
       if (!resolvedOptions?.fullResponse) {
-        return tokenSet;
+        // `requestedScope` is the session's cache key; the application gets the granted `scope` only.
+        // eslint-disable-next-line @typescript-eslint/no-unused-vars
+        const { requestedScope, ...cachedTokenSet } = tokenSet;
+        return cachedTokenSet;
       }
       // Fall through to refresh-token call below.
     }
 
     if (!stateData?.refreshToken) {
       throw new TokenByRefreshTokenError(
-        'The access token has expired and a refresh token was not provided. The user needs to re-authenticate.'
+        tokenSet
+          ? 'The access token has expired and a refresh token was not provided. The user needs to re-authenticate.'
+          : 'No access token found and a refresh token was not provided. The user needs to re-authenticate.'
       );
     }
 
@@ -1737,6 +1759,7 @@ export class ServerClient<TStoreOptions = unknown> {
       refreshToken: stateData.refreshToken,
       // Only forward audience/scope to Auth0 when token options were explicitly supplied. The audience is sent only
       // when the caller passed one: the synthetic 'default' cache key and the latest login's audience never are.
+      // A call's scope is sent merged with the configured one, as nextjs-auth0 sends it.
       ...(hasTokenOptions && {
         ...(requestedAudience && { audience: requestedAudience }),
         ...(scope && { scope }),
@@ -1764,6 +1787,7 @@ export class ServerClient<TStoreOptions = unknown> {
     if (existingStateData) {
       const updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
         domain: domainForSession,
+        requestedScope: scope,
       });
 
       await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, resolvedStoreOptions);
@@ -2169,13 +2193,14 @@ export class ServerClient<TStoreOptions = unknown> {
 
     let response: Response | undefined;
     let tokenEndpointResponse: TokenResponse;
+    const scope = ensureOpenIdScope(options.scope);
 
     if (options.fullResponse) {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       const { fullResponse: _, ...rest } = options;
       const authJsResult = await authClient.exchangeToken({
         ...rest,
-        scope: ensureOpenIdScope(options.scope),
+        scope,
         fullResponse: true as const,
       }, requestOptions);
       tokenEndpointResponse = authJsResult.data;
@@ -2183,7 +2208,7 @@ export class ServerClient<TStoreOptions = unknown> {
     } else {
       tokenEndpointResponse = await authClient.exchangeToken({
         ...options,
-        scope: ensureOpenIdScope(options.scope),
+        scope,
       }, requestOptions);
     }
 
@@ -2194,6 +2219,7 @@ export class ServerClient<TStoreOptions = unknown> {
     const stateData = updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, {
       domain,
       login: true,
+      requestedScope: scope,
     });
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
@@ -2503,8 +2529,11 @@ export class ServerClient<TStoreOptions = unknown> {
     // No session now means a logout deleted it during the refresh: do not save a new session, which
     // would undo the logout.
     if (existingStateData) {
+      // Nothing scope-wise is sent, so Auth0 returns the login token's grant: keep it keyed on the
+      // configured scope, as `getAccessToken()` asks for, rather than on what was granted.
       const updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
         domain: sessionDomain,
+        requestedScope: this.#options.authorizationParams?.scope,
       });
       await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, storeOptions);
     }

@@ -292,8 +292,18 @@ export interface AuthorizationParameters {
 export interface TokenSet {
   audience: string;
   accessToken: string;
+  /**
+   * The scope Auth0 granted. It can lack a scope that was asked for: Auth0 narrows a grant without
+   * an error, so check it before using the token.
+   */
   scope: string | undefined;
   expiresAt: number;
+  /**
+   * @internal Cache key only, on token sets held in the session. The scope that was asked for when the
+   * token was saved, present when it differs from the granted `scope`. Never set on the token set that
+   * `getAccessToken()` returns. `scope` is authoritative for what the token actually carries.
+   */
+  requestedScope?: string;
 }
 
 export interface ConnectionTokenSet {
@@ -431,6 +441,12 @@ export interface TransactionData {
    * returned ID token's organization claim can be validated at callback.
    */
   organization?: string;
+  /**
+   * The scope sent in the authorize request (interactive login and magic link). Saved with the token at the
+   * callback as the scope that was asked for, so the token is found again when Auth0 granted fewer scopes.
+   * Absent on transactions started before this field existed; the token is then matched on its granted scope.
+   */
+  scope?: string;
   /**
    * OAuth `state` for this transaction, sent in the authorize request and checked as the `expectedState` of
    * the token exchange. A passwordless magic link always has one. An interactive login has one only with
@@ -760,11 +776,18 @@ export interface GetAccessTokenOptions {
 
   /**
    * Optional scope for the requested access token.
-   * If not provided, falls back to configuration scope.
+   * Merged with the configured scope (`authorizationParams.scope`), without duplicates, unless
+   * `mergeScopes` is `false`. If not provided, the configured scope is used.
    * Space-separated scope string.
    * @example 'read:data write:data'
    */
   scope?: string;
+
+  /**
+   * Set to `false` to ask for `scope` alone, without the configured scope. Defaults to `true`.
+   * Has no effect when `scope` is not provided.
+   */
+  mergeScopes?: boolean;
 }
 
 export interface RevokeRefreshTokenOptions {
