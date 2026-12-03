@@ -68,7 +68,15 @@ import {
 import type { BuildLogoutUrlOptions, RequestOptions } from '@auth0/auth0-auth-js';
 import { compareScopes, ensureOpenIdScope, isGeneratedState, normalizeNullParams, resolveAudience } from './utils.js';
 import { decodeJwt } from 'jose';
-import type { AuthClientOptions, GetUserInfoOptions, UserInfoResponse } from '@auth0/auth0-auth-js';
+import type {
+  AuthClientOptions,
+  GetUserInfoOptions,
+  UserInfoResponse,
+  ChallengeWithEmailOptions,
+  ChallengeWithPhoneNumberOptions,
+  PasswordlessChallenge,
+  TokenByPasswordlessDbConnectionOptions,
+} from '@auth0/auth0-auth-js';
 import { getTelemetryConfig } from './telemetry.js';
 import { ServerMfaClient } from './mfa/server-mfa-client.js';
 import { ServerPasskeyClient } from './passkey/server-passkey-client.js';
@@ -1327,6 +1335,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {PasswordlessVerifyError} If the code is invalid, expired, or rate-limited. When the
    *   connection requires MFA, the server responds with `mfa_required`; narrow the thrown error
    *   with `isMfaRequiredError(error)` to read `cause.mfa_token`.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -1393,11 +1402,16 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
-    const stateData = updateStateData(
-      this.#options.authorizationParams?.audience ?? 'default',
-      existingStateData,
-      tokenEndpointResponse,
-      { domain }
+    // Stamp the session-expiry ceiling at login for parity with completeInteractiveLogin and
+    // mfa.verify (a fresh login). No-op unless the tenant configures a session-expiry policy.
+    const stateData = applySessionExpiryAtLogin(
+      updateStateData(
+        this.#options.authorizationParams?.audience ?? 'default',
+        existingStateData,
+        tokenEndpointResponse,
+        { domain }
+      ),
+      tokenEndpointResponse.claims
     );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
@@ -1435,6 +1449,8 @@ export class ServerClient<TStoreOptions = unknown> {
    *   `enableParallelTransactions` on, only when a transaction was found under the fixed identifier.
    * @throws {TokenByCodeError} If the token exchange fails. With `enableParallelTransactions`, the transaction is
    *   then deleted.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. The spent transaction is deleted
+   *   first.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -1491,21 +1507,164 @@ export class ServerClient<TStoreOptions = unknown> {
       throw e;
     }
 
+    // The transaction is single-use and spent once the code is exchanged. Delete it now, before the
+    // session-expiry check below can throw, so a born-expired login does not leave it behind until its
+    // TTL. Best effort, as in the passkey client: the tokens are already issued, so a failing store must
+    // not cost the user this login.
+    try {
+      await this.#transactionStore.delete(transactionIdentifier, storeOptions);
+    } catch {
+      // see above
+    }
+
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
-    const stateData = updateStateData(transactionData.audience ?? 'default', existingStateData, tokenEndpointResponse, {
-      domain,
-    });
+    // Stamp the session-expiry ceiling at login for parity with completeInteractiveLogin and
+    // mfa.verify (a fresh login). No-op unless the tenant configures a session-expiry policy.
+    const stateData = applySessionExpiryAtLogin(
+      updateStateData(transactionData.audience ?? 'default', existingStateData, tokenEndpointResponse, {
+        domain,
+      }),
+      tokenEndpointResponse.claims
+    );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
-    // Directly after the user session is written, as on every other login path, so a
-    // transaction store that fails to clean up cannot leave the anonymous session behind too.
+    // Directly after the user session is written, as on every other login path.
     await this.#clearAnonymousSessionAfterLogin(storeOptions);
-    await this.#transactionStore.delete(transactionIdentifier, storeOptions);
 
     return {
       authorizationDetails: tokenEndpointResponse.authorizationDetails,
     };
+  }
+
+  /**
+   * Requests a database-connection passwordless OTP challenge (email or phone).
+   *
+   * This is step 1 of the embedded database-connection passwordless flow: it sends an OTP to the
+   * user for a database connection configured with `email_otp` or `phone_otp`, and returns an opaque
+   * `authSession` to pass to {@link ServerClient#completePasswordlessDbConnection}. No session is
+   * written here — a challenge produces no tokens.
+   *
+   * The options are discriminated on the destination field: pass `phoneNumber` for a phone challenge,
+   * `email` for an email challenge.
+   *
+   * @param options Either {@link ChallengeWithEmailOptions} or {@link ChallengeWithPhoneNumberOptions}.
+   * @param storeOptions Optional options passed to the resolver / stores. Accepted so the domain
+   *   resolves correctly in resolver (multi-tenant) mode, even though nothing is written.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   *
+   * @throws {PasswordlessChallengeError} If the challenge request fails.
+   *
+   * @returns A promise resolving to a {@link PasswordlessChallenge} (`{ authSession }`).
+   *
+   * @category Passwordless
+   */
+  public async challengePasswordlessDbConnection(
+    options: ChallengeWithEmailOptions | ChallengeWithPhoneNumberOptions,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<PasswordlessChallenge> {
+    const domain = await this.#resolveDomain(storeOptions);
+    const authClient = this.#getAuthClient(domain);
+
+    // Narrow on the destination field; there is no shared discriminant. An explicit
+    // `phoneNumber: undefined` (e.g. from a spread) must not select the phone path.
+    if ('phoneNumber' in options && options.phoneNumber !== undefined) {
+      return authClient.passwordless.challengeWithPhoneNumber(options, requestOptions);
+    }
+    return authClient.passwordless.challengeWithEmail(options as ChallengeWithEmailOptions, requestOptions);
+  }
+
+  /**
+   * Completes a database-connection passwordless OTP login and persists the resulting session.
+   *
+   * This is step 2 of the embedded database-connection passwordless flow: it submits the
+   * `authSession` returned by {@link ServerClient#challengePasswordlessDbConnection} together with the
+   * user-entered `otp` to the token endpoint (grant type
+   * `http://auth0.com/oauth/grant-type/passwordless/otp`), writes the resulting tokens as a fresh
+   * session, and returns the `authorizationDetails` (when RAR was used).
+   *
+   * Like the other login methods, `openid` is always included in the requested scope (added to
+   * `options.scope`, or to the client's `authorizationParams.scope` when the call has none, when missing), so the response carries an ID token for the session's `user`.
+   *
+   * @param options {@link TokenByPasswordlessDbConnectionOptions} (`{ authSession, otp, scope?, audience? }`).
+   * @param storeOptions Optional options passed to the resolver / stores.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   *   Applied to the token request.
+   *
+   * @throws {PasswordlessDbGetTokenError} If the OTP is invalid, expired, or rate-limited. When the
+   *   connection requires a further factor, the server responds with `mfa_required`; narrow the thrown
+   *   error with `isMfaRequiredError(error)` to read `cause.mfa_token` and continue via `serverClient.mfa`.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   *
+   * @returns A promise resolving to the authorizationDetails (when RAR was used).
+   *
+   * @category Passwordless
+   */
+  public async completePasswordlessDbConnection(
+    options: TokenByPasswordlessDbConnectionOptions & { fullResponse: true },
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<CompletePasswordlessResult>>;
+  public async completePasswordlessDbConnection(
+    options: TokenByPasswordlessDbConnectionOptions,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<CompletePasswordlessResult>;
+  public async completePasswordlessDbConnection(
+    options: TokenByPasswordlessDbConnectionOptions & FullResponseOption,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<CompletePasswordlessResult | ApiResponse<CompletePasswordlessResult>> {
+    const domain = await this.#resolveDomain(storeOptions);
+    const authClient = this.#getAuthClient(domain);
+
+    // The core exchange does not inject `openid`; ensure it here so an ID token (and its claims) always
+    // comes back, otherwise a login could be merged into another user's existing session.
+    const scope = ensureOpenIdScope(options.scope ?? this.#options.authorizationParams?.scope);
+    // Request and store the same audience, like the passkey client does: the one given on the call, else the
+    // client's. The request must carry it, because the token endpoint only adds it when it is set.
+    const audience = options.audience ?? this.#options.authorizationParams?.audience;
+    let response: Response | undefined;
+    let tokenEndpointResponse: TokenResponse;
+
+    if (options.fullResponse) {
+      const res = await authClient.passwordless.getTokenByPasswordlessDbConnection(
+        { ...options, scope, audience, fullResponse: true as const },
+        requestOptions
+      );
+      tokenEndpointResponse = res.data;
+      response = res.response;
+    } else {
+      tokenEndpointResponse = await authClient.passwordless.getTokenByPasswordlessDbConnection(
+        { ...options, scope, audience },
+        requestOptions
+      );
+    }
+
+    const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
+
+    // Stamp the session-expiry ceiling at login, like completeInteractiveLogin and mfa.verify do
+    // (this is a fresh login). `'default'` only labels the stored token set; it is never sent.
+    const stateData = applySessionExpiryAtLogin(
+      updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, { domain }),
+      tokenEndpointResponse.claims
+    );
+
+    await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
+    await this.#clearAnonymousSessionAfterLogin(storeOptions);
+
+    const result: CompletePasswordlessResult = {
+      authorizationDetails: tokenEndpointResponse.authorizationDetails,
+    };
+
+    if (options.fullResponse) {
+      if (!response) {
+        throw new MissingCapturedResponseError();
+      }
+      return { data: result, response };
+    }
+    return result;
   }
 
   /**

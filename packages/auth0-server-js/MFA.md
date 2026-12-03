@@ -97,6 +97,24 @@ try {
     } else {
       // Authenticators exist — run the challenge flow
     }
+  } else {
+    throw err;
+  }
+}
+```
+
+`completePasswordlessDbConnection()` can fail with `mfa_required` as well, when the database connection requires a further factor after the one-time code. It throws a `PasswordlessDbGetTokenError`, `isMfaRequiredError` detects it, and `err.cause.mfa_token` is read the same way. No session is persisted in that case:
+
+```ts
+try {
+  await serverClient.completePasswordlessDbConnection({ authSession, otp });
+} catch (err) {
+  if (isMfaRequiredError(err)) {
+    const mfaToken = err.cause.mfa_token;
+    const authenticators = await serverClient.mfa.listAuthenticators({ mfaToken });
+    // ...then run the enrollment or challenge flow below
+  } else {
+    throw err; // e.g. a wrong or expired one-time code
   }
 }
 ```
