@@ -203,11 +203,22 @@ function validateSubjectToken(token: string): void {
   }
 }
 
+/** Returns whether `value` parses as a URL (the WHATWG URL parser, available in every runtime). */
+function parsesAsUrl(value: string): boolean {
+  try {
+    new URL(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Validates a token type input (`subject_token_type`, `actor_token_type`): RFC 8693 section 3
  * defines token types as URIs, so it must be a non-blank absolute URI such as `urn:acme:token`
- * or `https://acme.com/token` (a fragment is allowed). Only the URI form is checked; Auth0
- * applies its own rules (reserved namespaces, matching a Token Exchange Profile).
+ * or `https://acme.com/token` (a fragment is allowed): a scheme, a colon, no whitespace, and
+ * parseable as a URL. This is a format check only; Auth0 applies its own rules (reserved
+ * namespaces, matching a Token Exchange Profile).
  */
 function validateTokenType(name: 'subject_token_type' | 'actor_token_type', type: unknown): void {
   if (typeof type !== 'string' || type.trim().length === 0) {
@@ -216,9 +227,10 @@ function validateTokenType(name: 'subject_token_type' | 'actor_token_type', type
   if (type !== type.trim()) {
     throw new TokenExchangeError(`${name} must not include leading or trailing whitespace`);
   }
-  // RFC 3986 URI: a scheme, a colon, then the rest (no whitespace). A fragment is allowed, as in
+  // RFC 3986 URI: a scheme, a colon, then the rest (no whitespace), and parseable as a URL, which
+  // rejects malformed values such as `http://[bad` or `https://`. A fragment is allowed, as in
   // `urn:acme:token#v1`: RFC 8693 section 3 says token types are URIs, and Auth0 accepts it.
-  if (!/^[a-z][a-z0-9+.-]*:\S+$/i.test(type)) {
+  if (!/^[a-z][a-z0-9+.-]*:\S+$/i.test(type) || !parsesAsUrl(type)) {
     throw new TokenExchangeError(`${name} must be an absolute URI, such as 'urn:acme:legacy-token'`);
   }
 }

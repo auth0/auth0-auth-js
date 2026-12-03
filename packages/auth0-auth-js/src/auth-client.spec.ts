@@ -1586,8 +1586,15 @@ describe('getTokenByCode - maxAge', () => {
       expect(error).toMatchObject({ name: 'TokenByCodeError' });
       expect(error.message).toMatch(/auth_time is older than max_age \(300 seconds/);
       expect(error.message).toContain('The user must log in again.');
-      // The underlying openid-client error is still exposed on `cause`.
-      expect(error.cause.message).toEqual(expect.any(String));
+      // `cause` holds the normalized error: openid-client's original message, and empty `error` and
+      // `error_description` because the check runs locally (no OAuth error from the server).
+      expect(error.cause).toEqual({
+        error: '',
+        error_description: '',
+        message: expect.any(String),
+        mfa_token: undefined,
+        mfa_requirements: undefined,
+      });
       expect(error.cause.message).not.toBe(error.message);
     }
   );
@@ -4422,13 +4429,18 @@ describe('exchangeToken — actor token support', () => {
   };
 
   test.each([
-    ['without actorToken', undefined],
-    ['with an empty actorToken', ''],
-  ])('does not send actor_token_type %s (RFC 8693 section 2.1)', async (_, actorToken) => {
+    ['without actorToken', undefined, 'urn:acme:actor-token'],
+    ['with an empty actorToken', '', 'urn:acme:actor-token'],
+    // Without an actor token, actorTokenType is neither validated nor sent.
+    ['without actorToken, even when it is not a URI', undefined, 'not-a-uri'],
+    ['with an empty actorToken, even when it is not a URI', '', 'not-a-uri'],
+    ['without actorToken, even when it is empty', undefined, ''],
+    ['with an empty actorToken, even when it is empty', '', ''],
+  ])('does not send actor_token_type %s (RFC 8693 section 2.1)', async (_, actorToken, actorTokenType) => {
     const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
     const captured = captureActorParams();
 
-    await authClient.exchangeToken({ ...baseOptions, actorToken, actorTokenType: 'urn:acme:actor-token' });
+    await authClient.exchangeToken({ ...baseOptions, actorToken, actorTokenType });
 
     expect(captured.requests).toBe(1);
     expect(captured.actorToken).toBeNull();
@@ -4448,7 +4460,7 @@ describe('exchangeToken — actor token support', () => {
     expect(captured.requests).toBe(0);
   });
 
-  test.each(['   ', 'actor-token', ' urn:acme:actor-token', 'urn:acme:actor-token #v1'])(
+  test.each(['   ', 'actor-token', ' urn:acme:actor-token', 'urn:acme:actor-token #v1', 'http://[bad', 'https://'])(
     'throws before any request when actorTokenType is %o',
     async (actorTokenType) => {
       const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
@@ -4491,6 +4503,13 @@ describe('exchangeToken — actor token support', () => {
     await expect(
       authClient.exchangeToken({ ...baseOptions, subjectTokenType: 'not-a-uri' })
     ).rejects.toMatchObject({ name: 'TokenExchangeError' });
+    // Matches the scheme-and-colon pattern but does not parse as a URL.
+    await expect(
+      authClient.exchangeToken({ ...baseOptions, subjectTokenType: 'http://[bad' })
+    ).rejects.toMatchObject({ name: 'TokenExchangeError' });
+    await expect(
+      authClient.exchangeToken({ ...baseOptions, actorToken: 'actor-token-abc', actorTokenType: 'https://' })
+    ).rejects.toMatchObject({ name: 'TokenExchangeError' });
     await expect(
       authClient.exchangeToken({ ...baseOptions, actorToken: 123 as unknown as string })
     ).rejects.toMatchObject({ name: 'TokenExchangeError' });
@@ -4498,7 +4517,17 @@ describe('exchangeToken — actor token support', () => {
     expect(customFetch).not.toHaveBeenCalled();
   });
 
-  test.each(['', '   ', 'custom-token', 'urn:acme:custom-token ', 'urn:acme:custom-token #v1'])(
+  test.each([
+    '',
+    '   ',
+    'custom-token',
+    'urn:acme:custom-token ',
+    'urn:acme:custom-token #v1',
+    // These match the scheme-and-colon pattern but do not parse as a URL.
+    'http://[bad',
+    'http://',
+    'https://',
+  ])(
     'throws before any request when subjectTokenType is %o',
     async (subjectTokenType) => {
       const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
@@ -4518,6 +4547,8 @@ describe('exchangeToken — actor token support', () => {
     'http://acme.com/custom-token',
     'urn:acme:custom-token#v1',
     'https://acme.com/custom-token#v1',
+    'myapp:token',
+    'urn:ietf:params:oauth:token-type:jwt',
   ])('accepts the URI subjectTokenType %s', async (subjectTokenType) => {
     const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
     const captured = captureActorParams();
