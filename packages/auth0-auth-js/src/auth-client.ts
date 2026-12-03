@@ -206,8 +206,8 @@ function validateSubjectToken(token: string): void {
 /**
  * Validates a token type input (`subject_token_type`, `actor_token_type`): RFC 8693 section 3
  * defines token types as URIs, so it must be a non-blank absolute URI such as `urn:acme:token`
- * or `https://acme.com/token`, without a fragment. Only the URI form is checked; Auth0 applies its own rules
- * (reserved namespaces, matching a Token Exchange Profile).
+ * or `https://acme.com/token` (a fragment is allowed). Only the URI form is checked; Auth0
+ * applies its own rules (reserved namespaces, matching a Token Exchange Profile).
  */
 function validateTokenType(name: 'subject_token_type' | 'actor_token_type', type: unknown): void {
   if (typeof type !== 'string' || type.trim().length === 0) {
@@ -216,11 +216,34 @@ function validateTokenType(name: 'subject_token_type' | 'actor_token_type', type
   if (type !== type.trim()) {
     throw new TokenExchangeError(`${name} must not include leading or trailing whitespace`);
   }
-  // RFC 3986 absolute URI: a scheme, a colon, then the rest (no whitespace, and no fragment: an
-  // absolute-URI has none).
-  if (!/^[a-z][a-z0-9+.-]*:[^\s#]+$/i.test(type)) {
+  // RFC 3986 URI: a scheme, a colon, then the rest (no whitespace). A fragment is allowed, as in
+  // `urn:acme:token#v1`: RFC 8693 section 3 says token types are URIs, and Auth0 accepts it.
+  if (!/^[a-z][a-z0-9+.-]*:\S+$/i.test(type)) {
     throw new TokenExchangeError(`${name} must be an absolute URI, such as 'urn:acme:legacy-token'`);
   }
+}
+
+/**
+ * Returns a clear message when `e`, thrown by openid-client's `authorizationCodeGrant`, comes from
+ * the `maxAge` check of the ID token `auth_time`, and `undefined` for any other error.
+ */
+function maxAgeErrorMessage(e: unknown, maxAge: number | undefined): string | undefined {
+  if (maxAge === undefined || !(e instanceof client.ClientError)) return undefined;
+  const inner = e.cause as { message?: unknown; cause?: { claim?: unknown } } | undefined;
+  if (e.code === 'OAUTH_JWT_TIMESTAMP_CHECK_FAILED' && inner?.cause?.claim === 'auth_time') {
+    return (
+      `The ID token auth_time is older than max_age (${maxAge} seconds, plus 30 seconds of clock tolerance). ` +
+      'The user must log in again.'
+    );
+  }
+  if (
+    e.code === 'OAUTH_INVALID_RESPONSE' &&
+    typeof inner?.message === 'string' &&
+    inner.message.includes('"auth_time"')
+  ) {
+    return 'The ID token has no valid auth_time claim, which is required when max_age is set.';
+  }
+  return undefined;
 }
 
 /**
@@ -1606,7 +1629,10 @@ export class AuthClient {
         }
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
-        const err = new TokenByCodeError('There was an error while trying to request a token.', toOAuth2Error(e));
+        const err = new TokenByCodeError(
+          maxAgeErrorMessage(e, options.maxAge) ?? 'There was an error while trying to request a token.',
+          toOAuth2Error(e)
+        );
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
         err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -1635,7 +1661,10 @@ export class AuthClient {
 
       tokenResponse = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
-      const err = new TokenByCodeError('There was an error while trying to request a token.', toOAuth2Error(e));
+      const err = new TokenByCodeError(
+        maxAgeErrorMessage(e, options.maxAge) ?? 'There was an error while trying to request a token.',
+        toOAuth2Error(e)
+      );
       const _bareCap = bareCapturingFetch.getCapturedResponse();
       err.statusCode = _bareCap?.status;
       err.headers = _bareCap ? filterSensitiveHeaders(_bareCap.headers) : undefined;
