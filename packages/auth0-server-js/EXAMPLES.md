@@ -2811,7 +2811,16 @@ await serverClient.handleBackchannelLogout(logoutToken);
 
 Read more on [backchannel logout on Auth0 docs](https://auth0.com/docs/authenticate/login/logout/back-channel-logout).
 
-The logout token must be signed with one of the asymmetric algorithms that the authorization server advertises in `id_token_signing_alg_values_supported` of its discovery document (`RS256` when it advertises none). Symmetric (`HS*`) algorithms and `none` are never accepted. Tokens signed with ML-DSA ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)) are accepted when the authorization server advertises the algorithm, on a runtime that supports ML-DSA (Node.js 24.7 or later).
+A logout token must be signed with `RS256`, unless the `logoutTokenAlgorithms` option allows other algorithms. What the authorization server advertises in its discovery document does not change this.
+
+```ts
+const serverClient = new ServerClient({
+  /* ... */
+  logoutTokenAlgorithms: ['RS256', 'ML-DSA-65'],
+});
+```
+
+The value must be a non-empty array of algorithm names. Symmetric (`HS*`) algorithms and `none` are rejected, and creating the client throws an `InvalidConfigurationError`. `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)) are verified on a runtime that supports ML-DSA (Node.js 24.7 or later). The option needs a version of `@auth0/auth0-auth-js` that has `logoutTokenAlgorithms`.
 
 ### Passing `StoreOptions`
 

@@ -59,6 +59,8 @@ For an issuer with a path, such as `https://myorg.okta.com/oauth2/default`, set 
 
 To put a time limit on each HTTP request the SDK makes to Auth0, set `httpTimeout` in milliseconds. It is not set by default. See [Configuring a request time limit](./EXAMPLES.md#configuring-a-request-time-limit).
 
+By default a logout token must be signed with `RS256`. To allow other algorithms, including ML-DSA, set `logoutTokenAlgorithms`. See [Handle Backchannel Logout](./EXAMPLES.md#handle-backchannel-logout).
+
 
 ### 3. Configuring the Store
 

@@ -34,6 +34,7 @@ import { DatabaseClient } from './database/database-client.js';
 import { AnonymousSessionClient } from './anonymous-session/anonymous-session-client.js';
 import { createTelemetryFetch, getTelemetryConfig, type TelemetryConfig } from './telemetry.js';
 import { MAX_TIMER_MS, composeRequestFetch, createCapturingFetch, createTimeoutFetch } from './request-fetch.js';
+import { resolveLogoutTokenAlgorithms } from './logout-token-algorithms.js';
 import {
   AuthClientOptions,
   BackchannelAuthenticationOptions,
@@ -177,17 +178,6 @@ function normalizeClientCredentialsScope(scope: unknown): string | undefined {
   }
 
   return scopes.join(' ');
-}
-
-/**
- * The algorithms a logout token may be signed with: the asymmetric ones the authorization server
- * advertises for ID tokens (`id_token_signing_alg_values_supported`), or `RS256` when it advertises none.
- * `none` and the symmetric `HS*` algorithms are never accepted.
- */
-function logoutTokenAlgorithms(advertised: string[] | undefined): string[] {
-  const algorithms = (advertised ?? []).filter((alg) => alg !== 'none' && !alg.startsWith('HS'));
-
-  return algorithms.length > 0 ? algorithms : ['RS256'];
 }
 
 /**
@@ -405,6 +395,7 @@ export class AuthClient {
   #serverMetadata: client.ServerMetadata | undefined;
   #clientAuthPromise: Promise<client.ClientAuth> | undefined;
   readonly #options: AuthClientOptions;
+  readonly #logoutTokenAlgorithms: string[];
   readonly #server: AuthorizationServer;
   readonly #customFetch: typeof fetch;
   readonly #telemetryConfig: TelemetryConfig;
@@ -456,6 +447,7 @@ export class AuthClient {
     this.#options = options;
     // Validated first, so an unusable `domain` throws before anything else is set up.
     this.#server = resolveAuthorizationServer(options.domain, options.allowInsecureRequests);
+    this.#logoutTokenAlgorithms = resolveLogoutTokenAlgorithms(options.logoutTokenAlgorithms);
 
     // When mTLS is being used, a custom fetch implementation is required.
     if (options.useMtls && !options.customFetch) {
@@ -2473,8 +2465,8 @@ export class AuthClient {
    * The keys are fetched from the `jwks_uri` in the discovery document, which must use `https`
    * (`http` is accepted only with `allowInsecureRequests`).
    *
-   * The logout token must be signed with one of the asymmetric algorithms the discovery document advertises in
-   * `id_token_signing_alg_values_supported`, or with `RS256` when it advertises none.
+   * The logout token must be signed with one of the algorithms of the `logoutTokenAlgorithms` option, which is
+   * `['RS256']` when it is not set.
    *
    * @throws {VerifyLogoutTokenError} If there was an issue verifying the logout token, or if the `jwks_uri`
    *   does not use `https` and `allowInsecureRequests` is not set.
@@ -2504,7 +2496,7 @@ export class AuthClient {
     const { payload } = await jwtVerify(options.logoutToken, this.#jwks, {
       issuer: serverMetadata!.issuer,
       audience: this.#options.clientId,
-      algorithms: logoutTokenAlgorithms(serverMetadata!.id_token_signing_alg_values_supported),
+      algorithms: this.#logoutTokenAlgorithms,
       requiredClaims: ['iat'],
     });
 

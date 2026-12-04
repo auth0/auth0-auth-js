@@ -56,6 +56,7 @@ import {
   AuthorizationDetails,
   isFederatedDomain,
   isValidHttpTimeout,
+  resolveLogoutTokenAlgorithms,
   MissingCapturedResponseError,
   OrganizationValidationError,
   PasswordlessStartError,
@@ -408,11 +409,19 @@ export class ServerClient<TStoreOptions = unknown> {
       throw new InvalidConfigurationError('httpTimeout must be a positive integer (milliseconds)');
     }
 
+    // Checked here because in resolver mode the AuthClient, which also checks it, is only created on first use.
+    try {
+      resolveLogoutTokenAlgorithms(this.#options.logoutTokenAlgorithms);
+    } catch (e) {
+      throw new InvalidConfigurationError((e as Error).message);
+    }
+
     this.#authClientOptions = {
       clientId: this.#options.clientId,
       clientSecret: this.#options.clientSecret,
       clientAssertionSigningKey: this.#options.clientAssertionSigningKey,
       clientAssertionSigningAlg: this.#options.clientAssertionSigningAlg,
+      logoutTokenAlgorithms: this.#options.logoutTokenAlgorithms,
       authorizationParams: this.#options.authorizationParams,
       discoveryCache: this.#options.discoveryCache,
       customFetch: this.#options.customFetch,

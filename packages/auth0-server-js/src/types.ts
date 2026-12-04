@@ -97,6 +97,17 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
   clientSecret?: string;
   clientAssertionSigningKey?: string | CryptoKey;
   clientAssertionSigningAlg?: string;
+  /**
+   * The algorithms a logout token may be signed with, checked by `handleBackchannelLogout`.
+   *
+   * Defaults to `['RS256']`. A non-empty array of algorithm names, for example `['RS256', 'PS256']`, or
+   * `['RS256', 'ML-DSA-65']` to also accept ML-DSA ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)), which needs
+   * a runtime that supports it (Node.js 24.7 or later). Symmetric algorithms (`HS*`) and `none` are rejected. A
+   * logout token signed with another algorithm is not accepted, whatever the authorization server advertises.
+   *
+   * Needs a version of `@auth0/auth0-auth-js` that has the `logoutTokenAlgorithms` option.
+   */
+  logoutTokenAlgorithms?: string[];
   authorizationParams?: AuthorizationParameters;
   /**
    * Default organization for all interactive login flows from this client.
