@@ -1,6 +1,7 @@
-import type { AccessTokenForConnectionOptions, CompleteLoginOptions, StateData, UserClaims } from '../types.js';
+import type { AccessTokenForConnectionOptions, CompleteLoginOptions, ConnectionTokenSet, StateData, TokenSet } from '../types.js';
 import { TokenResponse } from '@auth0/auth0-auth-js';
 import { SessionExpiredError } from '../errors.js';
+import { cacheKeyScope, compareScopes, mergeScopes, splitScopes } from '../utils.js';
 
 /**
  * Negative leeway (in seconds) applied to the `session_expiry` ceiling to absorb
@@ -68,12 +69,105 @@ export function isSessionExpiryReached(sessionExpiresAt: number | undefined, now
  * @param response The response from the token endpoint
  * @returns Updated token set object
  */
-const createUpdatedTokenSet = (audience: string, response: TokenResponse) => ({
+export const createUpdatedTokenSet = (audience: string, response: TokenResponse) => ({
   audience,
   accessToken: response.accessToken,
   scope: response.scope,
   expiresAt: response.expiresAt,
 });
+
+/**
+ * Finds the stored token set for an audience and the scope asked for, as nextjs-auth0 does: the
+ * scope that was asked for when the token was saved (see {@link cacheKeyScope}) must contain every
+ * scope asked for now. Without a scope, any token set for the audience matches.
+ *
+ * When several match, the best one is, in order: not expired, has a granted scope (a token without
+ * one says nothing about what it carries), has the fewest scopes in its key, stored first.
+ *
+ * @param tokenSets The token sets held in the session.
+ * @param audience The audience of the token.
+ * @param scope The scope asked for.
+ * @returns The index of the best match, or -1 when none matches.
+ */
+export function findTokenSetIndex(tokenSets: TokenSet[], audience: string, scope: string | undefined): number {
+  const now = Date.now() / 1000;
+  const rank = (tokenSet: TokenSet) => [
+    tokenSet.expiresAt > now ? 0 : 1,
+    tokenSet.scope ? 0 : 1,
+    new Set(splitScopes(cacheKeyScope(tokenSet))).size,
+  ];
+
+  const matches = tokenSets
+    .map((tokenSet, index) => ({ index, rank: rank(tokenSet), tokenSet }))
+    .filter(
+      ({ tokenSet }) => tokenSet.audience === audience && (!scope || compareScopes(cacheKeyScope(tokenSet), scope))
+    );
+
+  // `sort` is stable, so among equal ranks the token set stored first wins.
+  matches.sort((a, b) => a.rank.map((value, i) => value - (b.rank[i] ?? 0)).find((diff) => diff !== 0) ?? 0);
+
+  return matches[0]?.index ?? -1;
+}
+
+/**
+ * Saves the token of a token endpoint response into the token sets, keyed as nextjs-auth0 keys it: on the
+ * scope that was asked for, stored as `requestedScope` when it differs from the granted scope.
+ *
+ * 1. A token set found for the asked scope (see {@link findTokenSetIndex}) is replaced in place. Its key is
+ *    merged with the asked scope only when the new token kept every scope the old one was granted; a
+ *    narrower token is keyed on the asked scope alone, so the key never claims a scope the token lost.
+ * 2. Otherwise a token set for the audience with the same granted scope (as a set) is replaced in place and
+ *    the two keys are merged, so asks that Auth0 answers in the same way share one token set. Skipped when
+ *    the response has no scope, which says nothing about what was granted.
+ * 3. Otherwise the token set is appended.
+ *
+ * Without an asked scope, step 1 is skipped and step 2 keeps the key of the token set it replaces.
+ *
+ * @param tokenSets The token sets held in the session.
+ * @param audience The audience of the token.
+ * @param response The response from the token endpoint.
+ * @param requestedScope The scope asked for, if known.
+ * @returns The updated token sets.
+ */
+export function upsertTokenSet(
+  tokenSets: TokenSet[],
+  audience: string,
+  response: TokenResponse,
+  requestedScope?: string
+): TokenSet[] {
+  const withKey = (key: string | undefined): TokenSet => {
+    const tokenSet = createUpdatedTokenSet(audience, response);
+    return key && !compareScopes(key, response.scope, { strict: true }) ? { ...tokenSet, requestedScope: key } : tokenSet;
+  };
+  const replaceAt = (index: number, tokenSet: TokenSet) => tokenSets.map((existing, i) => (i === index ? tokenSet : existing));
+
+  if (requestedScope) {
+    const index = findTokenSetIndex(tokenSets, audience, requestedScope);
+    if (index !== -1) {
+      const existing = tokenSets[index]!;
+      const keptScopes = compareScopes(response.scope, existing.scope);
+      return replaceAt(index, withKey(keptScopes ? mergeScopes(cacheKeyScope(existing), requestedScope) : requestedScope));
+    }
+  }
+
+  const index = tokenSets.findIndex(
+    (tokenSet) =>
+      tokenSet.audience === audience &&
+      (response.scope
+        ? compareScopes(tokenSet.scope, response.scope, { strict: true })
+        : // Nothing asked and nothing granted: replace the token set that records neither, as before.
+          !requestedScope && !cacheKeyScope(tokenSet))
+  );
+  if (index !== -1) {
+    const existing = tokenSets[index]!;
+    return replaceAt(
+      index,
+      withKey(requestedScope ? mergeScopes(cacheKeyScope(existing), requestedScope) : existing.requestedScope)
+    );
+  }
+
+  return [...tokenSets, withKey(requestedScope)];
+}
 
 /**
  * Returns whether a `session_expiry` ceiling is already in the past at login — i.e. the session
@@ -84,7 +178,7 @@ const createUpdatedTokenSet = (audience: string, response: TokenResponse) => ({
  * trusted when it is a plausible Unix-seconds value; an absent or malformed `iat` (e.g.
  * milliseconds) falls back to now, so a bad `iat` cannot itself manufacture a false lockout.
  *
- * This is enforced at the login sites (interactive login, backchannel login, MFA verify) rather
+ * This is enforced at the login sites (interactive login, backchannel login, MFA verify, passkey login) rather
  * than inside {@link updateStateData}, so the ceiling is only ever derived from a genuine
  * authentication event — never re-derived from a refresh-token response.
  *
@@ -105,9 +199,32 @@ export function isSessionExpiryInPast(sessionExpiresAt: number | undefined, issu
 }
 
 /**
+ * Reads the IPSIE `session_expiry` ceiling of a login and rejects the login when the ceiling is
+ * already in the past (see {@link isSessionExpiryInPast}).
+ *
+ * Shared by {@link applySessionExpiryAtLogin} and the Enterprise Connect login, which saves no
+ * session but must not hand an already-expired login to the application either.
+ *
+ * @param claims The decoded ID token claims from the authentication response.
+ * @returns The ceiling in Unix seconds, or undefined when absent/invalid.
+ * @throws {SessionExpiredError} When the ceiling is at or before the issued-at time.
+ */
+export function checkSessionExpiryAtLogin(claims: TokenResponse['claims']): number | undefined {
+  const sessionExpiresAt = extractSessionExpiry(claims);
+
+  if (isSessionExpiryInPast(sessionExpiresAt, claims?.iat)) {
+    throw new SessionExpiredError(
+      'The upstream identity provider session_expiry is at or before the issued-at time; refusing to create an already-expired session.'
+    );
+  }
+
+  return sessionExpiresAt;
+}
+
+/**
  * Stamps the IPSIE `session_expiry` ceiling onto freshly-built login state.
  *
- * Call this ONLY at the login sites (interactive login, backchannel login, MFA verify) — i.e.
+ * Call this ONLY at the login sites (interactive login, backchannel login, MFA verify, passkey login) — i.e.
  * with the state produced by {@link updateStateData} from a genuine authentication response.
  * It must NOT be called on the refresh path: the ceiling is write-once per authentication and
  * preserved unchanged across refreshes (see {@link updateStateData}).
@@ -127,15 +244,7 @@ export function isSessionExpiryInPast(sessionExpiresAt: number | undefined, issu
  * @throws {SessionExpiredError} When the ceiling is at or before the issued-at time.
  */
 export function applySessionExpiryAtLogin(stateData: StateData, claims: TokenResponse['claims']): StateData {
-  const sessionExpiresAt = extractSessionExpiry(claims);
-
-  if (isSessionExpiryInPast(sessionExpiresAt, claims?.iat)) {
-    throw new SessionExpiredError(
-      'The upstream identity provider session_expiry is at or before the issued-at time; refusing to create an already-expired session.'
-    );
-  }
-
-  return { ...stateData, sessionExpiresAt };
+  return { ...stateData, sessionExpiresAt: checkSessionExpiryAtLogin(claims) };
 }
 
 /**
@@ -165,55 +274,23 @@ export async function runBeforeSessionSaved(
 }
 
 /**
- * The claims that describe the login that started the session, rather than who the user is: how the user
- * authenticated (`sid`, `auth_time`, `amr`, `acr`, `nonce` and `session_expiry`) and on whose behalf the session runs
- * (`act`).
- *
- * A refresh-token grant is not a new login, so the session keeps the values it has from the login. Auth0 does not
- * repeat `amr`, `acr` and `nonce` in the ID token of a refresh, and a Post-Login Action can set `session_expiry` on it.
- * Neither must change what the session says about its login.
- */
-const LOGIN_CLAIMS: readonly string[] = ['sid', 'auth_time', 'amr', 'acr', 'nonce', 'session_expiry', 'act'];
-
-/**
- * Builds the session user after a refresh-token grant: the claims of the refreshed ID token, so profile changes in
- * Auth0 show up, except for the login claims. Those only come from the user that is already in the session, so a
- * refresh keeps them as they are and never adds one that the session does not have.
- *
- * @param existingUser The user stored in the session.
- * @param claims The claims of the ID token returned by the refresh-token grant.
- * @returns The user to store in the session.
- */
-function userAfterRefresh(existingUser: UserClaims, claims: UserClaims): UserClaims {
-  const user: UserClaims = { ...claims };
-
-  for (const claim of LOGIN_CLAIMS) {
-    if (claim in existingUser) {
-      user[claim] = existingUser[claim];
-    } else {
-      delete user[claim];
-    }
-  }
-
-  return user;
-}
-
-/**
  * Utility function to update the state with a new response from the token endpoint
- * @param audience The audience of the token endpoint response
+ *
+ * A login (`context.login`) puts its token set first, so `tokenSets[0]` is always the latest login. A refresh
+ * updates its token set in place, or appends it when it is new.
+ *
+ * @param audience The audience the token endpoint response is stored under
  * @param stateData The existing state data to update, or undefined if no state data available.
  * @param tokenEndpointResponse The response from the token endpoint.
- * @param context Optional context. `domain` is the Auth0 domain the response came from. `syncUser` is `true` when the
- *                response comes from a refresh-token grant for the token set of the login: the user of the session then
- *                follows the claims of the refreshed ID token, so it does not go stale. Other responses leave the user
- *                of an existing session as it is.
+ * @param context `domain`: the domain of the request. `login`: the response completes a login, not a refresh.
+ * @param context.requestedScope The scope asked for, saved with the token (see {@link upsertTokenSet}).
  * @returns Updated state data.
  */
 export function updateStateData(
   audience: string,
   stateData: StateData | undefined,
   tokenEndpointResponse: TokenResponse,
-  context?: { domain?: string; syncUser?: boolean }
+  context?: { domain?: string; login?: boolean; requestedScope?: string }
 ): StateData {
   // If we already have a session and the new token belongs to a different user (iss or sub mismatch),
   // wipe the existing state to start a fresh session. This handles the case where a user logs in
@@ -233,34 +310,23 @@ export function updateStateData(
   }
 
   if (stateData) {
-    const isNewTokenSet = !stateData.tokenSets.some(
-      (tokenSet) => tokenSet.audience === audience && tokenSet.scope === tokenEndpointResponse.scope
-    );
+    let tokenSets = upsertTokenSet(stateData.tokenSets, audience, tokenEndpointResponse, context?.requestedScope);
 
-    const tokenSets = isNewTokenSet
-      ? [...stateData.tokenSets, createUpdatedTokenSet(audience, tokenEndpointResponse)]
-      : stateData.tokenSets.map((tokenSet) =>
-          tokenSet.audience === audience && tokenSet.scope === tokenEndpointResponse.scope
-            ? createUpdatedTokenSet(audience, tokenEndpointResponse)
-            : tokenSet
-        );
-
-    // A refresh brings a new ID token with the current profile of the user, so the user follows it, like `idToken`
-    // does. Without an ID token (no `openid` scope) there are no claims, and without a user there is nothing to keep
-    // in sync. In both cases the user stays as it is, so a refresh never gives a session without a user a user.
-    const user =
-      context?.syncUser && stateData.user && tokenEndpointResponse.claims
-        ? userAfterRefresh(stateData.user, tokenEndpointResponse.claims)
-        : stateData.user;
+    if (context?.login) {
+      // The latest login goes first. The upsert creates exactly one new token set object, the one of this response.
+      const loginTokenSet = tokenSets.find((tokenSet) => !stateData.tokenSets.includes(tokenSet));
+      if (loginTokenSet) {
+        tokenSets = [loginTokenSet, ...tokenSets.filter((tokenSet) => tokenSet !== loginTokenSet)];
+      }
+    }
 
     // The `session_expiry` ceiling is intentionally NOT derived here. It is stamped once at the
-    // login sites (interactive login, backchannel login, MFA verify) and preserved across every
+    // login sites (interactive login, backchannel login, MFA verify, passkey login) and preserved across every
     // refresh via the `...stateData` spread below. A refresh-token grant must never overwrite the
     // ceiling — even when a Post-Login Action stamps `session_expiry` on the refreshed ID token —
     // because that would let the session outlive the bound asserted at the original login.
     return {
       ...stateData,
-      user,
       idToken: tokenEndpointResponse.idToken ?? stateData.idToken,
       refreshToken: tokenEndpointResponse.refreshToken ?? stateData.refreshToken,
       tokenSets,
@@ -272,7 +338,7 @@ export function updateStateData(
       user,
       idToken: tokenEndpointResponse.idToken,
       refreshToken: tokenEndpointResponse.refreshToken,
-      tokenSets: [createUpdatedTokenSet(audience, tokenEndpointResponse)],
+      tokenSets: upsertTokenSet([], audience, tokenEndpointResponse, context?.requestedScope),
       domain: context?.domain,
       internal: {
         sid: user?.sid as string,
@@ -283,41 +349,16 @@ export function updateStateData(
 }
 
 /**
- * Builds the session for a login: like {@link updateStateData}, but a login is a new authentication,
- * so when it merges into an existing session for the same user it refreshes the identity fields
- * (`user`, `internal.sid`, `internal.createdAt`) from the new ID token instead of keeping the old ones.
- * Token sets for other audiences are kept, as before.
- *
- * A change of organization (`org_id`) starts a fresh session, like a `sub`/`iss` mismatch does, so
- * tokens issued in the previous organization's context are not carried into the new one.
- *
- * Refresh paths (`getAccessToken`, session-transfer actor refresh) use {@link updateStateData}, which keeps
- * `internal.sid` and `internal.createdAt`, and takes the user claims of a refresh from the refreshed ID token
- * while keeping the claims about the login that started the session.
+ * Whether a cached connection token set belongs to the requested connection account. "No hint" is
+ * its own key, not a wildcard: a call without `loginHint` matches only entries without one, so it
+ * never returns, or overwrites, the token of an account selected by a hint. Sessions written before
+ * hints existed have none, so unhinted calls still match them.
  */
-export function updateStateDataAtLogin(
-  audience: string,
-  stateData: StateData | undefined,
-  tokenEndpointResponse: TokenResponse,
-  context?: { domain?: string }
-): StateData {
-  const claims = tokenEndpointResponse.claims;
-
-  if (stateData && claims && claims.org_id !== stateData.user?.org_id) {
-    stateData = undefined;
-  }
-
-  const updated = updateStateData(audience, stateData, tokenEndpointResponse, context);
-
-  return {
-    ...updated,
-    user: claims ?? updated.user,
-    internal: {
-      ...updated.internal,
-      sid: claims ? (claims.sid as string) : updated.internal.sid,
-      createdAt: Math.floor(Date.now() / 1000),
-    },
-  };
+export function matchesConnectionTokenSet(tokenSet: ConnectionTokenSet, options: AccessTokenForConnectionOptions) {
+  return (
+    tokenSet.connection === options.connection &&
+    (options.loginHint ? tokenSet.loginHint === options.loginHint : !tokenSet.loginHint)
+  );
 }
 
 export function updateStateDataForConnectionTokenSet(
@@ -325,28 +366,23 @@ export function updateStateDataForConnectionTokenSet(
   stateData: StateData,
   tokenEndpointResponse: TokenResponse
 ) {
-  stateData.connectionTokenSets = stateData.connectionTokenSets || [];
+  const existing = stateData.connectionTokenSets ?? [];
+  const index = existing.findIndex((tokenSet) => matchesConnectionTokenSet(tokenSet, options));
 
-  const isNewTokenSet = !stateData.connectionTokenSets.some(
-    (tokenSet) =>
-      tokenSet.connection === options.connection && (!options.loginHint || tokenSet.loginHint === options.loginHint)
-  );
-
-  const connectionTokenSet = {
+  const connectionTokenSet: ConnectionTokenSet = {
     connection: options.connection,
-    loginHint: options.loginHint,
+    ...(options.loginHint && { loginHint: options.loginHint }),
     accessToken: tokenEndpointResponse.accessToken,
     scope: tokenEndpointResponse.scope,
     expiresAt: tokenEndpointResponse.expiresAt,
   };
 
-  const connectionTokenSets = isNewTokenSet
-    ? [...stateData.connectionTokenSets, connectionTokenSet]
-    : stateData.connectionTokenSets.map((tokenSet) =>
-        tokenSet.connection === options.connection && (!options.loginHint || tokenSet.loginHint === options.loginHint)
-          ? connectionTokenSet
-          : tokenSet
-      );
+  // Only the matched entry is replaced; replacing every entry of the connection would collapse
+  // distinct accounts into one.
+  const connectionTokenSets =
+    index === -1
+      ? [...existing, connectionTokenSet]
+      : existing.map((tokenSet, i) => (i === index ? connectionTokenSet : tokenSet));
 
   return {
     ...stateData,

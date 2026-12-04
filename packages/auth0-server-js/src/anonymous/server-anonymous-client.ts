@@ -1,19 +1,13 @@
 import { decodeJwt } from 'jose';
 import { AnonymousSessionError } from '@auth0/auth0-auth-js';
 import { AnonymousSessionExpiredError, MissingAnonymousSessionError } from '../errors.js';
-import { compareScopes } from '../utils.js';
+import { audienceLabel, cacheKeyScope, compareScopes, resolveAudienceOption } from '../utils.js';
 import type {
   CreateAnonymousSessionOptions,
   GetAnonymousAccessTokenOptions,
   ServerAnonymousClientOptions,
 } from './types.js';
 import type { AnonymousSessionData, AnonymousStateData, AnonymousTokenSet, TokenSet } from '../types.js';
-
-/**
- * Synthetic cache key used when no audience is requested. Never sent to Auth0 — it only
- * keys the token set inside the store. Mirrors the user-session `getAccessToken()`.
- */
-const DEFAULT_AUDIENCE_CACHE_KEY = 'default';
 
 /**
  * Reads the anonymous identity (`anon@<uuid>`) off an anonymous access token.
@@ -33,17 +27,6 @@ const readAnonymousSub = (accessToken: string): string | undefined => {
     return undefined;
   }
 };
-
-/**
- * The scope a cached token is keyed on: what was asked for, falling back to what was granted
- * when Auth0 granted exactly that.
- *
- * Keying on the request is what makes a trimmed grant cacheable. Auth0 answers a request for
- * a scope an anonymous caller is not entitled to with a success and a narrower `scope`, so
- * looking the token up by its granted scope would miss for ever and re-mint on every call.
- */
-const cacheKeyScope = (tokenSet: AnonymousTokenSet): string | undefined =>
-  tokenSet.requestedScope ?? tokenSet.scope;
 
 /**
  * Inserts or replaces the token set for an audience/scope pair, leaving token sets for
@@ -109,10 +92,10 @@ const upsertTokenSet = (
  * session.
  *
  * The logins that do not go through `/authorize` cannot carry the ticket:
- * `passkey.getToken()`, `completePasswordless()`, `completePasswordlessMagicLink()`,
- * `loginBackchannel()`, and `loginWithCustomTokenExchange()`. Auth0 ignores any anonymous
- * session on those endpoints. For those flows, do the merge in your own application using
- * the anonymous `sub`.
+ * `passkey.complete()`, `passkey.getToken()`, `completePasswordless()`,
+ * `completePasswordlessMagicLink()`, `loginBackchannel()`, and `loginWithCustomTokenExchange()`.
+ * Auth0 ignores any anonymous session on those endpoints. For those flows, do the merge in
+ * your own application using the anonymous `sub`.
  *
  * @example
  * ```typescript
@@ -137,6 +120,8 @@ const upsertTokenSet = (
  *   }
  * }
  * ```
+ *
+ * @category Sub-clients
  */
 export class ServerAnonymousClient<TStoreOptions = unknown> {
   readonly #options: ServerAnonymousClientOptions<TStoreOptions>;
@@ -181,8 +166,8 @@ export class ServerAnonymousClient<TStoreOptions = unknown> {
     storeOptions?: TStoreOptions
   ): Promise<TokenSet> {
     const domain = await this.#options.resolveDomain(storeOptions);
-    const requestedAudience = options?.audience ?? this.#options.defaultAudience;
-    const audience = requestedAudience ?? DEFAULT_AUDIENCE_CACHE_KEY;
+    const requestedAudience = resolveAudienceOption(options, this.#options.defaultAudience);
+    const audience = audienceLabel(requestedAudience);
     const scope = options?.scope;
 
     const session = await this.#options.getAuthClient(domain).anonymous.createSession({
@@ -266,8 +251,8 @@ export class ServerAnonymousClient<TStoreOptions = unknown> {
       );
     }
 
-    const requestedAudience = options?.audience ?? this.#options.defaultAudience;
-    const audience = requestedAudience ?? DEFAULT_AUDIENCE_CACHE_KEY;
+    const requestedAudience = resolveAudienceOption(options, this.#options.defaultAudience);
+    const audience = audienceLabel(requestedAudience);
     const scope = options?.scope;
 
     // A cached token is usable when nothing specific was asked for, when it was minted for
