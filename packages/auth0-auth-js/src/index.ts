@@ -23,4 +23,4 @@ export * from './anonymous-session/index.js';
 export { isFederatedDomain } from './domain-discovery.js';
 export type { IsFederatedDomainOptions } from './domain-discovery.js';
 export { createTimeoutFetch, isValidHttpTimeout } from './request-fetch.js';
-export { resolveLogoutTokenAlgorithms } from './logout-token-algorithms.js';
+export { validateLogoutTokenAlgorithms } from './logout-token-algorithms.js';

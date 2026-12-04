@@ -56,7 +56,7 @@ import {
   AuthorizationDetails,
   isFederatedDomain,
   isValidHttpTimeout,
-  resolveLogoutTokenAlgorithms,
+  validateLogoutTokenAlgorithms,
   MissingCapturedResponseError,
   OrganizationValidationError,
   PasswordlessStartError,
@@ -411,7 +411,7 @@ export class ServerClient<TStoreOptions = unknown> {
 
     // Checked here because in resolver mode the AuthClient, which also checks it, is only created on first use.
     try {
-      resolveLogoutTokenAlgorithms(this.#options.logoutTokenAlgorithms);
+      validateLogoutTokenAlgorithms(this.#options.logoutTokenAlgorithms);
     } catch (e) {
       throw new InvalidConfigurationError((e as Error).message);
     }

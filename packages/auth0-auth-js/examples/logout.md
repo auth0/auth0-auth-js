@@ -83,17 +83,19 @@ const { sid, sub, iss } = await authClient.verifyLogoutToken({ logoutToken });
 
 When the verification is successful, the `sid` and `sub` claims will be returned. If not, an error will be thrown. A logout token only has to carry one of the two, so either claim can be `undefined`, and the token is rejected when both are missing. Verification also checks the signature, issuer, audience, and the `events` claim, and rejects a token that carries a `nonce`. The verified `iss` claim is returned as well, so a session store can delete only the sessions of the issuer that sent the logout.
 
-### Allowing other algorithms
+### Algorithms of the logout token
 
-A logout token must be signed with `RS256`, unless the `logoutTokenAlgorithms` option allows other algorithms. What the authorization server advertises in its discovery document does not change this.
+A logout token may be signed with the asymmetric algorithms that the authorization server advertises in `id_token_signing_alg_values_supported` of its discovery document, the list that ID tokens are checked against as well. When it advertises none, only `RS256` is accepted. `none` and the symmetric (`HS*`) algorithms are never accepted from that list.
+
+To allow exactly the algorithms you choose instead, whatever the authorization server advertises, set `logoutTokenAlgorithms`:
 
 ```ts
 const authClient = new AuthClient({
   domain: '<AUTH0_DOMAIN>',
   clientId: '<AUTH0_CLIENT_ID>',
   clientSecret: '<AUTH0_CLIENT_SECRET>',
-  logoutTokenAlgorithms: ['RS256', 'ML-DSA-65'],
+  logoutTokenAlgorithms: ['RS256'], // for example, to keep RS256 only
 });
 ```
 
-The value must be a non-empty array of algorithm names. Symmetric algorithms (`HS*`) and `none` are rejected when the client is created, with a `TypeError`. `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)) are verified through `jose`, on a runtime that supports ML-DSA (Node.js 24.7 or later). The authorization server must sign its logout tokens with the algorithms you allow.
+The value must be a non-empty array of algorithm names. Symmetric algorithms (`HS*`) and `none` are rejected when the client is created, with a `TypeError`. `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)) are verified through `jose`, on a runtime that supports ML-DSA (Node.js 24.7 or later), when the authorization server advertises them or `logoutTokenAlgorithms` lists them.

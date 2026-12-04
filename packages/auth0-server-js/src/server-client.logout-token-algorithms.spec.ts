@@ -62,12 +62,12 @@ function givenAServerClient(domain: string | (() => string), logoutTokenAlgorith
   return { serverClient, stateStore };
 }
 
-describe('handleBackchannelLogout - logoutTokenAlgorithms', () => {
-  test('should delete the session for a logout token signed with PS256 when PS256 is allowed', async () => {
-    const domain = 'server-logout-ps256.auth0.local';
+describe('handleBackchannelLogout - algorithms of the logout token', () => {
+  test('should delete the session for a logout token signed with PS256 when the authorization server advertises it', async () => {
+    const domain = 'server-logout-ps256-advertised.auth0.local';
     const { jwk, token } = await logoutTokenSignedWith(domain, 'PS256');
     serve(domain, [jwk], ['RS256', 'PS256']);
-    const { serverClient, stateStore } = givenAServerClient(domain, ['RS256', 'PS256']);
+    const { serverClient, stateStore } = givenAServerClient(domain);
 
     await serverClient.handleBackchannelLogout(token);
 
@@ -77,10 +77,10 @@ describe('handleBackchannelLogout - logoutTokenAlgorithms', () => {
     );
   });
 
-  test('should not delete the session for a logout token signed with PS256 by default, although it is advertised', async () => {
-    const domain = 'server-logout-ps256-default.auth0.local';
+  test('should not delete the session for a logout token signed with PS256 when only RS256 is advertised', async () => {
+    const domain = 'server-logout-ps256-rs256-only.auth0.local';
     const { jwk, token } = await logoutTokenSignedWith(domain, 'PS256');
-    serve(domain, [jwk], ['RS256', 'PS256']);
+    serve(domain, [jwk], ['RS256']);
     const { serverClient, stateStore } = givenAServerClient(domain);
 
     await expect(serverClient.handleBackchannelLogout(token)).rejects.toMatchObject({
@@ -90,10 +90,37 @@ describe('handleBackchannelLogout - logoutTokenAlgorithms', () => {
     expect(stateStore.deleteByLogoutToken).not.toHaveBeenCalled();
   });
 
-  test('should apply the option in resolver mode', async () => {
+  test('should keep RS256 only when logoutTokenAlgorithms is RS256, although PS256 is advertised', async () => {
+    const domain = 'server-logout-ps256-pinned.auth0.local';
+    const { jwk, token } = await logoutTokenSignedWith(domain, 'PS256');
+    serve(domain, [jwk], ['RS256', 'PS256']);
+    const { serverClient, stateStore } = givenAServerClient(domain, ['RS256']);
+
+    await expect(serverClient.handleBackchannelLogout(token)).rejects.toMatchObject({
+      code: 'ERR_JOSE_ALG_NOT_ALLOWED',
+    });
+
+    expect(stateStore.deleteByLogoutToken).not.toHaveBeenCalled();
+  });
+
+  test('should follow the authorization server in resolver mode', async () => {
     const domain = 'server-logout-ps256-resolver.auth0.local';
     const { jwk, token } = await logoutTokenSignedWith(domain, 'PS256');
     serve(domain, [jwk], ['RS256', 'PS256']);
+    const { serverClient, stateStore } = givenAServerClient(() => domain);
+
+    await serverClient.handleBackchannelLogout(token);
+
+    expect(stateStore.deleteByLogoutToken).toHaveBeenCalledWith(
+      { sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` },
+      undefined
+    );
+  });
+
+  test('should apply logoutTokenAlgorithms in resolver mode', async () => {
+    const domain = 'server-logout-ps256-resolver-set.auth0.local';
+    const { jwk, token } = await logoutTokenSignedWith(domain, 'PS256');
+    serve(domain, [jwk], ['RS256']);
     const { serverClient, stateStore } = givenAServerClient(() => domain, ['PS256']);
 
     await serverClient.handleBackchannelLogout(token);
@@ -105,12 +132,12 @@ describe('handleBackchannelLogout - logoutTokenAlgorithms', () => {
   });
 
   test.skipIf(!mlDsaSupported)(
-    'should delete the session for a logout token signed with ML-DSA-65 when it is allowed',
+    'should delete the session for a logout token signed with ML-DSA-65 when the authorization server advertises it',
     async () => {
       const domain = 'server-logout-ml-dsa.auth0.local';
       const { jwk, token } = await logoutTokenSignedWith(domain, 'ML-DSA-65');
       serve(domain, [jwk], ['RS256', 'ML-DSA-65']);
-      const { serverClient, stateStore } = givenAServerClient(domain, ['RS256', 'ML-DSA-65']);
+      const { serverClient, stateStore } = givenAServerClient(domain);
 
       await serverClient.handleBackchannelLogout(token);
 
@@ -125,7 +152,7 @@ describe('handleBackchannelLogout - logoutTokenAlgorithms', () => {
     ['an empty array', []],
     ['a symmetric algorithm', ['HS256']],
     ['none', ['none']],
-  ])('should throw an InvalidConfigurationError when the option is %s', (_name, value) => {
+  ])('should throw an InvalidConfigurationError when logoutTokenAlgorithms is %s', (_name, value) => {
     expect(() => givenAServerClient('invalid-option.auth0.local', value)).toThrow(InvalidConfigurationError);
     expect(() => givenAServerClient(() => 'invalid-option.auth0.local', value)).toThrow(InvalidConfigurationError);
   });

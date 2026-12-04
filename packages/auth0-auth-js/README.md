@@ -46,7 +46,7 @@ The `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, and `AUTH0_CLIENT_SECRET` can be obtained
 
 To put a time limit on each HTTP request the client makes to Auth0, set `httpTimeout` in milliseconds. It is not set by default. See [Configuring a request time limit](./examples/configuration.md#configuring-a-request-time-limit).
 
-By default a logout token must be signed with `RS256`. To allow other algorithms, including ML-DSA, set `logoutTokenAlgorithms`. See [Allowing other algorithms](./examples/logout.md#allowing-other-algorithms).
+A logout token may be signed with the asymmetric algorithms the authorization server advertises (RS256 when it advertises none), including ML-DSA. To choose them yourself, set `logoutTokenAlgorithms`. See [Algorithms of the logout token](./examples/logout.md#algorithms-of-the-logout-token).
 
 ### 3. Build the Authorization URL
 
