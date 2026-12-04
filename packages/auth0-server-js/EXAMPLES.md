@@ -1346,10 +1346,12 @@ To change the session before it is saved, pass a `beforeSessionSaved` hook as th
 A login is a new authentication, so the session reflects the login that just happened. When a user who already has a session logs in again without logging out:
 
 - For the same user, `user`, the session ID (`sid`) and the session start time, which `absoluteDuration` counts from, come from the new login. Tokens for other audiences are kept.
+- The new token replaces every older token for its audience, whatever their scope. An older token was issued before this login, for example before a step-up, so it is not served any more. When the new token was granted every scope an older one had, a later `getAccessToken()` for the older one's scope is still served from the session. Otherwise that call asks Auth0 for a new token.
 - For another organization (`org_id`), or when the user leaves an organization, the session is replaced, so tokens issued in the previous organization are not carried over.
+- For another domain (with a `domain` resolver), the session is replaced too, so tokens issued by the other domain are not carried over.
 - For another user, the session is replaced, as before.
 
-This applies to `completeInteractiveLogin()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `loginBackchannel()`, `loginWithCustomTokenExchange()` and `passkey.getToken()`. A token refresh with `getAccessToken()` is not a login: it keeps the session ID and the session start time, and updates the user as described in [Keeping the user up to date](#keeping-the-user-up-to-date).
+This applies to `completeInteractiveLogin()`, `completeLinkUser()`, `completeUnlinkUser()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `loginBackchannel()`, `loginWithCustomTokenExchange()`, `passkey.getToken()`, `passkey.complete()`, and `mfa.verify()` with `origin: 'login'`. A token refresh with `getAccessToken()` is not a login: it keeps the session ID and the session start time, and updates the user as described in [Keeping the user up to date](#keeping-the-user-up-to-date).
 
 ### Retrieving `appState`
 
@@ -2378,10 +2380,10 @@ await serverClient.completePasswordless(
 
 ### Changing the session before it is saved
 
-`completeInteractiveLogin()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `passkey.getToken()` and `mfa.verify()` take a fourth argument with a `beforeSessionSaved` hook. It runs once the session is built, before it is saved, and receives the session and `{ idTokenClaims, authorizationDetails }`. For `completeInteractiveLogin()` the second argument also has the `appState` of the login; the other logins have none.
+Every login that saves a session takes a fourth argument with a `beforeSessionSaved` hook: `completeInteractiveLogin()`, `completeLinkUser()`, `completeUnlinkUser()`, `loginBackchannel()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `loginWithCustomTokenExchange()`, `passkey.getToken()`, `passkey.complete()` and `mfa.verify()`. It runs once the session is built, before it is saved, and receives the session and `{ idTokenClaims, authorizationDetails }`. For `completeInteractiveLogin()`, `completeLinkUser()` and `completeUnlinkUser()` the second argument also has the `appState` of the login; the other logins have none.
 
 - The state it returns is saved exactly as returned.
-- If it throws, the error reaches you unchanged and nothing is saved: no session is written and the anonymous session is kept. The code, OTP, passkey assertion or MFA token is already spent, so the user has to start a new login.
+- If it throws, the error reaches you unchanged and nothing is saved: no session is written and the anonymous session is kept. The code, OTP, passkey assertion, MFA token, backchannel request or subject token is already spent, so the user has to start a new login.
 - It is not called when the login is rejected before the session is built, for example with `SessionExpiredError`.
 
 ```ts
@@ -2397,14 +2399,6 @@ await serverClient.completePasswordless(
     }),
   }
 );
-```
-
-## Retrieving the logged-in User
-
-The SDK's `getUser()` can be used to retrieve the current logged-in user:
-
-```ts
-await serverClient.getUser();
 ```
 
 ## Retrieving the logged-in User

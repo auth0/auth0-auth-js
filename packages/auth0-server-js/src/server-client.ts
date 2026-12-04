@@ -80,6 +80,7 @@ import {
   audienceLabel,
   DEFAULT_AUDIENCE_LABEL,
   normalizeAudience,
+  normalizeDomain,
   normalizeNullParams,
   resolveAudience,
   resolveAudienceOption,
@@ -95,12 +96,6 @@ import type { StoreIdentifier } from './store/transaction-slot.js';
 import { ServerDatabaseClient } from './database/server-database-client.js';
 import { NullStateStore, applyEnterpriseConnectRestrictions } from './enterprise-connect.js';
 import { ServerAnonymousClient } from './anonymous/server-anonymous-client.js';
-
-const normalizeDomain = (value: string) => {
-  const trimmed = value.trim();
-  const parsed = trimmed.startsWith('http') ? new URL(trimmed) : new URL(`https://${trimmed}`);
-  return parsed.host.toLowerCase();
-};
 
 const decodeIssuer = (token: string) => {
   try {
@@ -1100,18 +1095,25 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param url The URl from which the query params should be extracted to exchange for a token.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code-for-token exchange.
+   * @param options Optional options. `beforeSessionSaved` runs once the session is built, before it is saved, as in {@link completeInteractiveLogin}; see {@link CompleteInteractiveLoginOptions}.
    *
    * @throws {MissingTransactionError} When no transaction was found.
    * @throws {TokenByCodeError} If there was an issue requesting the access token.
+   * Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object, containing the original appState (if present).
    *
    * @category Account Linking
    */
-  public async completeLinkUser<TAppState = unknown>(url: URL, storeOptions?: TStoreOptions, requestOptions?: RequestOptions) {
+  public async completeLinkUser<TAppState = unknown>(
+    url: URL,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions,
+    options?: CompleteInteractiveLoginOptions<TAppState>
+  ) {
     // In order to complete the link user flow, we need to exchange the code for a token in the same
     // way as we do for the interactive login flow.
-    const result = await this.completeInteractiveLogin<TAppState>(url, storeOptions, requestOptions);
+    const result = await this.completeInteractiveLogin<TAppState>(url, storeOptions, requestOptions, options);
 
     // As we currently do not support RAR when starting the user linking flow, we will ommit it from being returned as optional altogether.
     return {
@@ -1183,18 +1185,25 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param url The URl from which the query params should be extracted to exchange for a token.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code-for-token exchange.
+   * @param options Optional options. `beforeSessionSaved` runs once the session is built, before it is saved, as in {@link completeInteractiveLogin}; see {@link CompleteInteractiveLoginOptions}.
    *
    * @throws {MissingTransactionError} When no transaction was found.
    * @throws {TokenByCodeError} If there was an issue requesting the access token.
+   * Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object, containing the original appState (if present).
    *
    * @category Account Linking
    */
-  public async completeUnlinkUser<TAppState = unknown>(url: URL, storeOptions?: TStoreOptions, requestOptions?: RequestOptions) {
+  public async completeUnlinkUser<TAppState = unknown>(
+    url: URL,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions,
+    options?: CompleteInteractiveLoginOptions<TAppState>
+  ) {
     // In order to complete the link user flow, we need to exchange the code for a token in the same
     // way as we do for the interactive login flow.
-    const result = await this.completeInteractiveLogin<TAppState>(url, storeOptions, requestOptions);
+    const result = await this.completeInteractiveLogin<TAppState>(url, storeOptions, requestOptions, options);
 
     // As we currently do not support RAR when starting the user unlinking flow, we will ommit it from being returned as optional altogether.
     return {
@@ -1210,9 +1219,11 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param options Options used to configure the backchannel login process.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the backchannel authorize request and the token polling that follows it.
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
    * @throws {BackchannelAuthenticationError} If there was an issue when doing backchannel authentication.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object, containing the authorizationDetails (when RAR was used).
    *
@@ -1221,17 +1232,20 @@ export class ServerClient<TStoreOptions = unknown> {
   public async loginBackchannel(
     options: LoginBackchannelOptions & { fullResponse: true },
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<ApiResponse<LoginBackchannelResult>>;
   public async loginBackchannel(
     options: LoginBackchannelOptions,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<LoginBackchannelResult>;
   public async loginBackchannel(
     options: LoginBackchannelOptions & FullResponseOption,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<LoginBackchannelResult | ApiResponse<LoginBackchannelResult>> {
     const scope = ensureOpenIdScope(options.authorizationParams?.scope ?? this.#options.authorizationParams?.scope);
     // The same object is sent and used to resolve the stored audience, so the two always agree.
@@ -1268,13 +1282,17 @@ export class ServerClient<TStoreOptions = unknown> {
     // nullish values, so an `audience` key in the call wins even when it means no audience, as in `resolveAudience`.
     // An empty audience is still sent, but stored under 'default'.
     const audience = resolveAudience(this.#options.authorizationParams, authorizationParams);
-    const stateData = applySessionExpiryAtLogin(
-      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
-        domain,
-        login: true,
-        requestedScope: scope,
-      }),
-      tokenEndpointResponse.claims
+    const stateData = await runBeforeSessionSaved(
+      applySessionExpiryAtLogin(
+        updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
+          domain,
+          login: true,
+          requestedScope: scope,
+        }),
+        tokenEndpointResponse.claims
+      ),
+      tokenEndpointResponse,
+      loginOptions
     );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
@@ -2305,10 +2323,12 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param options Options for the custom token exchange, including the subject token and its type.
    * @param storeOptions Optional options passed to the StateStore.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the token exchange.
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
    * @throws {TokenExchangeError} If the exchange fails or the subject token is invalid.
    * @throws {MissingClientAuthError} If client credentials are not configured.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object containing `authorizationDetails` when RAR was used.
    *
@@ -2317,17 +2337,20 @@ export class ServerClient<TStoreOptions = unknown> {
   public async loginWithCustomTokenExchange(
     options: LoginWithCustomTokenExchangeOptions & { fullResponse: true },
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<ApiResponse<LoginWithCustomTokenExchangeResult>>;
   public async loginWithCustomTokenExchange(
     options: LoginWithCustomTokenExchangeOptions,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<LoginWithCustomTokenExchangeResult>;
   public async loginWithCustomTokenExchange(
     options: LoginWithCustomTokenExchangeOptions & FullResponseOption,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<LoginWithCustomTokenExchangeResult | ApiResponse<LoginWithCustomTokenExchangeResult>> {
     const domain = await this.#resolveDomain(storeOptions);
     const authClient = this.#getAuthClient(domain);
@@ -2357,13 +2380,17 @@ export class ServerClient<TStoreOptions = unknown> {
     // Stored under the audience that was sent: the exchange sends only `options.audience`, with no fallback to the
     // client's audience.
     const audience = resolveAudienceOption(options, undefined);
-    const stateData = applySessionExpiryAtLogin(
-      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
-        domain,
-        login: true,
-        requestedScope: scope,
-      }),
-      tokenEndpointResponse.claims
+    const stateData = await runBeforeSessionSaved(
+      applySessionExpiryAtLogin(
+        updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
+          domain,
+          login: true,
+          requestedScope: scope,
+        }),
+        tokenEndpointResponse.claims
+      ),
+      tokenEndpointResponse,
+      loginOptions
     );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);

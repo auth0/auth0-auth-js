@@ -1105,7 +1105,7 @@ describe('updateStateData - the latest login goes first', () => {
     ]);
   });
 
-  test('a login keeps a token set with the same audience but another scope', () => {
+  test('a login replaces the token set of its audience that has another scope, and keeps the other audiences', () => {
     const state = updateStateData('api-b', session(), tokenResponse('<b2>', '<rt_b>', '<other_scope>'), {
       login: true,
     });
@@ -1113,7 +1113,6 @@ describe('updateStateData - the latest login goes first', () => {
     expect(state.tokenSets.map((t) => [t.audience, t.scope])).toEqual([
       ['api-b', '<other_scope>'],
       ['api-a', '<scope>'],
-      ['api-b', '<scope>'],
     ]);
   });
 
@@ -1430,4 +1429,147 @@ test('updateStateData - only a login changes the organization: a refresh with an
   expect(updatedState.user).toStrictEqual(existing.user);
   expect(updatedState.internal).toStrictEqual(existing.internal);
   expect(updatedState.tokenSets.map((t) => t.accessToken)).toStrictEqual(['<access_token_2>', '<access_token_b>']);
+});
+
+describe('updateStateData with login - a login on another domain starts a fresh session', () => {
+  // The stored user has no `iss`, as when an app removes it in beforeSessionSaved, so only the domain tells them apart.
+  const sessionOn = (domain: string | undefined): StateData => {
+    const session = existingOrgASession();
+    return { ...session, domain, user: { sub: '<sub>', org_id: 'org_A', name: 'Old Name' } };
+  };
+  const login = (claims: Record<string, unknown> = {}) => loginResponse({ org_id: 'org_A', sid: '<new_sid>', ...claims });
+
+  test('another domain: the session is replaced and nothing of the other domain is carried', () => {
+    const updatedState = updateStateData('<audience>', sessionOn('brand1.example.com'), login(), {
+      domain: 'brand2.example.com',
+      login: true,
+    });
+
+    expect(updatedState.domain).toBe('brand2.example.com');
+    expect(updatedState.tokenSets.map((t) => t.accessToken)).toStrictEqual(['<access_token_2>']);
+    expect(updatedState.internal.sid).toBe('<new_sid>');
+  });
+
+  test('another domain without an ID token starts fresh too', () => {
+    const response = { ...login(), idToken: undefined, claims: undefined } as TokenResponse;
+    const updatedState = updateStateData('<audience>', sessionOn('brand1.example.com'), response, {
+      domain: 'brand2.example.com',
+      login: true,
+    });
+
+    expect(updatedState.tokenSets.map((t) => t.accessToken)).toStrictEqual(['<access_token_2>']);
+    expect(updatedState.user).toBeUndefined();
+  });
+
+  test('the same domain, written differently, merges', () => {
+    const updatedState = updateStateData('<audience>', sessionOn('https://Brand1.Example.com/'), login(), {
+      domain: 'brand1.example.com',
+      login: true,
+    });
+
+    expect(updatedState.tokenSets.map((t) => t.accessToken)).toStrictEqual(['<access_token_2>', '<access_token_b>']);
+  });
+
+  test('a session saved without a domain merges: an unknown domain is not a mismatch', () => {
+    const updatedState = updateStateData('<audience>', sessionOn(undefined), login(), {
+      domain: 'brand2.example.com',
+      login: true,
+    });
+
+    expect(updatedState.tokenSets.map((t) => t.accessToken)).toStrictEqual(['<access_token_2>', '<access_token_b>']);
+    expect(updatedState.domain).toBe('brand2.example.com');
+  });
+
+  test('a refresh never starts fresh on the domain', () => {
+    const existing = sessionOn('brand1.example.com');
+    const updatedState = updateStateData('<audience>', existing, login(), { domain: 'brand2.example.com' });
+
+    expect(updatedState.user).toStrictEqual(existing.user);
+    expect(updatedState.tokenSets.map((t) => t.accessToken)).toStrictEqual(['<access_token_2>', '<access_token_b>']);
+  });
+});
+
+describe('updateStateData with login - the login replaces every older token set for its audience', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const CONF = 'openid profile email offline_access';
+  const set = (accessToken: string, audience: string, scope: string, requestedScope?: string): TokenSet => ({
+    accessToken,
+    audience,
+    scope,
+    ...(requestedScope && { requestedScope }),
+    expiresAt: now() + 500,
+  });
+  const sessionWith = (tokenSets: TokenSet[]): StateData => ({
+    user: { sub: '<sub>' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets,
+    internal: { sid: '<sid>', createdAt: 1 },
+  });
+  const response = (scope: string) =>
+    ({ accessToken: '<new>', expiresAt: now() + 500, scope, claims: { sub: '<sub>', iat: now(), exp: now() + 500 } }) as TokenResponse;
+  const summary = (state: StateData) =>
+    state.tokenSets.map((t) => `${t.audience}:${t.accessToken} scope=${t.scope} key=${t.requestedScope ?? '-'}`);
+
+  test('a step-up removes the older token set, so a bare lookup serves the new token and not the older one', () => {
+    const state = updateStateData('A', sessionWith([set('<old>', 'A', CONF)]), response(`${CONF} read:y`), {
+      login: true,
+      requestedScope: `${CONF} read:y`,
+    });
+
+    expect(summary(state)).toEqual([`A:<new> scope=${CONF} read:y key=-`]);
+    expect(state.tokenSets[findTokenSetIndex(state.tokenSets, 'A', CONF)]!.accessToken).toBe('<new>');
+  });
+
+  test('every older token set for the audience is removed, not only the one the upsert replaced', () => {
+    const state = updateStateData(
+      'A',
+      sessionWith([set('<old1>', 'A', CONF), set('<old2>', 'A', 'openid'), set('<b>', 'B', CONF)]),
+      response(`${CONF} read:y`),
+      { login: true, requestedScope: `${CONF} read:y` }
+    );
+
+    expect(state.tokenSets.map((t) => t.accessToken)).toEqual(['<new>', '<b>']);
+  });
+
+  test('the key of a removed token set that the new token covers is kept, so its calls stay cache hits', () => {
+    // The older token asked for read:z, which Auth0 trimmed: granted CONF, keyed on CONF read:z.
+    const state = updateStateData('A', sessionWith([set('<old>', 'A', CONF, `${CONF} read:z`)]), response(`${CONF} read:y`), {
+      login: true,
+      requestedScope: `${CONF} read:y`,
+    });
+
+    expect(summary(state)).toEqual([`A:<new> scope=${CONF} read:y key=${CONF} read:y read:z`]);
+    expect(findTokenSetIndex(state.tokenSets, 'A', 'read:z')).toBe(0);
+  });
+
+  test('the key of a removed token set that the new token does not cover is not merged: its scope is not claimed', () => {
+    const state = updateStateData('A', sessionWith([set('<old>', 'A', `${CONF} read:x`)]), response(CONF), {
+      login: true,
+      requestedScope: CONF,
+    });
+
+    expect(summary(state)).toEqual([`A:<new> scope=${CONF} key=-`]);
+    // The next call for read:x is a miss, so it refreshes instead of serving a token without read:x.
+    expect(findTokenSetIndex(state.tokenSets, 'A', 'read:x')).toBe(-1);
+  });
+
+  test('token sets for other audiences are kept, in their order, after the login', () => {
+    const state = updateStateData(
+      'A',
+      sessionWith([set('<b>', 'B', CONF), set('<old>', 'A', CONF), set('<c>', 'C', 'openid')]),
+      response(CONF),
+      { login: true, requestedScope: CONF }
+    );
+
+    expect(state.tokenSets.map((t) => t.accessToken)).toEqual(['<new>', '<b>', '<c>']);
+  });
+
+  test('a refresh keeps every token set for the audience', () => {
+    const state = updateStateData('A', sessionWith([set('<old1>', 'A', CONF), set('<old2>', 'A', 'openid')]), response(`${CONF} read:y`), {
+      requestedScope: `${CONF} read:y`,
+    });
+
+    expect(state.tokenSets.map((t) => t.accessToken)).toEqual(['<old1>', '<old2>', '<new>']);
+  });
 });

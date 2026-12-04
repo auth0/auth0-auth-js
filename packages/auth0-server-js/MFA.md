@@ -262,7 +262,7 @@ await serverClient.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, st
 | `origin` | Auth0 answered `mfa_required` to | What `verify()` saves |
 |---|---|---|
 | `'login'` | a login method: `completePasswordless()`, `completePasswordlessMagicLink()`, `passkey.getToken()`, `passkey.complete()` or `loginWithCustomTokenExchange()` | The session of a login: this token set goes first, `user`, `sid` and the session start time come from its ID token, and a different user or organization starts a fresh session. |
-| `'refresh'` (default) | `getAccessToken()`, which is a step-up of the session you already have | The session keeps its `user`, `sid` and start time, and the token set is added after the ones it has. |
+| `'refresh'` (default) | `getAccessToken()`, which is a step-up of the session you already have | The session keeps its `user`, `sid` and start time, and the token set is added after the ones it has. Without an `audience`, the token is stored under the audience of the latest login, as `getAccessToken()` stores a refresh, so pass the `audience` of the `getAccessToken()` call when it had one. |
 
 ```ts
 try {

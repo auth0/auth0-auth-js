@@ -25,7 +25,9 @@ export type ServerMfaVerifyOptions = MfaVerifyOptions & {
    *   change of organization starts a fresh session.
    * - `'refresh'`: `getAccessToken()` answered with `mfa_required`, which is a step-up of the session that already
    *   exists. Auth0 continues the refresh token family of that session, so the session keeps its `user`,
-   *   `internal.sid` and `internal.createdAt`, and the new token set is added after the ones it has.
+   *   `internal.sid` and `internal.createdAt`, and the new token set is added after the ones it has. Without an
+   *   `audience`, the token is stored under the audience of the latest login, as `getAccessToken()` stores a refresh:
+   *   the refresh was for that login's grant. Pass the `audience` of the `getAccessToken()` call when it had one.
    *
    * When omitted, `verify()` behaves as `'refresh'`. A login completed that way, for a user who still has a session,
    * keeps the old identity, and a bare `getAccessToken()` can then store a token under the wrong audience, so pass

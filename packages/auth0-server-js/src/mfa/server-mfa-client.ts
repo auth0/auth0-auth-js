@@ -89,12 +89,23 @@ export class ServerMfaClient<TStoreOptions = unknown> {
   ): Promise<MfaVerifyResponse> {
     const tokenResponse = await this.#options.authClient.mfa.verify(options, requestOptions);
 
-    // Aligned with the logins: an `audience` key in the call wins, also when it is `''` or `undefined` (no audience).
-    const audience = audienceLabel(resolveAudienceOption(options, this.#options.defaultAudience));
     const existingStateData = await this.#options.stateStore.get(
       this.#options.stateStoreIdentifier,
       storeOptions
     );
+
+    // The audience the new token is stored under, by the rule of what Auth0 answered with `mfa_required`. An `audience`
+    // key in the call wins, also when it is `''` or `undefined`, which mean no audience.
+    // - A login uses the audience of the client, as the logins do.
+    // - A refresh (a step-up of `getAccessToken()`) uses the rule of `getAccessToken()`: a refresh without an audience is
+    //   for the grant of the session's refresh token, which is the latest login's, so it is stored under that login's
+    //   audience (`tokenSets[0]`), and the audience of the client is only the fallback for a session without token sets.
+    const audience =
+      options.origin === 'login'
+        ? audienceLabel(resolveAudienceOption(options, this.#options.defaultAudience))
+        : (resolveAudienceOption(options, undefined) ??
+          existingStateData?.tokenSets[0]?.audience ??
+          this.#options.defaultAudience);
 
     const updatedStateData = await runBeforeSessionSaved(
       applySessionExpiryAtLogin(

@@ -630,7 +630,9 @@ export interface CompleteInteractiveLoginOptions<TAppState = unknown> {
 
 /**
  * Options for the logins that save a session without a redirect callback: `completePasswordless`,
- * `completePasswordlessMagicLink`, `passkey.getToken` and `mfa.verify`.
+ * `completePasswordlessMagicLink`, `loginBackchannel`, `loginWithCustomTokenExchange`, `passkey.getToken`,
+ * `passkey.complete` and `mfa.verify`. `completeLinkUser` and `completeUnlinkUser` take
+ * {@link CompleteInteractiveLoginOptions}, as `completeInteractiveLogin` does.
  */
 export interface CompleteLoginOptions {
   /**
@@ -643,8 +645,9 @@ export interface CompleteLoginOptions {
    * returned.
    *
    * If the hook throws, the error reaches the caller unchanged and nothing is saved: no session is
-   * written and the anonymous session is kept. The credential (code, OTP, passkey assertion or MFA
-   * token) has already been spent at that point, so the user has to start a new login.
+   * written and the anonymous session is kept. The credential (code, OTP, passkey assertion, MFA
+   * token, backchannel request or subject token) has already been spent at that point, so the user has to
+   * start a new login.
    *
    * Not called when the login is rejected before the session is built, for example with
    * `SessionExpiredError` for a born-expired session.

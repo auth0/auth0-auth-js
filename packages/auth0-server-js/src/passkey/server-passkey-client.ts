@@ -302,6 +302,7 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
    * @param options The serialized credential, a one-time code for every identifier that still needs one (see `verificationRequired`), and optional scope/audience. Set scope/audience in your server code, never from the request.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the token exchange. Use headers to forward the end user's IP address as auth0-forwarded-for.
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}. Any error it throws is rethrown unchanged and nothing is persisted; the transaction is already deleted, as the auth session is used up.
    *
    * @throws {MissingRequiredArgumentError} When `credential` is not provided, or its `response.clientDataJSON` is missing or cannot be read. Auth0 is not called, and the flow is kept.
    * @throws {MissingTransactionError} When no passkey signup or login is in progress, it has expired, or the credential was created for another challenge (for example in another tab, before a newer start replaced the transaction). Auth0 is not called; start a new flow.
@@ -315,7 +316,8 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
   async complete(
     options: PasskeyCompleteOptions,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<PasskeyGetTokenResult> {
     if (!options?.credential) {
       throw new MissingRequiredArgumentError('credential');
@@ -382,7 +384,7 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
       // see above
     }
 
-    return this.#persistSession(transaction.domain, audience, scope, tokenEndpointResponse, storeOptions);
+    return this.#persistSession(transaction.domain, audience, scope, tokenEndpointResponse, storeOptions, loginOptions);
   }
 
   async #register(options: PasskeyRegisterOptions, storeOptions?: TStoreOptions, requestOptions?: RequestOptions) {

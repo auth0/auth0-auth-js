@@ -15353,6 +15353,30 @@ describe('beforeSessionSaved on the logins without a redirect callback', () => {
         ),
     },
     {
+      name: 'loginBackchannel',
+      clearsAnonymousSession: true,
+      mock: (response) => vi.spyOn(AuthClient.prototype, 'backchannelAuthentication').mockResolvedValue(response),
+      run: (serverClient, loginOptions) =>
+        serverClient.loginBackchannel(
+          { loginHint: { sub: 'user_123' }, bindingMessage: '<binding_message>' },
+          undefined,
+          undefined,
+          loginOptions
+        ),
+    },
+    {
+      name: 'loginWithCustomTokenExchange',
+      clearsAnonymousSession: true,
+      mock: (response) => vi.spyOn(AuthClient.prototype, 'exchangeToken').mockResolvedValue(response),
+      run: (serverClient, loginOptions) =>
+        serverClient.loginWithCustomTokenExchange(
+          { subjectToken: '<subject_token>', subjectTokenType: 'urn:acme:legacy-token' },
+          undefined,
+          undefined,
+          loginOptions
+        ),
+    },
+    {
       name: 'mfa.verify',
       clearsAnonymousSession: true,
       mock: (response) => vi.spyOn(Object.getPrototypeOf(probe.mfa), 'verify').mockResolvedValue(response),
@@ -15757,5 +15781,44 @@ describe('logins that complete without a redirect apply the session_expiry ceili
 
       expect(stateStore.set.mock.calls[0]![1].sessionExpiresAt).toBeUndefined();
     });
+  });
+});
+
+describe('completeLinkUser and completeUnlinkUser pass beforeSessionSaved to completeInteractiveLogin', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test.each(['completeLinkUser', 'completeUnlinkUser'] as const)('%s', async (method) => {
+    vi.spyOn(AuthClient.prototype, 'getTokenByCode').mockResolvedValue(
+      new TokenResponse(
+        accessToken,
+        now() + 500,
+        '<id_token_new>',
+        '<refresh_token_new>',
+        'openid link_account offline_access',
+        asIdTokenClaims({ iss: `https://${domain}/`, sub: 'user_123', iat: now(), exp: now() + 500 })
+      )
+    );
+    const stateStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn().mockResolvedValue({ codeVerifier: '<cv>', appState: { a: 1 } }), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+    const replaced = { custom: 'value' } as unknown as StateData;
+    const beforeSessionSaved = vi.fn(() => replaced);
+
+    await serverClient[method](new URL(`https://${domain}/cb?code=123`), undefined, undefined, { beforeSessionSaved });
+
+    expect(beforeSessionSaved).toHaveBeenCalledWith(
+      expect.objectContaining({ idToken: '<id_token_new>' }),
+      expect.objectContaining({ appState: { a: 1 }, idTokenClaims: expect.objectContaining({ sub: 'user_123' }) })
+    );
+    expect(stateStore.set.mock.calls[0]![1]).toBe(replaced);
   });
 });

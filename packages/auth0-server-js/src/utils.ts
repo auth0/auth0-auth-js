@@ -81,6 +81,19 @@ export const normalizeNullParams = (
 };
 
 /**
+ * Normalizes a domain for comparison: the host only, lowercased, without a scheme or a path.
+ *
+ * @param value A domain, with or without `https://`
+ * @returns The host, lowercased.
+ * @throws {TypeError} When the value is not a valid host.
+ */
+export const normalizeDomain = (value: string): string => {
+  const trimmed = value.trim();
+  const parsed = trimmed.startsWith('http') ? new URL(trimmed) : new URL(`https://${trimmed}`);
+  return parsed.host.toLowerCase();
+};
+
+/**
  * Ensures that the "openid" scope is always included in the scope string.
  *
  * @param scope - The scope provided by the user (optional)
