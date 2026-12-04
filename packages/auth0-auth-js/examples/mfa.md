@@ -28,6 +28,11 @@ When the server requires multi-factor authentication, token request methods (`ge
 | `cause.mfa_token` | `string` | Token to pass to MFA APIs |
 | `cause.mfa_requirements` | `{ challenge?: Array<{ type: string }>; enroll?: Array<{ type: string }> }` | Which factors the user must challenge or enroll (optional) |
 
+`mfa.verify()` can answer with another `mfa_required` when the user must complete a further factor (chained MFA). It throws an `MfaVerifyError` for which `isMfaRequiredError` is also `true`, and `error.cause.mfa_token` is the token for the next step.
+
+> [!WARNING]
+> `mfa_token` is a credential. It is part of `error.cause`, so `console.error(error)` and `JSON.stringify(error)` print it. Log `error.cause.error` instead of the whole `cause`.
+
 Use the exported `isMfaRequiredError` type guard to detect and narrow the error:
 
 ```ts
@@ -132,7 +137,7 @@ const mfaToken = '<mfa_token>';
 const authenticators = await authClient.mfa.listAuthenticators({ mfaToken });
 
 // authenticators is an array of Authenticator objects
-// Each authenticator has: id, authenticatorType, active, name, oobChannels (for OOB types), type
+// Each authenticator has: id, authenticatorType, active, name, oobChannel (for OOB types), type
 ```
 
 ### Challenging an Authenticator

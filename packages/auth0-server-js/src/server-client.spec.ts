@@ -1,5 +1,6 @@
 import { expect, test, afterAll, afterEach, beforeAll, beforeEach, vi, describe } from 'vitest';
 import { ServerClient } from './server-client.js';
+import { NotSupportedError as PublicNotSupportedError, NotSupportedErrorCode as PublicNotSupportedErrorCode } from './index.js';
 import {
   InvalidConfigurationError,
   MissingRequiredArgumentError,
@@ -7,17 +8,30 @@ import {
   MissingTransactionError,
   SessionExpiredError,
 } from './errors.js';
-import { AuthClient, TokenResponse, TokenRevocationError, isMfaRequiredError, OrganizationValidationError } from '@auth0/auth0-auth-js';
+import { AuthClient, TokenByCodeError, TokenResponse, TokenRevocationError, TokenByRefreshTokenError, TokenExchangeError, isMfaRequiredError, OrganizationValidationError, EnterpriseConnectNotSupportedError } from '@auth0/auth0-auth-js';
 
 import * as Auth0AuthJs from '@auth0/auth0-auth-js';
 
 import { setupServer } from 'msw/node';
-import { http, HttpResponse } from 'msw';
-import { generateToken } from './test-utils/tokens.js';
-import { StateData } from './types.js';
+import { http, HttpResponse, delay } from 'msw';
+import { generateToken, jwks } from './test-utils/tokens.js';
+import {
+  AnonymousStore,
+  AuthorizationParameters,
+  LogoutOptions,
+  LogoutTokenClaims,
+  SessionStore,
+  StateData,
+  StateStore,
+  TransactionStore,
+} from './types.js';
 import { DefaultStateStore } from './test-utils/default-state-store.js';
 import { DefaultTransactionStore } from './test-utils/default-transaction-store.js';
+import { DefaultAnonymousStore } from './test-utils/default-anonymous-store.js';
 import { StatelessStateStore } from './store/stateless-state-store.js';
+import { StatefulStateStore } from './store/stateful-state-store.js';
+import type { CookieHandler } from './store/cookie-handler.js';
+import { NullStateStore } from './enterprise-connect.js';
 
 type ServerMetadata = Awaited<ReturnType<AuthClient['getServerMetadata']>>;
 const asIdTokenClaims = (claims: Record<string, unknown>) =>
@@ -333,6 +347,76 @@ test('authClient - should throw when using a resolver', () => {
   expect(() => serverClient.authClient).toThrowError(InvalidConfigurationError);
 });
 
+describe('getAuthClient', () => {
+  const stores = () => ({
+    stateStore: new DefaultStateStore({ secret: '<secret>' }),
+    transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+  });
+
+  test('returns the same client as authClient in static mode', async () => {
+    const serverClient = new ServerClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>', ...stores() });
+
+    expect(await serverClient.getAuthClient()).toBe(serverClient.authClient);
+  });
+
+  test('resolves the domain from storeOptions on each call in resolver mode', async () => {
+    const discovered: string[] = [];
+    const customFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      discovered.push(url.host);
+      return Response.json({ issuer: `https://${url.host}/`, token_endpoint: `https://${url.host}/oauth/token` });
+    });
+    const resolver = vi.fn(async (context?: { host: string }) => context!.host);
+    const serverClient = new ServerClient<{ host: string }>({
+      domain: resolver,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      customFetch,
+      ...stores(),
+    });
+
+    const brand1 = await serverClient.getAuthClient({ host: 'brand-1.example.com' });
+    const brand2 = await serverClient.getAuthClient({ host: 'brand-2.example.com' });
+
+    expect(resolver.mock.calls).toEqual([[{ host: 'brand-1.example.com' }], [{ host: 'brand-2.example.com' }]]);
+    expect(brand1).not.toBe(brand2);
+    expect((await brand1.getServerMetadata()).issuer).toBe('https://brand-1.example.com/');
+    expect((await brand2.getServerMetadata()).issuer).toBe('https://brand-2.example.com/');
+    expect(discovered).toEqual(['brand-1.example.com', 'brand-2.example.com']);
+  });
+
+  test('throws the error of a failing resolver', async () => {
+    const serverClient = new ServerClient({
+      domain: async () => {
+        throw new Error('<resolver_failed>');
+      },
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      ...stores(),
+    });
+
+    await expect(serverClient.getAuthClient()).rejects.toThrowError('<resolver_failed>');
+  });
+
+  test('throws InvalidConfigurationError when the resolver returns no domain', async () => {
+    const serverClient = new ServerClient({ domain: async () => '', clientId: '<client_id>', clientSecret: '<client_secret>', ...stores() });
+
+    await expect(serverClient.getAuthClient()).rejects.toThrowError(InvalidConfigurationError);
+  });
+
+  test('is not blocked with enterpriseConnect, and returns the same client as authClient', async () => {
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enterpriseConnect: true,
+      transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+    });
+
+    expect(await serverClient.getAuthClient()).toBe(serverClient.authClient);
+  });
+});
+
 test('configuration - should use mTLS when useMtls is true', async () => {
   const mockTransactionStore = {
     get: vi.fn().mockResolvedValue({
@@ -371,7 +455,7 @@ test('configuration - should use mTLS when useMtls is true', async () => {
   expect(stateData.tokenSets[0].accessToken).toBe(mtlsAccessToken);
 });
 
-test('configuration - should use mTLS when useMtls is true but no aliasses', async () => {
+test('configuration - should throw when useMtls is true but no aliasses, and save no session', async () => {
   // @ts-expect-error Ignore the fact that this property is not defined as optional in the test.
   delete mockOpenIdConfiguration.mtls_endpoint_aliases;
 
@@ -402,17 +486,12 @@ test('configuration - should use mTLS when useMtls is true but no aliasses', asy
     transactionStore: mockTransactionStore,
   });
 
-  await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
-
-  // Verify that the state was set
-  expect(mockStateStore.set).toHaveBeenCalled();
-  const stateData = mockStateStore.set.mock.calls[0]?.[1];
-
-  // When no aliasses, we will end up calling the regular oauth/token endpoint,
-  // and not the mTLS alias.
-  // We know that in the case of our tests, that means it returns an `accessToken` instead of `mtlsAccessToken`.
-  expect(stateData).toBeDefined();
-  expect(stateData.tokenSets[0].accessToken).toBe(accessToken);
+  // Without an alias, the code exchange would silently go to the plain oauth/token endpoint.
+  await expect(serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`))).rejects.toMatchObject({
+    name: 'NotSupportedError',
+    code: 'mtls_endpoint_aliases_missing',
+  });
+  expect(mockStateStore.set).not.toHaveBeenCalled();
 });
 
 test('startInteractiveLogin - should throw when redirect_uri not provided', async () => {
@@ -719,6 +798,57 @@ test('startInteractiveLogin - should build the authorization url with custom par
   expect(url.searchParams.get('code_challenge')).toBeTypeOf('string');
   expect(url.searchParams.get('code_challenge_method')).toBe('S256');
   expect(url.searchParams.size).toBe(7);
+});
+
+test('startInteractiveLogin - should include experiment override params on the authorization url', async () => {
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    stateStore: new DefaultStateStore({ secret: '<secret>' }),
+    transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+    authorizationParams: {
+      redirect_uri: '/test_redirect_uri',
+      scope: '<scope>',
+    },
+  });
+
+  const url = await serverClient.startInteractiveLogin({
+    authorizationParams: {
+      experiment_id: '<experiment_id>',
+      variation_id: '<variation_id>',
+      segment_id: '<segment_id>',
+    },
+  });
+
+  expect(url.searchParams.get('experiment_id')).toBe('<experiment_id>');
+  expect(url.searchParams.get('variation_id')).toBe('<variation_id>');
+  expect(url.searchParams.get('segment_id')).toBe('<segment_id>');
+});
+
+test('startInteractiveLogin - should include experiment override params without segment_id on the authorization url', async () => {
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    stateStore: new DefaultStateStore({ secret: '<secret>' }),
+    transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+    authorizationParams: {
+      redirect_uri: '/test_redirect_uri',
+      scope: '<scope>',
+    },
+  });
+
+  const url = await serverClient.startInteractiveLogin({
+    authorizationParams: {
+      experiment_id: '<experiment_id>',
+      variation_id: '<variation_id>',
+    },
+  });
+
+  expect(url.searchParams.get('experiment_id')).toBe('<experiment_id>');
+  expect(url.searchParams.get('variation_id')).toBe('<variation_id>');
+  expect(url.searchParams.has('segment_id')).toBe(false);
 });
 
 test('startInteractiveLogin - should build the authorization url and override global authorizationParams', async () => {
@@ -1343,6 +1473,87 @@ test('startUnlinkUser - should use audience from options when provided', async (
   expect(args?.[1]).toMatchObject({ audience: '<override_audience>' });
 });
 
+describe('the transaction stores the audience of the authorize request', () => {
+  type Start = (serverClient: ServerClient, authorizationParams?: AuthorizationParameters) => Promise<URL>;
+
+  const setup = (clientAudience?: string) => {
+    const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const stateStore = {
+      get: vi.fn().mockResolvedValue({ user: { sub: '<sub>' }, idToken: '<id_token>' }),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      authorizationParams: {
+        redirect_uri: '/test_redirect_uri',
+        ...(clientAudience ? { audience: clientAudience } : {}),
+      },
+      transactionStore,
+      stateStore,
+    });
+    return { serverClient, storedAudience: () => transactionStore.set.mock.calls[0]![1].audience };
+  };
+
+  describe.each<[string, Start]>([
+    [
+      'startInteractiveLogin',
+      (serverClient, authorizationParams) =>
+        serverClient.startInteractiveLogin(authorizationParams ? { authorizationParams } : undefined),
+    ],
+    [
+      'startLinkUser',
+      (serverClient, authorizationParams) =>
+        serverClient.startLinkUser({
+          connection: '<connection>',
+          connectionScope: '<connection_scope>',
+          authorizationParams,
+        }),
+    ],
+    [
+      'startUnlinkUser',
+      (serverClient, authorizationParams) =>
+        serverClient.startUnlinkUser({ connection: '<connection>', authorizationParams }),
+    ],
+  ])('%s', (_, start) => {
+    test.each<[string, string | undefined, AuthorizationParameters | undefined, string | undefined]>([
+      ['no audience in the call', '<client_audience>', undefined, '<client_audience>'],
+      ['an audience in the call', '<client_audience>', { audience: '<call_audience>' }, '<call_audience>'],
+      ['audience: undefined in the call', '<client_audience>', { audience: undefined }, undefined],
+      ['no audience in the client or the call', undefined, {}, undefined],
+      ['call params with other keys but no audience', '<client_audience>', { scope: '<scope>' }, '<client_audience>'],
+      // The request only carries own keys, so an inherited `audience` does not remove the client's.
+      [
+        'an inherited audience key in the call',
+        '<client_audience>',
+        Object.create({ audience: undefined }) as AuthorizationParameters,
+        '<client_audience>',
+      ],
+    ])('%s', async (_, clientAudience, callParams, expected) => {
+      const { serverClient, storedAudience } = setup(clientAudience);
+
+      const url = await start(serverClient, callParams);
+
+      expect(url.searchParams.get('audience') ?? undefined).toBe(expected);
+      expect(storedAudience()).toBe(expected);
+    });
+
+    test('audience: null in the call stores no audience and sends none', async () => {
+      const { serverClient, storedAudience } = setup('<client_audience>');
+
+      // `audience` is typed as a string; a JavaScript caller can still pass null.
+      const url = await start(serverClient, { audience: null } as unknown as AuthorizationParameters);
+
+      // Not the text "null", and not the client's audience either.
+      expect(url.searchParams.has('audience')).toBe(false);
+      expect(storedAudience()).toBeUndefined();
+    });
+  });
+});
+
 test('completeInteractiveLogin - should throw when no transaction', async () => {
   const serverClient = new ServerClient({
     domain,
@@ -1682,6 +1893,325 @@ test('completeInteractiveLogin - should delete stored transaction', async () => 
   await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
 
   expect(mockTransactionStore.delete).toBeCalled();
+});
+
+describe('enableParallelTransactions', () => {
+  const secret = '<secret>';
+
+  const makeParallelClient = () =>
+    new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enableParallelTransactions: true,
+      stateStore: new DefaultStateStore({ secret }),
+      transactionStore: new DefaultTransactionStore({ secret }),
+      authorizationParams: { redirect_uri: '/test_redirect_uri' },
+    });
+
+  test('startInteractiveLogin - embeds a distinct state in each authorization url when enabled', async () => {
+    const serverClient = makeParallelClient();
+
+    const url1 = await serverClient.startInteractiveLogin();
+    const url2 = await serverClient.startInteractiveLogin();
+
+    const state1 = url1.searchParams.get('state');
+    const state2 = url2.searchParams.get('state');
+
+    expect(state1).toBeTypeOf('string');
+    expect(state2).toBeTypeOf('string');
+    expect(state1).not.toBe(state2);
+  });
+
+  test('startInteractiveLogin - sends no state when disabled (default), as before', async () => {
+    const transactionStore = new DefaultTransactionStore({ secret });
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      stateStore: new DefaultStateStore({ secret }),
+      transactionStore,
+      authorizationParams: { redirect_uri: '/test_redirect_uri' },
+    });
+
+    const url = await serverClient.startInteractiveLogin();
+    expect(url.searchParams.has('state')).toBe(false);
+    const transaction = await transactionStore.get('__a0_tx');
+    expect(transaction).not.toHaveProperty('state');
+    expect(transaction).not.toHaveProperty('expiresAt');
+
+    // A callback without a state completes the login, as before.
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+    await expect(transactionStore.get('__a0_tx')).resolves.toBeUndefined();
+
+    // An `authorizationParams.state` is sent as is.
+    const custom = await serverClient.startInteractiveLogin({ authorizationParams: { state: 'custom-state' } });
+    expect(custom.searchParams.getAll('state')).toEqual(['custom-state']);
+  });
+
+  test('completeInteractiveLogin - routes concurrent logins by state and cleans up only its own transaction', async () => {
+    const serverClient = makeParallelClient();
+
+    const url1 = await serverClient.startInteractiveLogin();
+    const url2 = await serverClient.startInteractiveLogin();
+    const state1 = url1.searchParams.get('state')!;
+    const state2 = url2.searchParams.get('state')!;
+
+    // First tab completes with its own state.
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123&state=${state1}`));
+    // Second tab is unaffected by the first and still completes.
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123&state=${state2}`));
+
+    // The first transaction was deleted (and only it); replaying it now fails.
+    await expect(
+      serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123&state=${state1}`))
+    ).rejects.toThrow(MissingTransactionError);
+  });
+
+  test('completeInteractiveLogin - throws MissingTransactionError when the callback state has no matching transaction', async () => {
+    const serverClient = makeParallelClient();
+
+    await serverClient.startInteractiveLogin();
+
+    await expect(
+      serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123&state=${crypto.randomUUID()}`))
+    ).rejects.toThrow(MissingTransactionError);
+  });
+
+  test('completeInteractiveLogin - forwards the stored state as expectedState to the token exchange', async () => {
+    const serverClient = makeParallelClient();
+
+    const url = await serverClient.startInteractiveLogin();
+    const state = url.searchParams.get('state')!;
+
+    const tokenResponse = new TokenResponse(
+      accessToken,
+      Math.floor(Date.now() / 1000) + 3600,
+      '<id_token>',
+      '<refresh_token>',
+      '<scope>',
+      asIdTokenClaims({ sub: 'user_123' })
+    );
+    const getTokenByCodeSpy = vi.spyOn(AuthClient.prototype, 'getTokenByCode').mockResolvedValue(tokenResponse);
+
+    try {
+      await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123&state=${state}`));
+
+      expect(getTokenByCodeSpy).toHaveBeenCalled();
+      expect(getTokenByCodeSpy.mock.calls[0]![0]).toBeInstanceOf(URL);
+      expect(getTokenByCodeSpy.mock.calls[0]![1]).toEqual(expect.objectContaining({ expectedState: state }));
+    } finally {
+      getTokenByCodeSpy.mockRestore();
+    }
+  });
+
+  test('completeInteractiveLogin - a callback without state looks up the fixed identifier, so a parallel login is not found', async () => {
+    const serverClient = makeParallelClient();
+    await serverClient.startInteractiveLogin();
+
+    await expect(serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`))).rejects.toThrow(
+      MissingTransactionError
+    );
+  });
+
+  test('completeInteractiveLogin - a login started before the flag was turned on still completes, and only without a state', async () => {
+    const stores = { stateStore: new DefaultStateStore({ secret }), transactionStore: new DefaultTransactionStore({ secret }) };
+    const options = { domain, clientId: '<client_id>', clientSecret: '<client_secret>', authorizationParams: { redirect_uri: '/test_redirect_uri' } };
+    const url = await new ServerClient({ ...options, ...stores }).startInteractiveLogin();
+    expect(url.searchParams.has('state')).toBe(false);
+    const after = new ServerClient({ ...options, ...stores, enableParallelTransactions: true });
+
+    // A callback with a state looks under that state, and does not use the transaction under the fixed identifier.
+    await expect(
+      after.completeInteractiveLogin(new URL(`https://${domain}?code=123&state=${crypto.randomUUID()}`))
+    ).rejects.toThrow(MissingTransactionError);
+    await expect(stores.transactionStore.get('__a0_tx')).resolves.toBeDefined();
+
+    // The login sent no state, so its callback carries none and finds the transaction directly.
+    await after.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+    await expect(stores.transactionStore.get('__a0_tx')).resolves.toBeUndefined();
+  });
+
+  test('completeInteractiveLogin - a login started with the flag on is not found once the flag is off', async () => {
+    const stores = { stateStore: new DefaultStateStore({ secret }), transactionStore: new DefaultTransactionStore({ secret }) };
+    const options = { domain, clientId: '<client_id>', clientSecret: '<client_secret>', authorizationParams: { redirect_uri: '/test_redirect_uri' } };
+    const url = await new ServerClient({ ...options, ...stores, enableParallelTransactions: true }).startInteractiveLogin();
+    const state = url.searchParams.get('state')!;
+
+    await expect(
+      new ServerClient({ ...options, ...stores }).completeInteractiveLogin(new URL(`https://${domain}?code=123&state=${state}`))
+    ).rejects.toThrow(MissingTransactionError);
+  });
+
+  test('startInteractiveLogin - with pushed authorization requests, sends the state in the PAR request and stores it by state', async () => {
+    let parBody: URLSearchParams | undefined;
+    server.use(
+      http.post(mockOpenIdConfiguration.pushed_authorization_request_endpoint, async ({ request }) => {
+        parBody = new URLSearchParams(await request.text());
+        return HttpResponse.json({ request_uri: 'request_uri_123', expires_in: 60 }, { status: 201 });
+      })
+    );
+    const transactionStore = new DefaultTransactionStore({ secret });
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enableParallelTransactions: true,
+      stateStore: new DefaultStateStore({ secret }),
+      transactionStore,
+      authorizationParams: { redirect_uri: '/test_redirect_uri' },
+    });
+
+    await serverClient.startInteractiveLogin({ pushedAuthorizationRequests: true });
+
+    const state = parBody?.get('state');
+    expect(state).toMatch(/^[0-9a-f-]{36}$/);
+    await expect(transactionStore.get(`__a0_tx${state}`)).resolves.toEqual(expect.objectContaining({ state }));
+  });
+
+  test('completeInteractiveLogin - without the flag, a failed callback leaves its transaction, as before', async () => {
+    const transactionStore = new DefaultTransactionStore({ secret });
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      stateStore: new DefaultStateStore({ secret }),
+      transactionStore,
+      authorizationParams: { redirect_uri: '/test_redirect_uri' },
+    });
+    await serverClient.startInteractiveLogin();
+
+    // The fixed identifier holds the latest login, and nothing tells whose callback this is, so it is left.
+    await expect(
+      serverClient.completeInteractiveLogin(new URL(`https://${domain}?error=access_denied`))
+    ).rejects.toThrow(TokenByCodeError);
+    await expect(transactionStore.get('__a0_tx')).resolves.toBeDefined();
+  });
+
+  test('completeInteractiveLogin - an error callback deletes its transaction', async () => {
+    const transactionStore = new DefaultTransactionStore({ secret });
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enableParallelTransactions: true,
+      stateStore: new DefaultStateStore({ secret }),
+      transactionStore,
+      authorizationParams: { redirect_uri: '/test_redirect_uri' },
+    });
+    const state = (await serverClient.startInteractiveLogin()).searchParams.get('state')!;
+
+    await expect(
+      serverClient.completeInteractiveLogin(new URL(`https://${domain}?error=access_denied&state=${state}`))
+    ).rejects.toThrow();
+
+    // A failed callback can't be completed again, so its transaction does not linger until it expires.
+    await expect(transactionStore.get(`__a0_tx${state}`)).resolves.toBeUndefined();
+  });
+
+  test.each([
+    ['a path', '../../other'],
+    ['an oversized value', 'a'.repeat(4096)],
+    ['an uppercase UUID', '00000000-0000-4000-8000-00000000000A'],
+  ])('completeInteractiveLogin - rejects %s as state before touching the store', async (_, state) => {
+    const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enableParallelTransactions: true,
+      stateStore: new DefaultStateStore({ secret }),
+      transactionStore,
+    });
+    const url = new URL(`https://${domain}?code=123`);
+    url.searchParams.set('state', state);
+
+    await expect(serverClient.completeInteractiveLogin(url)).rejects.toThrow(MissingTransactionError);
+    expect(transactionStore.get).not.toHaveBeenCalled();
+  });
+
+  test('completeLinkUser - still works with parallel transactions enabled (stateless link callback)', async () => {
+    const mockTransactionStore = {
+      get: vi.fn().mockResolvedValue({ codeVerifier: '<code_verifier>' }),
+      set: vi.fn(),
+      delete: vi.fn(),
+    };
+
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enableParallelTransactions: true,
+      transactionStore: mockTransactionStore,
+      stateStore: {
+        get: vi.fn(),
+        set: vi.fn(),
+        delete: vi.fn(),
+        deleteByLogoutToken: vi.fn(),
+      },
+    });
+
+    await serverClient.completeLinkUser(new URL(`https://${domain}?code=123`));
+
+    // The link callback carries no `state`, so both get and delete fall back to the fixed
+    // identifier — the same one `startLinkUser` writes to — rather than a state-scoped name.
+    expect(mockTransactionStore.get).toHaveBeenCalledWith('__a0_tx', undefined);
+    expect(mockTransactionStore.delete).toHaveBeenCalledWith('__a0_tx', undefined);
+  });
+
+  test('startInteractiveLogin - a consumer identifier ending in "_" yields exactly one separator (__txn_<state>)', async () => {
+    const mockTransactionStore = {
+      get: vi.fn(),
+      set: vi.fn(),
+      delete: vi.fn(),
+    };
+
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enableParallelTransactions: true,
+      transactionIdentifier: '__txn_',
+      transactionStore: mockTransactionStore,
+      stateStore: new DefaultStateStore({ secret }),
+      authorizationParams: { redirect_uri: '/test_redirect_uri' },
+    });
+
+    const url = await serverClient.startInteractiveLogin();
+    const state = url.searchParams.get('state')!;
+
+    // The identifier owns its separator: no extra "_" is inserted by the engine.
+    expect(mockTransactionStore.set).toHaveBeenCalledWith(`__txn_${state}`, expect.anything(), false, undefined);
+    // Guard against a regression that would produce a double underscore.
+    expect(mockTransactionStore.set.mock.calls[0]![0]).not.toContain('__txn__');
+  });
+
+  test('startInteractiveLogin - single mode returns the consumer identifier verbatim ("__txn_" stays "__txn_")', async () => {
+    const mockTransactionStore = {
+      get: vi.fn(),
+      set: vi.fn(),
+      delete: vi.fn(),
+    };
+
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      // enableParallelTransactions defaults to false.
+      transactionIdentifier: '__txn_',
+      transactionStore: mockTransactionStore,
+      stateStore: new DefaultStateStore({ secret }),
+      authorizationParams: { redirect_uri: '/test_redirect_uri' },
+    });
+
+    const url = await serverClient.startInteractiveLogin();
+
+    // Single mode sends no state, and uses the identifier verbatim.
+    expect(url.searchParams.has('state')).toBe(false);
+    expect(mockTransactionStore.set).toHaveBeenCalledWith('__txn_', expect.any(Object), false, undefined);
+    expect(mockTransactionStore.set.mock.calls[0]![1]).not.toHaveProperty('state');
+    expect(mockTransactionStore.set.mock.calls[0]![1]).not.toHaveProperty('expiresAt');
+  });
 });
 
 test('completeInteractiveLogin - should call cookieHandler.setCookie with custom cookie options', async () => {
@@ -3512,6 +4042,88 @@ test('getAccessToken - should refresh token in static domain', async () => {
   }
 });
 
+describe('getAccessToken - a logout during the refresh is not undone (StatefulStateStore)', () => {
+  test.each([
+    ['with update()', true],
+    ['without update()', false],
+  ])('%s: returns the refreshed token, does not re-create the row and writes no cookie', async (_, withUpdate) => {
+    const rows = new Map<string, StateData>();
+    const sessionStore: SessionStore<unknown> = {
+      get: async (id) => rows.get(id),
+      set: async (id, data) => {
+        rows.set(id, data);
+      },
+      delete: async (id) => {
+        rows.delete(id);
+      },
+      deleteByLogoutToken: async () => {},
+      ...(withUpdate && {
+        update: async (id: string, data: StateData) => {
+          if (!rows.has(id)) return false;
+          rows.set(id, data);
+          return true;
+        },
+      }),
+    };
+    const cookies = new Map<string, string>();
+    const cookieHandler: CookieHandler<unknown> = {
+      getCookie: (name) => cookies.get(name),
+      getCookies: () => Object.fromEntries(cookies),
+      setCookie: vi.fn((name: string, value: string) => {
+        cookies.set(name, value);
+      }),
+      deleteCookie: vi.fn((name: string) => {
+        cookies.delete(name);
+      }),
+    };
+    const stateStore = new StatefulStateStore({ secret: '<secret>', store: sessionStore }, cookieHandler);
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+      stateStore,
+    });
+
+    // A logged-in session whose access token has expired.
+    await stateStore.set(
+      '__a0_session',
+      {
+        user: { sub: '<sub>' },
+        idToken: '<id_token>',
+        refreshToken: '<refresh_token>',
+        tokenSets: [{ audience: 'default', accessToken: '<old_access_token>', expiresAt: 0, scope: '<scope>' }],
+        internal: { sid: '<sid>', createdAt: Math.floor(Date.now() / 1000) },
+      },
+      true
+    );
+    const cookieWritesAtLogin = vi.mocked(cookieHandler.setCookie).mock.calls.length;
+
+    // The logout (for example from another tab) deletes the row while the refresh is in flight.
+    const refreshSpy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockImplementation(async () => {
+      rows.clear();
+      return new TokenResponse(
+        accessToken,
+        Math.floor(Date.now() / 1000) + 3600,
+        '<id_token>',
+        '<refresh_token>',
+        '<scope>',
+        asIdTokenClaims({ sub: '<sub>' })
+      );
+    });
+
+    try {
+      const result = await serverClient.getAccessToken();
+
+      expect(result.accessToken).toBe(accessToken);
+      expect(rows.size).toBe(0);
+      expect(vi.mocked(cookieHandler.setCookie).mock.calls.length).toBe(cookieWritesAtLogin);
+    } finally {
+      refreshSpy.mockRestore();
+    }
+  });
+});
+
 test('getAccessToken - should return from the cache when not expired and no refresh token', async () => {
   const mockStateStore = {
     get: vi.fn(),
@@ -5116,6 +5728,222 @@ test('getAccessTokenForConnection - should throw an error when refresh_token gra
   });
 });
 
+test('getAccessTokenForConnection - multi-account: returns the entry matching the requested loginHint, not the first', async () => {
+  const mockStateStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+    stateStore: mockStateStore,
+  });
+
+  const stateData: StateData = {
+    user: { sub: '<sub>' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets: [],
+    connectionTokenSets: [
+      {
+        connection: '<connection>',
+        loginHint: 'work@example.com',
+        expiresAt: (Date.now() + 500) / 1000,
+        accessToken: '<access_token_work>',
+        scope: '<scope>',
+      },
+      {
+        connection: '<connection>',
+        loginHint: 'personal@example.com',
+        expiresAt: (Date.now() + 500) / 1000,
+        accessToken: '<access_token_personal>',
+        scope: '<scope>',
+      },
+    ],
+    internal: { sid: '<sid>', createdAt: Date.now() },
+  };
+  mockStateStore.get.mockResolvedValue(stateData);
+
+  const accessTokenResult = await serverClient.getAccessTokenForConnection({
+    connection: '<connection>',
+    loginHint: 'personal@example.com',
+  });
+
+  expect(accessTokenResult.accessToken).toBe('<access_token_personal>');
+  expect(mockStateStore.set).not.toHaveBeenCalled();
+});
+
+test('getAccessTokenForConnection - no-hint call still returns a single cached entry without a network exchange', async () => {
+  const mockStateStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+    stateStore: mockStateStore,
+  });
+
+  const stateData: StateData = {
+    user: { sub: '<sub>' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets: [],
+    connectionTokenSets: [
+      {
+        connection: '<connection>',
+        expiresAt: (Date.now() + 500) / 1000,
+        accessToken: '<access_token_for_connection>',
+        scope: '<scope>',
+      },
+    ],
+    internal: { sid: '<sid>', createdAt: Date.now() },
+  };
+  mockStateStore.get.mockResolvedValue(stateData);
+
+  const accessTokenResult = await serverClient.getAccessTokenForConnection({ connection: '<connection>' });
+
+  expect(accessTokenResult.accessToken).toBe('<access_token_for_connection>');
+  expect(mockStateStore.set).not.toHaveBeenCalled();
+});
+
+test('getAccessTokenForConnection - empty loginHint is treated as no hint and returns the unhinted cached entry', async () => {
+  let tokenEndpointCalls = 0;
+  server.use(
+    http.post(mockOpenIdConfiguration.token_endpoint, () => {
+      tokenEndpointCalls++;
+      return HttpResponse.json({
+        access_token: '<new_access_token_for_connection>',
+        expires_in: 86400,
+        scope: '<scope>',
+        token_type: 'Bearer',
+      });
+    })
+  );
+
+  const mockStateStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+    stateStore: mockStateStore,
+  });
+
+  const stateData: StateData = {
+    user: { sub: '<sub>' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets: [],
+    connectionTokenSets: [
+      {
+        connection: '<connection>',
+        expiresAt: (Date.now() + 500) / 1000,
+        accessToken: '<access_token_for_connection>',
+        scope: '<scope>',
+      },
+    ],
+    internal: { sid: '<sid>', createdAt: Date.now() },
+  };
+  mockStateStore.get.mockResolvedValue(stateData);
+
+  const accessTokenResult = await serverClient.getAccessTokenForConnection({
+    connection: '<connection>',
+    loginHint: '',
+  });
+
+  expect(accessTokenResult.accessToken).toBe('<access_token_for_connection>');
+  expect(tokenEndpointCalls).toBe(0);
+  expect(mockStateStore.set).not.toHaveBeenCalled();
+});
+
+test('getAccessTokenForConnection - miss on loginHint falls through to a fresh exchange and appends a new entry', async () => {
+  let capturedLoginHint: string | null = null;
+  server.use(
+    http.post(mockOpenIdConfiguration.token_endpoint, async ({ request }) => {
+      const info = await request.formData();
+      capturedLoginHint = info.get('login_hint') as string | null;
+      return HttpResponse.json({
+        access_token: accessTokenWithLoginHint,
+        expires_in: 86400,
+        scope: '<scope>',
+        token_type: 'Bearer',
+      });
+    })
+  );
+
+  const mockStateStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+    stateStore: mockStateStore,
+    authorizationParams: { audience: '<audience>', redirect_uri: '' },
+  });
+
+  const stateData: StateData = {
+    user: { sub: '<sub>' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets: [],
+    connectionTokenSets: [
+      {
+        connection: '<connection>',
+        loginHint: 'a@example.com',
+        expiresAt: (Date.now() + 500) / 1000,
+        accessToken: '<access_token_a>',
+        scope: '<scope>',
+      },
+      {
+        connection: '<connection>',
+        loginHint: 'b@example.com',
+        expiresAt: (Date.now() + 500) / 1000,
+        accessToken: '<access_token_b>',
+        scope: '<scope>',
+      },
+    ],
+    internal: { sid: '<sid>', createdAt: Date.now() },
+  };
+  mockStateStore.get.mockResolvedValue(stateData);
+
+  await serverClient.getAccessTokenForConnection({
+    connection: '<connection>',
+    loginHint: 'c@example.com',
+  });
+
+  const args = mockStateStore.set.mock.calls[0];
+  const state = args?.[1];
+
+  expect(capturedLoginHint).toBe('c@example.com');
+  expect(state.connectionTokenSets.length).toBe(3);
+  expect(state.connectionTokenSets[0].loginHint).toBe('a@example.com');
+  expect(state.connectionTokenSets[1].loginHint).toBe('b@example.com');
+  expect(state.connectionTokenSets[2].loginHint).toBe('c@example.com');
+});
+
 test('logout - should not delete session when domain does not match', async () => {
   const domainResolver = vi.fn().mockResolvedValue('other.local');
   const mockStateStore = {
@@ -5271,7 +6099,7 @@ test('logout - should clear the cookie with custom cookie options', async () => 
   const cookieHandlerMock = {
     setCookie: vi.fn(),
     getCookie: vi.fn(),
-    getCookies: vi.fn().mockReturnValue({ __a0_session_xyz: 'cookie_value' }),
+    getCookies: vi.fn().mockReturnValue({ '__a0_session_xyz.0': 'cookie_value' }),
     deleteCookie: vi.fn(),
   };
 
@@ -5304,13 +6132,14 @@ test('logout - should clear the cookie with custom cookie options', async () => 
     clientSecret: '<client_secret>',
     transactionStore: mockTransactionStore,
     stateStore,
+    stateIdentifier: '__a0_session_xyz',
   });
   await serverClient.logout({
     returnTo: '/test_redirect_uri',
   });
 
   expect(cookieHandlerMock.deleteCookie).toHaveBeenCalledWith(
-    '__a0_session_xyz',
+    '__a0_session_xyz.0',
     undefined,
     expect.objectContaining({ path: '/custom_path', sameSite: 'none', secure: false })
   );
@@ -5404,7 +6233,7 @@ test('handleBackchannelLogout - should delete session by logout token in static 
   const logoutToken = await generateToken(domain, '<sub>', '<client_id>');
   const verifyLogoutTokenSpy = vi
     .spyOn(AuthClient.prototype, 'verifyLogoutToken')
-    .mockResolvedValue({ sid: '<sid>', sub: '<sub>' });
+    .mockResolvedValue({ sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` });
 
   try {
     await serverClient.handleBackchannelLogout(logoutToken);
@@ -5412,7 +6241,11 @@ test('handleBackchannelLogout - should delete session by logout token in static 
     verifyLogoutTokenSpy.mockRestore();
   }
 
-  expect(mockStateStore.deleteByLogoutToken).toHaveBeenCalledWith({ sid: '<sid>', sub: '<sub>' }, undefined);
+  // Static mode now forwards the verified `iss` returned by verifyLogoutToken, matching resolver mode.
+  expect(mockStateStore.deleteByLogoutToken).toHaveBeenCalledWith(
+    { sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` },
+    undefined
+  );
 });
 
 test('handleBackchannelLogout - should delete session by logout token in resolver mode', async () => {
@@ -5435,6 +6268,41 @@ test('handleBackchannelLogout - should delete session by logout token in resolve
   const logoutToken = await generateToken(domain, '<sub>', '<client_id>');
   const verifyLogoutTokenSpy = vi
     .spyOn(AuthClient.prototype, 'verifyLogoutToken')
+    .mockResolvedValue({ sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` });
+
+  try {
+    await serverClient.handleBackchannelLogout(logoutToken);
+  } finally {
+    verifyLogoutTokenSpy.mockRestore();
+  }
+
+  expect(mockStateStore.deleteByLogoutToken).toHaveBeenCalledWith(
+    { sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` },
+    undefined
+  );
+});
+
+test('handleBackchannelLogout - should fall back to the decoded issuer in resolver mode when verifyLogoutToken returns no iss', async () => {
+  const mockStateStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+
+  const domainResolver = vi.fn().mockResolvedValue(domain);
+  const serverClient = new ServerClient({
+    domain: domainResolver,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    stateStore: mockStateStore,
+    transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+  });
+
+  const logoutToken = await generateToken(domain, '<sub>', '<client_id>');
+  // An older @auth0/auth0-auth-js (allowed by the ^1.17.0 range) returns only `sid` and `sub`.
+  const verifyLogoutTokenSpy = vi
+    .spyOn(AuthClient.prototype, 'verifyLogoutToken')
     .mockResolvedValue({ sid: '<sid>', sub: '<sub>' });
 
   try {
@@ -5447,6 +6315,89 @@ test('handleBackchannelLogout - should delete session by logout token in resolve
     { sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` },
     undefined
   );
+});
+
+test('handleBackchannelLogout - cross-issuer isolation: only the matching-issuer session is deleted', async () => {
+  const sessions = [
+    { id: 'A', sub: '<sub>', sid: '<sid>', iss: `https://${domain}/` },
+    { id: 'B', sub: '<sub>', sid: '<sid>', iss: 'https://other.example.com/' },
+  ];
+  const mockStateStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(async (claims: LogoutTokenClaims) => {
+      for (let i = sessions.length - 1; i >= 0; i--) {
+        const s = sessions[i]!;
+        const matches =
+          (claims.sub === undefined || s.sub === claims.sub) &&
+          (claims.sid === undefined || s.sid === claims.sid) &&
+          (claims.iss === undefined || s.iss === claims.iss);
+        if (matches) {
+          sessions.splice(i, 1);
+        }
+      }
+    }),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    stateStore: mockStateStore,
+    transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+  });
+
+  const logoutToken = await generateToken(domain, '<sub>', '<client_id>');
+  const verifyLogoutTokenSpy = vi
+    .spyOn(AuthClient.prototype, 'verifyLogoutToken')
+    .mockResolvedValue({ sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` });
+
+  try {
+    await serverClient.handleBackchannelLogout(logoutToken);
+  } finally {
+    verifyLogoutTokenSpy.mockRestore();
+  }
+
+  expect(sessions).toHaveLength(1);
+  expect(sessions[0]!.id).toBe('B');
+});
+
+test('handleBackchannelLogout - backward compatibility: a store that ignores iss still deletes by sub/sid', async () => {
+  const sessions = [{ id: 'A', sub: '<sub>', sid: '<sid>' }];
+  const mockStateStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(async (claims: LogoutTokenClaims) => {
+      for (let i = sessions.length - 1; i >= 0; i--) {
+        if (sessions[i]!.sub === claims.sub && sessions[i]!.sid === claims.sid) {
+          sessions.splice(i, 1);
+        }
+      }
+    }),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    stateStore: mockStateStore,
+    transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+  });
+
+  const logoutToken = await generateToken(domain, '<sub>', '<client_id>');
+  const verifyLogoutTokenSpy = vi
+    .spyOn(AuthClient.prototype, 'verifyLogoutToken')
+    .mockResolvedValue({ sid: '<sid>', sub: '<sub>', iss: `https://${domain}/` });
+
+  try {
+    await serverClient.handleBackchannelLogout(logoutToken);
+  } finally {
+    verifyLogoutTokenSpy.mockRestore();
+  }
+
+  expect(sessions).toHaveLength(0);
 });
 
 test('Telemetry - should include Auth0-Client header with server-js package info by default', async () => {
@@ -6299,6 +7250,122 @@ describe('passwordless (session layer)', () => {
     expect(result).toBeDefined();
   });
 
+  describe('session-expiry ceiling at login', () => {
+    const idTokenWithSessionExpiry = async (offsetSeconds: number) => {
+      const iat = Math.floor(Date.now() / 1000);
+      return {
+        iat,
+        sessionExpiry: iat + offsetSeconds,
+        idToken: await generateToken(domain, 'user_123', '<client_id>', undefined, {
+          iat,
+          session_expiry: iat + offsetSeconds,
+        }),
+      };
+    };
+
+    const tokenResponse = (idToken: string) =>
+      HttpResponse.json({
+        access_token: accessToken,
+        id_token: idToken,
+        expires_in: 86400,
+        token_type: 'Bearer',
+        scope: 'openid',
+      });
+
+    test('completePasswordless stamps sessionExpiresAt when the tenant configures a policy', async () => {
+      const { sessionExpiry, idToken } = await idTokenWithSessionExpiry(3600);
+      captureOtp(() => tokenResponse(idToken));
+      const { transactionStore, stateStore } = mockStores();
+
+      await newServerClient({ transactionStore, stateStore }).completePasswordless({
+        connection: 'email',
+        email: 'user@example.com',
+        verificationCode: '123456',
+      });
+
+      const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+      expect(persisted.sessionExpiresAt).toBe(sessionExpiry);
+    });
+
+    test('completePasswordless throws SessionExpiredError and persists nothing when already past at login', async () => {
+      const { idToken } = await idTokenWithSessionExpiry(0);
+      captureOtp(() => tokenResponse(idToken));
+      const { transactionStore, stateStore } = mockStores();
+
+      await expect(
+        newServerClient({ transactionStore, stateStore }).completePasswordless({
+          connection: 'email',
+          email: 'user@example.com',
+          verificationCode: '123456',
+        })
+      ).rejects.toBeInstanceOf(SessionExpiredError);
+
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('completePasswordlessMagicLink stamps sessionExpiresAt when the tenant configures a policy', async () => {
+      const { sessionExpiry, idToken } = await idTokenWithSessionExpiry(3600);
+      captureCodeGrant(() => tokenResponse(idToken));
+      const { transactionStore, stateStore } = mockStores();
+      transactionStore.get.mockResolvedValue({ state: 's1', domain });
+
+      await newServerClient({ transactionStore, stateStore }).completePasswordlessMagicLink(
+        new URL(`https://${domain}/cb?code=123&state=s1`)
+      );
+
+      const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+      expect(persisted.sessionExpiresAt).toBe(sessionExpiry);
+    });
+
+    test('completePasswordlessMagicLink throws SessionExpiredError and persists nothing when already past at login', async () => {
+      const { idToken } = await idTokenWithSessionExpiry(0);
+      captureCodeGrant(() => tokenResponse(idToken));
+      const { transactionStore, stateStore } = mockStores();
+      transactionStore.get.mockResolvedValue({ state: 's1', domain });
+
+      await expect(
+        newServerClient({ transactionStore, stateStore }).completePasswordlessMagicLink(
+          new URL(`https://${domain}/cb?code=123&state=s1`)
+        )
+      ).rejects.toBeInstanceOf(SessionExpiredError);
+
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('completePasswordlessMagicLink deletes the spent transaction even when the session is already past at login', async () => {
+      const { idToken } = await idTokenWithSessionExpiry(0);
+      captureCodeGrant(() => tokenResponse(idToken));
+      const { transactionStore, stateStore } = mockStores();
+      transactionStore.get.mockResolvedValue({ state: 's1', domain });
+
+      await expect(
+        newServerClient({ transactionStore, stateStore }).completePasswordlessMagicLink(
+          new URL(`https://${domain}/cb?code=123&state=s1`)
+        )
+      ).rejects.toBeInstanceOf(SessionExpiredError);
+
+      expect(transactionStore.delete).toHaveBeenCalledTimes(1);
+    });
+
+    test('completePasswordlessMagicLink still completes the login when the transaction store fails to delete', async () => {
+      const { sessionExpiry, idToken } = await idTokenWithSessionExpiry(3600);
+      captureCodeGrant(() => tokenResponse(idToken));
+      const { transactionStore, stateStore } = mockStores();
+      transactionStore.get.mockResolvedValue({ state: 's1', domain });
+      transactionStore.delete.mockRejectedValue(new Error('transaction store is down'));
+
+      await expect(
+        newServerClient({ transactionStore, stateStore }).completePasswordlessMagicLink(
+          new URL(`https://${domain}/cb?code=123&state=s1`)
+        )
+      ).resolves.toBeDefined();
+
+      expect(transactionStore.delete).toHaveBeenCalledTimes(1);
+      const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+      expect(persisted.sessionExpiresAt).toBe(sessionExpiry);
+    });
+  });
+
   test('FT-13: completePasswordlessMagicLink throws MissingTransactionError when no transaction', async () => {
     const { transactionStore, stateStore } = mockStores();
     transactionStore.get.mockResolvedValue(undefined);
@@ -6388,6 +7455,178 @@ describe('passwordless (session layer)', () => {
     } as never);
 
     expect(domainResolver).toHaveBeenCalled();
+  });
+
+  // A transaction store backed by a Map, so the identifier each call uses decides what it reads.
+  const mapTransactionStore = () => {
+    const entries = new Map<string, Record<string, unknown>>();
+    return {
+      entries,
+      get: vi.fn(async (id: string) => entries.get(id)),
+      set: vi.fn(async (id: string, value: Record<string, unknown>) => {
+        entries.set(id, value);
+      }),
+      delete: vi.fn(async (id: string) => {
+        entries.delete(id);
+      }),
+    };
+  };
+
+  const startMagicLink = async (serverClient: ServerClient) => {
+    await serverClient.startPasswordless({
+      connection: 'email',
+      send: 'link',
+      email: 'user@example.com',
+      redirectUri: 'https://app.example.com/auth/callback',
+    });
+    return (lastStartBody!.authParams as Record<string, unknown>).state as string;
+  };
+
+  test('with enableParallelTransactions, concurrent magic links get their own state-scoped transactions', async () => {
+    captureStart();
+    captureCodeGrant();
+    const transactionStore = mapTransactionStore();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ enableParallelTransactions: true, transactionStore, stateStore });
+
+    const state1 = await startMagicLink(serverClient);
+    const state2 = await startMagicLink(serverClient);
+
+    expect(state1).not.toBe(state2);
+    expect([...transactionStore.entries.keys()]).toEqual([`__a0_tx${state1}`, `__a0_tx${state2}`]);
+
+    // The first link completes with its own state and deletes only its own transaction.
+    await serverClient.completePasswordlessMagicLink(
+      new URL(`https://${domain}/cb?code=123&state=${state1}`)
+    );
+    expect(transactionStore.delete).toHaveBeenCalledWith(`__a0_tx${state1}`, undefined);
+    expect([...transactionStore.entries.keys()]).toEqual([`__a0_tx${state2}`]);
+
+    // The second link is unaffected by the first and still completes.
+    await serverClient.completePasswordlessMagicLink(
+      new URL(`https://${domain}/cb?code=123&state=${state2}`)
+    );
+    expect(transactionStore.entries.size).toBe(0);
+  });
+
+  test('with enableParallelTransactions, an unknown callback state throws MissingTransactionError', async () => {
+    captureStart();
+    const transactionStore = mapTransactionStore();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ enableParallelTransactions: true, transactionStore, stateStore });
+
+    const state = await startMagicLink(serverClient);
+    const unknownState = crypto.randomUUID();
+
+    await expect(
+      serverClient.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=${unknownState}`))
+    ).rejects.toBeInstanceOf(MissingTransactionError);
+    expect(transactionStore.get).toHaveBeenCalledWith(`__a0_tx${unknownState}`, undefined);
+    expect(transactionStore.delete).not.toHaveBeenCalled();
+    expect([...transactionStore.entries.keys()]).toEqual([`__a0_tx${state}`]);
+  });
+
+  test('without enableParallelTransactions, the magic link uses the fixed transaction identifier', async () => {
+    captureStart();
+    captureCodeGrant();
+    const transactionStore = mapTransactionStore();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ transactionStore, stateStore });
+
+    const state = await startMagicLink(serverClient);
+    await serverClient.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=${state}`));
+
+    expect(transactionStore.set).toHaveBeenCalledWith('__a0_tx', expect.anything(), false, undefined);
+    expect(transactionStore.get).toHaveBeenCalledWith('__a0_tx', undefined);
+    expect(transactionStore.delete).toHaveBeenCalledWith('__a0_tx', undefined);
+  });
+
+  test('with enableParallelTransactions, a magic link and an interactive login resolve their own transactions', async () => {
+    captureStart();
+    captureCodeGrant();
+    const transactionStore = mapTransactionStore();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({
+      enableParallelTransactions: true,
+      transactionStore,
+      stateStore,
+      authorizationParams: { redirect_uri: '/test_redirect_uri' },
+    });
+
+    const magicLinkState = await startMagicLink(serverClient);
+    const loginUrl = await serverClient.startInteractiveLogin();
+    const loginState = loginUrl.searchParams.get('state')!;
+
+    expect([...transactionStore.entries.keys()]).toEqual([`__a0_tx${magicLinkState}`, `__a0_tx${loginState}`]);
+
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}/cb?code=123&state=${loginState}`));
+    expect([...transactionStore.entries.keys()]).toEqual([`__a0_tx${magicLinkState}`]);
+
+    await serverClient.completePasswordlessMagicLink(
+      new URL(`https://${domain}/cb?code=123&state=${magicLinkState}`)
+    );
+    expect(transactionStore.entries.size).toBe(0);
+  });
+
+  test('with enableParallelTransactions turned on, a magic link sent before still completes, and only with its own state', async () => {
+    captureStart();
+    captureCodeGrant();
+    const transactionStore = mapTransactionStore();
+    const { stateStore } = mockStores();
+    const before = newServerClient({ transactionStore, stateStore });
+    const after = newServerClient({ enableParallelTransactions: true, transactionStore, stateStore });
+
+    const state = await startMagicLink(before);
+    expect([...transactionStore.entries.keys()]).toEqual(['__a0_tx']);
+
+    // Another state does not use, or clean up, the transaction under the fixed identifier.
+    await expect(
+      after.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=${crypto.randomUUID()}`))
+    ).rejects.toBeInstanceOf(MissingTransactionError);
+    expect([...transactionStore.entries.keys()]).toEqual(['__a0_tx']);
+
+    await after.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=${state}`));
+    expect(transactionStore.entries.size).toBe(0);
+  });
+
+  test('with enableParallelTransactions, magic-link and login transactions carry an expiresAt', async () => {
+    captureStart();
+    const transactionStore = mapTransactionStore();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({
+      enableParallelTransactions: true,
+      transactionStore,
+      stateStore,
+      authorizationParams: { redirect_uri: '/test_redirect_uri' },
+    });
+    const now = Math.floor(Date.now() / 1000);
+
+    await startMagicLink(serverClient);
+    await serverClient.startInteractiveLogin();
+
+    expect(transactionStore.entries.size).toBe(2);
+    for (const entry of transactionStore.entries.values()) {
+      expect(entry.expiresAt).toBeGreaterThanOrEqual(now + 3600);
+      expect(entry.expiresAt).toBeLessThanOrEqual(now + 3601);
+    }
+  });
+
+  test.each([
+    ['deletes its transaction with enableParallelTransactions', true, 0],
+    ['leaves its transaction without it, as before', false, 1],
+  ])('a failed magic-link code exchange %s', async (_, enableParallelTransactions, remaining) => {
+    captureStart();
+    captureCodeGrant(() => HttpResponse.json({ error: 'invalid_grant', error_description: 'Invalid code' }, { status: 403 }));
+    const transactionStore = mapTransactionStore();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ enableParallelTransactions, transactionStore, stateStore });
+
+    const state = await startMagicLink(serverClient);
+    await expect(
+      serverClient.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=${state}`))
+    ).rejects.toThrow();
+
+    expect(transactionStore.entries.size).toBe(remaining);
   });
 
   test('FT-17: startPasswordless link ensures openid even when scope omits it', async () => {
@@ -6864,16 +8103,23 @@ describe('organization support', () => {
     expect(url.searchParams.get('organization')).toBe('org_option');
   });
 
-  test('startInteractiveLogin - throws when invitation is provided without an organization', async () => {
-    await expect(newClient().startInteractiveLogin({ invitation: 'inv_ticket_789' })).rejects.toBeInstanceOf(
-      InvalidConfigurationError
-    );
+  test('startInteractiveLogin - forwards invitation without an organization and stores no organization', async () => {
+    const mockTransactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const url = await newClient({ transactionStore: mockTransactionStore }).startInteractiveLogin({
+      invitation: 'inv_ticket_789',
+    });
+
+    expect(url.searchParams.get('invitation')).toBe('inv_ticket_789');
+    expect(url.searchParams.has('organization')).toBe(false);
+    // Nothing to validate the ID token's organization claim against at the callback.
+    expect(mockTransactionStore.set.mock.calls[0]?.[1]).not.toHaveProperty('organization');
   });
 
-  test('startInteractiveLogin - throws when invitation via authorizationParams is provided without an organization', async () => {
-    await expect(
-      newClient().startInteractiveLogin({ authorizationParams: { invitation: 'inv_ticket_789' } })
-    ).rejects.toBeInstanceOf(InvalidConfigurationError);
+  test('startInteractiveLogin - forwards invitation via authorizationParams without an organization', async () => {
+    const url = await newClient().startInteractiveLogin({ authorizationParams: { invitation: 'inv_ticket_789' } });
+
+    expect(url.searchParams.get('invitation')).toBe('inv_ticket_789');
+    expect(url.searchParams.has('organization')).toBe(false);
   });
 
   test('startInteractiveLogin - organization via client-level authorizationParams is resolved and stored', async () => {
@@ -7668,48 +8914,56 @@ test('requestSessionTransferToken - parses the STT result and branches on issued
   expect((result as unknown as { accessToken?: string }).accessToken).toBeUndefined();
 });
 
-test('requestSessionTransferToken - surfaces a non-STT issuedTokenType unchanged (never fabricates the URN)', async () => {
-  // When the server responds with a different (or no) issued_token_type, the SDK must pass through
-  // exactly what it got rather than pretend the response is an STT. Callers branch on issuedTokenType
-  // themselves, so mislabelling a non-STT response as an STT would be a correctness bug.
-  const agentIdToken = await generateToken(domain, 'agent_123', '<client_id>');
-  const nonSttType = 'urn:ietf:params:oauth:token-type:access_token';
-  const exchangeSpy = vi
-    .spyOn(AuthClient.prototype, 'exchangeToken')
-    .mockResolvedValue(
+test.each([
+  [
+    'another token type',
+    'urn:ietf:params:oauth:token-type:access_token',
+    '"urn:ietf:params:oauth:token-type:access_token"',
+  ],
+  ['no issued_token_type', undefined, '"(missing)"'],
+])(
+  'requestSessionTransferToken - throws unexpected_issued_token_type when the server returns %s',
+  async (_, issuedTokenType, shown) => {
+    // A response that is not an STT must never be returned as `sessionTransferToken`: the caller
+    // would put it in the redirect URL to the target app.
+    const agentIdToken = await generateToken(domain, 'agent_123', '<client_id>');
+    const exchangeSpy = vi.spyOn(AuthClient.prototype, 'exchangeToken').mockResolvedValue(
       Object.assign(new TokenResponse('<not-an-stt>', Date.now() / 1000 + 60), {
-        issuedTokenType: nonSttType,
+        issuedTokenType,
         tokenType: 'Bearer',
       })
     );
 
-  const serverClient = new ServerClient({
-    domain,
-    clientId: '<client_id>',
-    clientSecret: '<client_secret>',
-    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
-    stateStore: {
-      get: vi.fn().mockResolvedValue(sessionStateWith(agentIdToken, '<refresh_token>')),
-      set: vi.fn(),
-      delete: vi.fn(),
-      deleteByLogoutToken: vi.fn(),
-    },
-  });
-
-  try {
-    const result = await serverClient.requestSessionTransferToken({
-      subjectToken: 'customer-proof-token',
-      subjectTokenType: 'urn:acme:customer-subject',
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore: {
+        get: vi.fn().mockResolvedValue(sessionStateWith(agentIdToken, '<refresh_token>')),
+        set: vi.fn(),
+        delete: vi.fn(),
+        deleteByLogoutToken: vi.fn(),
+      },
     });
 
-    // The type is surfaced verbatim, not coerced to the STT URN.
-    expect(result.issuedTokenType).toBe(nonSttType);
-    expect(result.issuedTokenType).not.toBe(SESSION_TRANSFER_TOKEN_TYPE);
-    expect(result.sessionTransferToken).toBe('<not-an-stt>');
-  } finally {
-    exchangeSpy.mockRestore();
+    try {
+      const error = await serverClient
+        .requestSessionTransferToken({
+          subjectToken: 'customer-proof-token',
+          subjectTokenType: 'urn:acme:customer-subject',
+        })
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(TokenExchangeError);
+      expect((error as TokenExchangeError).code).toBe('unexpected_issued_token_type');
+      expect((error as TokenExchangeError).message).toContain(shown);
+      expect((error as TokenExchangeError).message).not.toContain('<not-an-stt>');
+    } finally {
+      exchangeSpy.mockRestore();
+    }
   }
-});
+);
 
 test('requestSessionTransferToken - never persists the STT (stateless exchange)', async () => {
   const agentIdToken = await generateToken(domain, 'agent_123', '<client_id>');
@@ -8079,10 +9333,49 @@ test('requestSessionTransferToken - refreshes an expired session ID token and us
       subjectTokenType: 'urn:acme:customer-subject',
     });
 
-    expect(refreshSpy).toHaveBeenCalledWith(expect.objectContaining({ refreshToken: '<refresh_token>' }));
+    expect(refreshSpy).toHaveBeenCalledWith(expect.objectContaining({ refreshToken: '<refresh_token>' }), undefined);
     expect(exchangeSpy).toHaveBeenCalledWith(expect.objectContaining({ actorToken: freshIdToken }), undefined);
     // The refreshed agent session must be persisted (refresh-token rotation coherence).
     expect(mockStateStore.set).toHaveBeenCalled();
+  } finally {
+    refreshSpy.mockRestore();
+    exchangeSpy.mockRestore();
+  }
+});
+
+test('requestSessionTransferToken - does not save a session that a logout deleted during the actor refresh', async () => {
+  const expiredIdToken = await generateToken(domain, 'agent_123', '<client_id>', undefined, undefined, '-1h');
+  const freshIdToken = await generateToken(domain, 'agent_123', '<client_id>');
+  const refreshSpy = vi
+    .spyOn(AuthClient.prototype, 'getTokenByRefreshToken')
+    .mockResolvedValue(new TokenResponse('<new_access_token>', Date.now() / 1000 + 3600, freshIdToken, '<new_refresh_token>'));
+  const exchangeSpy = vi.spyOn(AuthClient.prototype, 'exchangeToken');
+
+  const mockStateStore = {
+    // The session is there when the actor is read, and gone when it is read again after the refresh.
+    get: vi.fn().mockResolvedValueOnce(sessionStateWith(expiredIdToken, '<refresh_token>')).mockResolvedValue(undefined),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+    stateStore: mockStateStore,
+  });
+
+  try {
+    await serverClient.requestSessionTransferToken({
+      subjectToken: 'customer-proof-token',
+      subjectTokenType: 'urn:acme:customer-subject',
+    });
+
+    expect(mockStateStore.get).toHaveBeenCalledTimes(2);
+    expect(mockStateStore.set).not.toHaveBeenCalled();
+    expect(exchangeSpy).toHaveBeenCalledWith(expect.objectContaining({ actorToken: freshIdToken }), undefined);
   } finally {
     refreshSpy.mockRestore();
     exchangeSpy.mockRestore();
@@ -8459,6 +9752,180 @@ test('requestSessionTransferToken - reports expiresIn as 0 (not NaN) when the se
   }
 });
 
+describe('requestSessionTransferToken - actor refresh, reason and expiresIn', () => {
+  const createClient = (stateStore: StateStore) =>
+    new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+
+  const sttOptions = { subjectToken: 'customer-proof-token', subjectTokenType: 'urn:acme:customer-subject' };
+
+  /** A session whose ID token has expired, so resolving the actor refreshes it. */
+  const expiredSession = async () => {
+    const stateStore = {
+      get: vi
+        .fn()
+        .mockResolvedValue(
+          sessionStateWith(
+            await generateToken(domain, 'agent_123', '<client_id>', undefined, undefined, '-1h'),
+            '<refresh_token>'
+          )
+        ),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    return stateStore;
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test('keeps the refresh error as cause, so isMfaRequiredError narrows an mfa_required refresh', async () => {
+    const stateStore = await expiredSession();
+    vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockRejectedValue(
+      new TokenByRefreshTokenError('refresh failed', {
+        error: 'mfa_required',
+        error_description: 'Multifactor authentication required',
+        mfa_token: '<mfa_token>',
+      } as ConstructorParameters<typeof TokenByRefreshTokenError>[1])
+    );
+    const exchangeSpy = vi.spyOn(AuthClient.prototype, 'exchangeToken');
+
+    const error = await createClient(stateStore)
+      .requestSessionTransferToken(sttOptions)
+      .catch((e: unknown) => e);
+
+    expect((error as TokenExchangeError).code).toBe('actor_unavailable');
+    expect(isMfaRequiredError(error)).toBe(true);
+    expect((error as TokenExchangeError).cause?.mfa_token).toBe('<mfa_token>');
+    expect(exchangeSpy).not.toHaveBeenCalled();
+  });
+
+  test('passes requestOptions (signal, headers) to the actor refresh as well as the exchange', async () => {
+    const stateStore = await expiredSession();
+    const freshIdToken = await generateToken(domain, 'agent_123', '<client_id>');
+    const refreshSpy = vi
+      .spyOn(AuthClient.prototype, 'getTokenByRefreshToken')
+      .mockResolvedValue(new TokenResponse('<at>', Date.now() / 1000 + 3600, freshIdToken, '<new_refresh_token>'));
+    const exchangeSpy = vi.spyOn(AuthClient.prototype, 'exchangeToken');
+    const requestOptions = { signal: new AbortController().signal, headers: { 'x-request-id': '<id>' } };
+
+    await createClient(stateStore).requestSessionTransferToken(sttOptions, undefined, requestOptions);
+
+    expect(refreshSpy).toHaveBeenCalledWith({ refreshToken: '<refresh_token>' }, requestOptions);
+    expect(exchangeSpy).toHaveBeenCalledWith(expect.objectContaining({ actorToken: freshIdToken }), requestOptions);
+  });
+
+  /** A client on its own domain (so its discovery cache is cold) whose agent session ID token has expired. */
+  const clientWithExpiredSessionOn = async (clientDomain: string, customFetch: typeof fetch) => {
+    const idToken = await generateToken(clientDomain, 'agent_123', '<client_id>', undefined, undefined, '-1h');
+    return new ServerClient({
+      domain: clientDomain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      customFetch,
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore: {
+        get: vi.fn().mockResolvedValue({ ...sessionStateWith(idToken, '<refresh_token>'), domain: clientDomain }),
+        set: vi.fn(),
+        delete: vi.fn(),
+        deleteByLogoutToken: vi.fn(),
+      },
+    });
+  };
+
+  test('exposes statusCode and headers (without set-cookie) of a failed actor refresh, as getAccessToken does', async () => {
+    const clientDomain = 'stt-refresh-429.auth0.local';
+    const client = await clientWithExpiredSessionOn(clientDomain, (async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        return Response.json({
+          issuer: `https://${clientDomain}/`,
+          token_endpoint: `https://${clientDomain}/oauth/token`,
+        });
+      }
+      return new Response(JSON.stringify({ error: 'too_many_requests', error_description: 'slow down' }), {
+        status: 429,
+        headers: { 'content-type': 'application/json', 'retry-after': '30', 'set-cookie': 'did=<cookie>' },
+      });
+    }) as typeof fetch);
+
+    const error = (await client.requestSessionTransferToken(sttOptions).catch((e: unknown) => e)) as TokenExchangeError;
+
+    expect(error.code).toBe('actor_unavailable');
+    expect(error.cause?.error).toBe('too_many_requests');
+    expect(error.statusCode).toBe(429);
+    expect(error.headers?.get('retry-after')).toBe('30');
+    expect(error.headers?.has('set-cookie')).toBe(false);
+  });
+
+  test('does not expose the raw discovery response when the actor refresh fails on a cold discovery cache', async () => {
+    const client = await clientWithExpiredSessionOn(
+      'stt-refresh-cold.auth0.local',
+      (async () => new Response('down', { status: 503, headers: { 'set-cookie': 'edge=<cookie>' } })) as typeof fetch
+    );
+
+    const error = (await client.requestSessionTransferToken(sttOptions).catch((e: unknown) => e)) as TokenExchangeError;
+
+    expect(error.code).toBe('actor_unavailable');
+    expect(error.cause).toBeUndefined();
+    expect(error.statusCode).toBeUndefined();
+    expect(error.headers).toBeUndefined();
+  });
+
+  test.each([
+    ['sends reason', { reason: 'support ticket 42' }, 'support ticket 42'],
+    [
+      'prefers reason over extra.reason',
+      { reason: 'support ticket 42', extra: { reason: 'from extra' } },
+      'support ticket 42',
+    ],
+    ['keeps extra.reason when reason is not set', { extra: { reason: 'from extra' } }, 'from extra'],
+  ])('%s', async (_, options, expected) => {
+    let sentReasons: string[] = [];
+    server.use(
+      http.post(mockOpenIdConfiguration.token_endpoint, async ({ request }) => {
+        sentReasons = (await request.formData()).getAll('reason') as string[];
+        return HttpResponse.json({
+          access_token: '<stt>',
+          issued_token_type: SESSION_TRANSFER_TOKEN_TYPE,
+          token_type: 'N_A',
+          expires_in: 60,
+        });
+      })
+    );
+    const stateStore = {
+      get: vi.fn().mockResolvedValue(sessionStateWith(await generateToken(domain, 'agent_123', '<client_id>'), '<rt>')),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+
+    await createClient(stateStore).requestSessionTransferToken({ ...sttOptions, ...options });
+
+    expect(sentReasons).toEqual([expected]);
+  });
+
+  test('reports expiresIn exactly as the server sent expires_in', async () => {
+    const stateStore = {
+      get: vi.fn().mockResolvedValue(sessionStateWith(await generateToken(domain, 'agent_123', '<client_id>'), '<rt>')),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+
+    const result = await createClient(stateStore).requestSessionTransferToken(sttOptions);
+
+    expect(result.expiresIn).toBe(60);
+  });
+});
+
 test('buildSessionTransferRedirect - appends the URL-encoded STT as a query parameter', () => {
   const serverClient = new ServerClient({
     domain,
@@ -8644,6 +10111,830 @@ test('buildSessionTransferRedirect - rejects a blank target URL', () => {
       expiresIn: 60,
     })
   ).toThrowError(MissingRequiredArgumentError);
+});
+
+// ─── Enterprise Connect ────────────────────────────────────────────────────────
+
+test('enterpriseConnect - should not require stateStore when enterpriseConnect is true', () => {
+  expect(
+    () =>
+      new ServerClient({
+        domain,
+        clientId: '<client_id>',
+        clientSecret: '<client_secret>',
+        enterpriseConnect: true,
+        transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      })
+  ).not.toThrow();
+});
+
+test('enterpriseConnect - should throw when stateStore is missing without enterpriseConnect', () => {
+  expect(
+    () =>
+      new ServerClient({
+        domain,
+        clientId: '<client_id>',
+        clientSecret: '<client_secret>',
+        transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      } as unknown as ConstructorParameters<typeof ServerClient>[0])
+  ).toThrowError(MissingRequiredArgumentError);
+});
+
+test('enterpriseConnect - should construct when domain is a resolver function', () => {
+  expect(
+    () =>
+      new ServerClient({
+        domain: vi.fn().mockResolvedValue(domain),
+        clientId: '<client_id>',
+        clientSecret: '<client_secret>',
+        enterpriseConnect: true,
+        transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      })
+  ).not.toThrow();
+});
+
+describe('enterpriseConnect - resolver mode', () => {
+  const brandA = 'login.brand-a.com';
+  const brandB = 'login.brand-b.com';
+
+  const useDiscoveryFor = (...domains: string[]) =>
+    server.use(
+      ...domains.map((d) =>
+        http.get(`https://${d}/.well-known/openid-configuration`, () =>
+          HttpResponse.json({
+            issuer: `https://${d}/`,
+            authorization_endpoint: `https://${d}/authorize`,
+            token_endpoint: `https://${d}/oauth/token`,
+            end_session_endpoint: `https://${d}/logout`,
+            jwks_uri: `https://${d}/.well-known/jwks.json`,
+          })
+        )
+      )
+    );
+
+  const brandResolver = (storeOptions?: { host: string }) =>
+    Promise.resolve(storeOptions?.host === 'brand-b.com' ? brandB : brandA);
+
+  const createClient = (transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() }) =>
+    new ServerClient<{ host: string }>({
+      domain: brandResolver,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enterpriseConnect: true,
+      discoveryCache: { ttl: 0 },
+      authorizationParams: { redirect_uri: '/callback' },
+      transactionStore,
+    });
+
+  test('startEnterpriseLogin runs WebFinger and /authorize against the domain resolved for each request', async () => {
+    useDiscoveryFor(brandA, brandB);
+    const isFederatedSpy = vi.spyOn(Auth0AuthJs, 'isFederatedDomain').mockResolvedValue(true);
+    const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const serverClient = createClient(transactionStore);
+
+    const urlA = await serverClient.startEnterpriseLogin({ email: 'jane@acme.com' }, { host: 'brand-a.com' });
+    const urlB = await serverClient.startEnterpriseLogin({ email: 'jane@acme.com' }, { host: 'brand-b.com' });
+
+    expect(isFederatedSpy).toHaveBeenNthCalledWith(1, brandA, 'acme.com', expect.any(Object));
+    expect(isFederatedSpy).toHaveBeenNthCalledWith(2, brandB, 'acme.com', expect.any(Object));
+    expect(urlA!.host).toBe(brandA);
+    expect(urlA!.pathname).toBe('/authorize');
+    expect(urlA!.searchParams.get('login_hint')).toBe('jane@acme.com');
+    expect(urlB!.host).toBe(brandB);
+    expect(urlB!.searchParams.get('login_hint')).toBe('jane@acme.com');
+    expect(transactionStore.set).toHaveBeenNthCalledWith(
+      1,
+      expect.any(String),
+      expect.objectContaining({ domain: brandA }),
+      false,
+      { host: 'brand-a.com' }
+    );
+    expect(transactionStore.set).toHaveBeenNthCalledWith(
+      2,
+      expect.any(String),
+      expect.objectContaining({ domain: brandB }),
+      false,
+      { host: 'brand-b.com' }
+    );
+
+    isFederatedSpy.mockRestore();
+  });
+
+  test('startEnterpriseLogin sends the redirect_uri of each call, so each brand gets its own callback', async () => {
+    useDiscoveryFor(brandA, brandB);
+    const isFederatedSpy = vi.spyOn(Auth0AuthJs, 'isFederatedDomain').mockResolvedValue(true);
+    const serverClient = createClient();
+
+    const urlA = await serverClient.startEnterpriseLogin(
+      { email: 'jane@acme.com', authorizationParams: { redirect_uri: 'https://brand-a.com/callback' } },
+      { host: 'brand-a.com' }
+    );
+    const urlB = await serverClient.startEnterpriseLogin(
+      { email: 'jane@acme.com', authorizationParams: { redirect_uri: 'https://brand-b.com/callback' } },
+      { host: 'brand-b.com' }
+    );
+
+    expect(urlA!.host).toBe(brandA);
+    expect(urlA!.searchParams.get('redirect_uri')).toBe('https://brand-a.com/callback');
+    expect(urlB!.host).toBe(brandB);
+    expect(urlB!.searchParams.get('redirect_uri')).toBe('https://brand-b.com/callback');
+    isFederatedSpy.mockRestore();
+  });
+
+  test('startEnterpriseLogin forwards authorizationParams, but login_hint is always the email', async () => {
+    useDiscoveryFor(brandA);
+    const isFederatedSpy = vi.spyOn(Auth0AuthJs, 'isFederatedDomain').mockResolvedValue(true);
+    const serverClient = createClient();
+
+    const url = await serverClient.startEnterpriseLogin(
+      { email: 'jane@acme.com', authorizationParams: { audience: '<audience>', login_hint: 'other@evil.com' } },
+      { host: 'brand-a.com' }
+    );
+
+    expect(url!.searchParams.get('audience')).toBe('<audience>');
+    expect(url!.searchParams.get('login_hint')).toBe('jane@acme.com');
+    // Without a redirect_uri in the call, the client's is used, as before.
+    expect(url!.searchParams.get('redirect_uri')).toBe('/callback');
+    isFederatedSpy.mockRestore();
+  });
+
+  test('startEnterpriseLogin resolves the domain once, so WebFinger and /authorize use the same one', async () => {
+    useDiscoveryFor(brandA, brandB);
+    const isFederatedSpy = vi.spyOn(Auth0AuthJs, 'isFederatedDomain').mockResolvedValue(true);
+    // A resolver that returns another domain on each call.
+    const domains = [brandA, brandB];
+    const resolver = vi.fn(() => Promise.resolve(domains.shift() ?? brandB));
+    const serverClient = new ServerClient({
+      domain: resolver,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enterpriseConnect: true,
+      discoveryCache: { ttl: 0 },
+      authorizationParams: { redirect_uri: '/callback' },
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+    });
+
+    const url = await serverClient.startEnterpriseLogin({ email: 'jane@acme.com' });
+
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(isFederatedSpy).toHaveBeenCalledWith(brandA, 'acme.com', expect.any(Object));
+    expect(url!.host).toBe(brandA);
+    isFederatedSpy.mockRestore();
+  });
+
+  test("completeInteractiveLogin exchanges the code against the transaction's domain", async () => {
+    // The resolver points at a domain with no mock handlers, so the exchange only succeeds
+    // when it uses the domain saved in the transaction (the default, fully-mocked `domain`).
+    const domainResolver = vi.fn().mockResolvedValue('unmocked.brand.com');
+    const transactionStore = {
+      get: vi.fn().mockResolvedValue({ codeVerifier: '<code_verifier>', domain }),
+      set: vi.fn(),
+      delete: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain: domainResolver,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enterpriseConnect: true,
+      transactionStore,
+    });
+
+    const result = await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+
+    expect(result.idTokenClaims).toBeDefined();
+    expect(result.user).toBeDefined();
+    expect(domainResolver).not.toHaveBeenCalled();
+    expect(transactionStore.delete).toHaveBeenCalled();
+  });
+
+  test('logout builds a federated logout URL on the domain resolved for the request', async () => {
+    useDiscoveryFor(brandA, brandB);
+    const serverClient = createClient();
+
+    const urlA = await serverClient.logout({ returnTo: '/logged-out' }, { host: 'brand-a.com' });
+    const urlB = await serverClient.logout({ returnTo: '/logged-out' }, { host: 'brand-b.com' });
+
+    expect(urlA.host).toBe(brandA);
+    expect(urlA.pathname).toBe('/logout');
+    expect(urlA.searchParams.get('federated')).toBe('');
+    expect(urlA.searchParams.get('post_logout_redirect_uri')).toBe('/logged-out');
+    expect(urlB.host).toBe(brandB);
+    expect(urlB.searchParams.get('federated')).toBe('');
+  });
+
+  test('authClient getter still throws (static-domain only)', () => {
+    const serverClient = createClient();
+
+    expect(() => serverClient.authClient).toThrowError(InvalidConfigurationError);
+  });
+});
+
+test('enterpriseConnect - should warn when offline_access scope is set', () => {
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+  new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    authorizationParams: { scope: 'openid offline_access' },
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+  });
+
+  expect(warnSpy).toHaveBeenCalledWith(
+    expect.stringContaining('offline_access')
+  );
+  warnSpy.mockRestore();
+});
+
+test('enterpriseConnect - should warn when static organization is set via options', () => {
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+  new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    organization: 'org_123',
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+  });
+
+  expect(warnSpy).toHaveBeenCalledWith(
+    expect.stringContaining('organization')
+  );
+  warnSpy.mockRestore();
+});
+
+test('enterpriseConnect - should warn when static organization is set via authorizationParams', () => {
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+  new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    authorizationParams: { organization: 'org_456' },
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+  });
+
+  expect(warnSpy).toHaveBeenCalledWith(
+    expect.stringContaining('organization')
+  );
+  warnSpy.mockRestore();
+});
+
+test('enterpriseConnect - blocked methods should throw EnterpriseConnectNotSupportedError', () => {
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+  });
+
+  const blockedMethods = [
+    'startLinkUser',
+    'completeLinkUser',
+    'startUnlinkUser',
+    'completeUnlinkUser',
+    'loginBackchannel',
+    'startPasswordless',
+    'completePasswordless',
+    'completePasswordlessMagicLink',
+    'getUser',
+    'getSession',
+    'getAccessToken',
+    'getAccessTokenForConnection',
+    'revokeRefreshToken',
+    'loginWithCustomTokenExchange',
+    'requestSessionTransferToken',
+    'buildSessionTransferRedirect',
+  ];
+
+  for (const method of blockedMethods) {
+    expect(() => (serverClient as unknown as Record<string, () => unknown>)[method]!()).toThrowError(EnterpriseConnectNotSupportedError);
+  }
+});
+
+test('enterpriseConnect - blocked getters should throw EnterpriseConnectNotSupportedError', () => {
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+  });
+
+  const blockedGetters = ['mfa', 'passkey', 'database'];
+
+  for (const getter of blockedGetters) {
+    expect(() => (serverClient as unknown as Record<string, unknown>)[getter]).toThrowError(EnterpriseConnectNotSupportedError);
+  }
+});
+
+test('enterpriseConnect - allowed getter authClient should not throw', () => {
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+  });
+
+  expect(() => serverClient.authClient).not.toThrow();
+  expect(serverClient.authClient).toBeInstanceOf(AuthClient);
+});
+
+test('enterpriseConnect - startInteractiveLogin should work in EC mode', async () => {
+  const mockTransactionStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    authorizationParams: { redirect_uri: '/callback' },
+    transactionStore: mockTransactionStore,
+  });
+
+  const url = await serverClient.startInteractiveLogin();
+
+  expect(url.host).toBe(domain);
+  expect(url.pathname).toBe('/authorize');
+  expect(url.searchParams.get('client_id')).toBe('<client_id>');
+  expect(url.searchParams.get('redirect_uri')).toBe('/callback');
+});
+
+test('enterpriseConnect - startEnterpriseLogin should return URL when domain is federated', async () => {
+  const isFederatedSpy = vi.spyOn(Auth0AuthJs, 'isFederatedDomain').mockResolvedValue(true);
+
+  const mockTransactionStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    authorizationParams: { redirect_uri: '/callback' },
+    transactionStore: mockTransactionStore,
+  });
+
+  const url = await serverClient.startEnterpriseLogin({ email: 'user@acme.com' });
+
+  expect(url).not.toBeNull();
+  expect(url!.searchParams.get('login_hint')).toBe('user@acme.com');
+  expect(isFederatedSpy).toHaveBeenCalledWith(domain, 'acme.com', expect.any(Object));
+
+  isFederatedSpy.mockRestore();
+});
+
+test('enterpriseConnect - startEnterpriseLogin should return null when domain is not federated', async () => {
+  const isFederatedSpy = vi.spyOn(Auth0AuthJs, 'isFederatedDomain').mockResolvedValue(false);
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    authorizationParams: { redirect_uri: '/callback' },
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+  });
+
+  const result = await serverClient.startEnterpriseLogin({ email: 'user@unknown.com' });
+
+  expect(result).toBeNull();
+  isFederatedSpy.mockRestore();
+});
+
+test('enterpriseConnect - startEnterpriseLogin should return null when email has no domain part', async () => {
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    authorizationParams: { redirect_uri: '/callback' },
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+  });
+
+  const result = await serverClient.startEnterpriseLogin({ email: 'nodomain' });
+
+  expect(result).toBeNull();
+});
+
+test('enterpriseConnect - startEnterpriseLogin should pass returnTo as appState', async () => {
+  const isFederatedSpy = vi.spyOn(Auth0AuthJs, 'isFederatedDomain').mockResolvedValue(true);
+
+  const mockTransactionStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    authorizationParams: { redirect_uri: '/callback' },
+    transactionStore: mockTransactionStore,
+  });
+
+  await serverClient.startEnterpriseLogin({ email: 'user@acme.com', returnTo: '/dashboard' });
+
+  expect(mockTransactionStore.set).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ appState: { returnTo: '/dashboard' } }),
+    false,
+    undefined
+  );
+
+  isFederatedSpy.mockRestore();
+});
+
+test('enterpriseConnect - completeInteractiveLogin should return idTokenClaims and user without writing stateStore', async () => {
+  const mockTransactionStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+  };
+  const nullStateStoreSpy = vi.spyOn(NullStateStore.prototype, 'set');
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    transactionStore: mockTransactionStore,
+  });
+
+  mockTransactionStore.get.mockResolvedValue({
+    codeVerifier: '<code_verifier>',
+    appState: { returnTo: '/home' },
+  });
+
+  const result = await serverClient.completeInteractiveLogin<{ returnTo: string }>(
+    new URL(`https://${domain}?code=123`)
+  );
+
+  expect(result.idTokenClaims).toBeDefined();
+  expect(result.user).toBeDefined();
+  expect(result.appState?.returnTo).toBe('/home');
+  expect(nullStateStoreSpy).not.toHaveBeenCalled();
+  nullStateStoreSpy.mockRestore();
+});
+
+test('enterpriseConnect - completeInteractiveLogin should delete the transaction', async () => {
+  const mockTransactionStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    transactionStore: mockTransactionStore,
+  });
+
+  mockTransactionStore.get.mockResolvedValue({
+    codeVerifier: '<code_verifier>',
+  });
+
+  await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+
+  expect(mockTransactionStore.delete).toHaveBeenCalled();
+});
+
+describe('enterpriseConnect - completeInteractiveLogin applies the session_expiry check', () => {
+  const iat = Math.floor(Date.now() / 1000);
+  let spies: { mockRestore: () => void }[] = [];
+
+  // The ceiling is also compared with the current time, so the clock is pinned to `iat` unless a test moves it.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(iat * 1000);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    spies.forEach((spy) => spy.mockRestore());
+    spies = [];
+  });
+
+  const setup = (claims: Record<string, unknown>) => {
+    const mockTransactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    mockTransactionStore.get.mockResolvedValue({ codeVerifier: '<code_verifier>', domain });
+
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enterpriseConnect: true,
+      transactionStore: mockTransactionStore,
+    });
+
+    const tokenResponse = new TokenResponse(
+      accessToken,
+      iat + 500,
+      '<id_token>',
+      undefined,
+      '<scope>',
+      asIdTokenClaims({ sub: 'user_123', iat, exp: iat + 500, ...claims })
+    );
+    const nullStateStoreSpy = vi.spyOn(NullStateStore.prototype, 'set');
+    spies.push(vi.spyOn(AuthClient.prototype, 'getTokenByCode').mockResolvedValue(tokenResponse), nullStateStoreSpy);
+
+    const login = () => serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+    return { login, mockTransactionStore, nullStateStoreSpy };
+  };
+
+  test.each([
+    ['there is no session_expiry', {}],
+    ['session_expiry is in the future', { session_expiry: iat + 3600 }],
+    ['session_expiry is just past the 30 second leeway', { session_expiry: iat + 31 }],
+    // An iat in milliseconds is not trusted; the check falls back to now, so it does not lock the user out.
+    ['iat is in milliseconds and session_expiry is in the future', { iat: iat * 1000, session_expiry: iat + 3600 }],
+  ])('returns the login when %s', async (_, claims) => {
+    const { login } = setup(claims);
+
+    const result = await login();
+
+    expect(result.user?.sub).toBe('user_123');
+  });
+
+  test.each([
+    ['at iat', iat],
+    ['before iat', iat - 60],
+    ['within the 30 second leeway', iat + 30],
+  ])('throws SessionExpiredError when session_expiry is %s, and saves nothing', async (_, sessionExpiry) => {
+    const { login, mockTransactionStore, nullStateStoreSpy } = setup({ session_expiry: sessionExpiry });
+
+    await expect(login()).rejects.toBeInstanceOf(SessionExpiredError);
+
+    // The spent transaction is deleted before the check, as on the other path.
+    expect(mockTransactionStore.delete).toHaveBeenCalled();
+    expect(nullStateStoreSpy).not.toHaveBeenCalled();
+  });
+
+  test('throws SessionExpiredError against iat even when the ceiling is still ahead of the clock', async () => {
+    // The ceiling is in the future for the clock, but within the leeway of iat: the session is born expired.
+    const { login, nullStateStoreSpy } = setup({ session_expiry: iat + 10 });
+    vi.setSystemTime((iat - 100) * 1000);
+
+    await expect(login()).rejects.toBeInstanceOf(SessionExpiredError);
+    expect(nullStateStoreSpy).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['after the ceiling', iat + 61],
+    ['within the 30 second leeway of the ceiling', iat + 31],
+  ])('throws SessionExpiredError when the login completes %s, and saves nothing', async (_, completedAt) => {
+    // The ceiling is 60 seconds after iat, so it passes the check against iat.
+    const { login, mockTransactionStore, nullStateStoreSpy } = setup({ session_expiry: iat + 60 });
+    vi.setSystemTime(completedAt * 1000);
+
+    await expect(login()).rejects.toBeInstanceOf(SessionExpiredError);
+
+    expect(mockTransactionStore.delete).toHaveBeenCalled();
+    expect(nullStateStoreSpy).not.toHaveBeenCalled();
+  });
+
+  test('returns the login when the ceiling is still ahead at completion', async () => {
+    const { login } = setup({ session_expiry: iat + 60 });
+    vi.setSystemTime((iat + 29) * 1000);
+
+    expect((await login()).sessionExpiresAt).toBe(iat + 60);
+  });
+
+  test('returns the ceiling as sessionExpiresAt, or undefined when there is none', async () => {
+    expect((await setup({ session_expiry: iat + 3600 }).login()).sessionExpiresAt).toBe(iat + 3600);
+    expect((await setup({}).login()).sessionExpiresAt).toBeUndefined();
+  });
+});
+
+describe('enterpriseConnect - completeInteractiveLogin returns the issued tokens', () => {
+  test.each([
+    ['the audience of the transaction', '<audience>', '<audience>'],
+    ['the default audience when the transaction has none', undefined, 'default'],
+  ])('returns the ID token and the token set under %s, and saves nothing', async (_, audience, expectedAudience) => {
+    const mockTransactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    mockTransactionStore.get.mockResolvedValue({ codeVerifier: '<code_verifier>', audience });
+    const nullStateStoreSpy = vi.spyOn(NullStateStore.prototype, 'set');
+
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enterpriseConnect: true,
+      transactionStore: mockTransactionStore,
+    });
+
+    try {
+      const result = await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+
+      expect(result.idToken).toEqual(expect.any(String));
+      expect(result.tokenSet).toEqual({
+        audience: expectedAudience,
+        accessToken,
+        scope: '<scope>',
+        expiresAt: expect.any(Number),
+      });
+      expect(nullStateStoreSpy).not.toHaveBeenCalled();
+    } finally {
+      nullStateStoreSpy.mockRestore();
+    }
+  });
+
+  test('does not return them outside Enterprise Connect mode, where they are stored', async () => {
+    const mockTransactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    mockTransactionStore.get.mockResolvedValue({ codeVerifier: '<code_verifier>' });
+    const mockStateStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() };
+
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: mockTransactionStore,
+      stateStore: mockStateStore,
+    });
+
+    const result = await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+
+    expect(result).not.toHaveProperty('idToken');
+    expect(result).not.toHaveProperty('tokenSet');
+    expect(result).not.toHaveProperty('sessionExpiresAt');
+    expect(mockStateStore.set).toHaveBeenCalled();
+  });
+});
+
+test('enterpriseConnect - logout should return URL with federated=true by default', async () => {
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+  });
+
+  const url = await serverClient.logout({ returnTo: '/logged-out' });
+
+  expect(url.host).toBe(domain);
+  expect(url.pathname).toBe('/logout');
+  expect(url.searchParams.get('post_logout_redirect_uri')).toBe('/logged-out');
+  expect(url.searchParams.get('federated')).toBe('');
+});
+
+test('enterpriseConnect - logout passes state to the logout URL and sends no hint', async () => {
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+  });
+
+  const url = await serverClient.logout({ returnTo: '/logged-out', state: '<state>' });
+
+  expect(url.pathname).toBe('/logout');
+  expect(url.searchParams.get('state')).toBe('<state>');
+  expect(url.searchParams.get('post_logout_redirect_uri')).toBe('/logged-out');
+  expect(url.searchParams.get('federated')).toBe('');
+  expect(url.searchParams.has('id_token_hint')).toBe(false);
+  expect(url.searchParams.has('logout_hint')).toBe(false);
+});
+
+test("enterpriseConnect - logout uses /v2/logout for strategy 'v2'", async () => {
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+  });
+
+  const url = await serverClient.logout({ returnTo: '/logged-out', state: '<state>', strategy: 'v2' });
+
+  expect(url.pathname).toBe('/v2/logout');
+  expect(url.searchParams.get('returnTo')).toBe('/logged-out');
+  expect(url.searchParams.has('state')).toBe(false);
+});
+
+test('enterpriseConnect - logout should respect federated=false override and warn', async () => {
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+  try {
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      enterpriseConnect: true,
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+    });
+
+    const url = await serverClient.logout({ returnTo: '/logged-out', federated: false });
+
+    expect(url.host).toBe(domain);
+    expect(url.searchParams.has('federated')).toBe(false);
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('federated=false'));
+  } finally {
+    warnSpy.mockRestore();
+  }
+});
+
+test('enterpriseConnect - logout should not call stateStore.delete', async () => {
+  const nullStateStoreSpy = vi.spyOn(NullStateStore.prototype, 'delete');
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+  });
+
+  await serverClient.logout({ returnTo: '/bye' });
+
+  expect(nullStateStoreSpy).not.toHaveBeenCalled();
+  nullStateStoreSpy.mockRestore();
+});
+
+test('enterpriseConnect - handleBackchannelLogout should no-op in EC mode', async () => {
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+  });
+
+  // Mock verifyLogoutToken so the test does not hit the network.
+  const verifySpy = vi
+    .spyOn(serverClient.authClient, 'verifyLogoutToken')
+    .mockResolvedValue({ sub: 'user_123', sid: 'sid_abc' });
+
+  // Should resolve — NullStateStore.deleteByLogoutToken is a no-op.
+  await expect(serverClient.handleBackchannelLogout('fake-token')).resolves.toBeUndefined();
+
+  verifySpy.mockRestore();
+});
+
+test('enterpriseConnect - startInteractiveLogin should strip offline_access from scope in EC mode', async () => {
+  const mockTransactionStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    authorizationParams: { redirect_uri: '/callback', scope: 'openid profile email offline_access' },
+    transactionStore: mockTransactionStore,
+  });
+
+  const url = await serverClient.startInteractiveLogin();
+
+  const scope = url.searchParams.get('scope') ?? '';
+  expect(scope).not.toContain('offline_access');
+  expect(scope).toContain('openid');
+});
+
+test('enterpriseConnect - customTokenExchange should work in EC mode', async () => {
+  const mockTransactionStore = {
+    get: vi.fn(),
+    set: vi.fn(),
+    delete: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    enterpriseConnect: true,
+    transactionStore: mockTransactionStore,
+  });
+
+  // customTokenExchange is allowed — it should not throw EnterpriseConnectNotSupportedError
+  // It will fail due to HTTP endpoint, but that confirms it's callable
+  await expect(
+    serverClient.customTokenExchange({
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      subject_token: '<token>',
+      subject_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+    } as unknown as never)
+  ).rejects.not.toThrowError(EnterpriseConnectNotSupportedError);
 });
 
 // ========== Section 5: fullResponse option — server-js GROUP-1 ==========
@@ -10396,5 +12687,2717 @@ describe('requestOptions parameter forwarding', () => {
     );
 
     spy.mockRestore();
+  });
+});
+
+describe('database-connection passwordless (session layer)', () => {
+  const PASSWORDLESS_GRANT = 'http://auth0.com/oauth/grant-type/passwordless/otp';
+  const challengeUrl = `https://${domain}/otp/challenge`;
+
+  let lastChallengeBody: Record<string, unknown> | null;
+  let lastOtpForm: URLSearchParams | null;
+  let challengeCount: number;
+
+  const newServerClient = (extra?: Record<string, unknown>) =>
+    new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      stateStore: new DefaultStateStore({ secret: '<secret>' }),
+      transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+      ...extra,
+    });
+
+  const mockStores = () => {
+    const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const stateStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() };
+    stateStore.get.mockResolvedValue(undefined);
+    return { transactionStore, stateStore };
+  };
+
+  // Capture the /otp/challenge request body; returns an opaque auth_session.
+  const captureChallenge = (authSession = '<auth_session>') =>
+    server.use(
+      http.post(challengeUrl, async ({ request }) => {
+        challengeCount += 1;
+        lastChallengeBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ auth_session: authSession });
+      })
+    );
+
+  // Capture the OTP grant form posted to the token endpoint.
+  const captureOtp = (
+    respond?: (form: URLSearchParams) => Response | Promise<Response>,
+    idTokenClaims?: Record<string, unknown>
+  ) =>
+    server.use(
+      http.post(mockOpenIdConfiguration.token_endpoint, async ({ request }) => {
+        const form = new URLSearchParams(await request.text());
+        if (form.get('grant_type') === PASSWORDLESS_GRANT) {
+          lastOtpForm = form;
+          if (respond) {
+            return respond(form);
+          }
+          return HttpResponse.json({
+            access_token: accessToken,
+            id_token: await generateToken(domain, 'user_123', '<client_id>', undefined, idTokenClaims),
+            expires_in: 86400,
+            token_type: 'Bearer',
+            scope: form.get('scope') ?? '<scope>',
+          });
+        }
+        return HttpResponse.json({ access_token: accessToken, expires_in: 60, token_type: 'Bearer' });
+      })
+    );
+
+  beforeEach(() => {
+    lastChallengeBody = null;
+    lastOtpForm = null;
+    challengeCount = 0;
+  });
+
+  test('challenge dispatches to email challenge and returns authSession (no session write)', async () => {
+    captureChallenge('sess-email');
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ stateStore });
+
+    const result = await serverClient.challengePasswordlessDbConnection({
+      email: 'user@example.com',
+      connection: 'my-db',
+    });
+
+    expect(challengeCount).toBe(1);
+    expect(lastChallengeBody).toMatchObject({ email: 'user@example.com', connection: 'my-db' });
+    expect(lastChallengeBody!).not.toHaveProperty('phone_number');
+    expect(result).toEqual({ authSession: 'sess-email' });
+    expect(stateStore.set).not.toHaveBeenCalled();
+  });
+
+  test('challenge dispatches to phone challenge when phoneNumber present', async () => {
+    captureChallenge('sess-phone');
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ stateStore });
+
+    const result = await serverClient.challengePasswordlessDbConnection({
+      phoneNumber: '+14155550100',
+      connection: 'my-db',
+    });
+
+    expect(lastChallengeBody).toMatchObject({ phone_number: '+14155550100', connection: 'my-db' });
+    expect(result).toEqual({ authSession: 'sess-phone' });
+    expect(stateStore.set).not.toHaveBeenCalled();
+  });
+
+  test('challenge uses the email path when phoneNumber is explicitly undefined', async () => {
+    captureChallenge('sess-email-undef');
+
+    const result = await newServerClient().challengePasswordlessDbConnection({
+      email: 'user@example.com',
+      connection: 'my-db',
+      phoneNumber: undefined,
+    } as never);
+
+    expect(lastChallengeBody).toMatchObject({ email: 'user@example.com', connection: 'my-db' });
+    expect(lastChallengeBody!).not.toHaveProperty('phone_number');
+    expect(result).toEqual({ authSession: 'sess-email-undef' });
+  });
+
+  test('exchange posts auth_session + otp and persists a fresh session', async () => {
+    const idToken = await generateToken(domain, 'user_123', '<client_id>');
+    captureOtp(() =>
+      HttpResponse.json({
+        access_token: accessToken,
+        id_token: idToken,
+        expires_in: 86400,
+        token_type: 'Bearer',
+        scope: 'openid profile email offline_access',
+      })
+    );
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ stateStore });
+
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(lastOtpForm!.get('grant_type')).toBe(PASSWORDLESS_GRANT);
+    expect(lastOtpForm!.get('auth_session')).toBe('<auth_session>');
+    expect(lastOtpForm!.get('otp')).toBe('123456');
+    // Fresh login regenerates the session (removeIfExists = true).
+    expect(stateStore.set).toHaveBeenCalledTimes(1);
+    expect(stateStore.set.mock.calls[0]![2]).toBe(true);
+
+    // The persisted session carries the user and the tokens the token endpoint returned.
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.user?.sub).toBe('user_123');
+    expect(persisted.idToken).toBe(idToken);
+    expect(persisted.domain).toBe(domain);
+    expect(persisted.tokenSets).toHaveLength(1);
+    expect(persisted.tokenSets[0]).toMatchObject({ accessToken, scope: 'openid profile email offline_access' });
+  });
+
+  test('exchange adds openid to a caller scope that lacks it', async () => {
+    captureOtp();
+    await newServerClient().completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      scope: 'profile email',
+    });
+
+    expect(lastOtpForm!.get('scope')).toBe('openid profile email');
+  });
+
+  test('exchange keeps openid as given and does not duplicate it', async () => {
+    captureOtp();
+    await newServerClient().completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      scope: 'profile openid',
+    });
+
+    expect(lastOtpForm!.get('scope')).toBe('profile openid');
+  });
+
+  test('exchange without a scope requests the default scopes including openid', async () => {
+    captureOtp();
+    await newServerClient().completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(lastOtpForm!.get('scope')).toBe('openid profile email offline_access');
+  });
+
+  test('fullResponse exchange also adds openid', async () => {
+    captureOtp();
+    await newServerClient().completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      scope: 'profile',
+      fullResponse: true,
+    });
+
+    expect(lastOtpForm!.get('scope')).toBe('openid profile');
+  });
+
+  test('session-expiry ceiling is stamped when the tenant configures a policy', async () => {
+    const iat = Math.floor(Date.now() / 1000);
+    const sessionExpiry = iat + 3600;
+    captureOtp(undefined, { sub: 'user_123', session_expiry: sessionExpiry });
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ stateStore });
+
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.sessionExpiresAt).toBe(sessionExpiry);
+  });
+
+  test('session is stored under options.audience when given', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ stateStore });
+
+    await serverClient.completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      audience: 'https://api.b',
+    });
+
+    expect(lastOtpForm!.get('audience')).toBe('https://api.b');
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.tokenSets.map((t) => t.audience)).toEqual(['https://api.b']);
+  });
+
+  test('the client-level audience is sent and stored when options.audience is absent', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({
+      stateStore,
+      authorizationParams: { audience: 'https://api.default' },
+    });
+
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(lastOtpForm!.get('audience')).toBe('https://api.default');
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.tokenSets.map((t) => t.audience)).toEqual(['https://api.default']);
+  });
+
+  test('options.audience wins over the client-level audience, for the request and the stored session', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({
+      stateStore,
+      authorizationParams: { audience: 'https://api.default' },
+    });
+
+    await serverClient.completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      audience: 'https://api.b',
+    });
+
+    expect(lastOtpForm!.get('audience')).toBe('https://api.b');
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.tokenSets.map((t) => t.audience)).toEqual(['https://api.b']);
+  });
+
+  test('with no audience anywhere, none is sent and the session is labelled default', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ stateStore });
+
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(lastOtpForm!.has('audience')).toBe(false);
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.tokenSets.map((t) => t.audience)).toEqual(['default']);
+  });
+
+  test('fullResponse sends the client-level audience too', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({
+      stateStore,
+      authorizationParams: { audience: 'https://api.default' },
+    });
+
+    await serverClient.completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      fullResponse: true,
+    });
+
+    expect(lastOtpForm!.get('audience')).toBe('https://api.default');
+  });
+
+  test('mfa_required propagates as PasswordlessDbGetTokenError with cause.mfa_token', async () => {
+    captureOtp(() =>
+      HttpResponse.json({ error: 'mfa_required', error_description: 'MFA required', mfa_token: 'mt-db' }, { status: 403 })
+    );
+
+    const error = await newServerClient()
+      .completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' })
+      .catch((e) => e);
+
+    expect(error).toBeInstanceOf(Auth0AuthJs.PasswordlessDbGetTokenError);
+    expect(Auth0AuthJs.isMfaRequiredError(error)).toBe(true);
+    if (Auth0AuthJs.isMfaRequiredError(error)) {
+      expect(error.cause.mfa_token).toBe('mt-db');
+    }
+  });
+
+  test('fullResponse returns the raw Response alongside the result', async () => {
+    captureOtp();
+    const result = await newServerClient().completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      fullResponse: true,
+    });
+
+    expect(result).toHaveProperty('data');
+    expect(result).toHaveProperty('response');
+    expect((result as { response: Response }).response).toBeInstanceOf(Response);
+  });
+
+  test('resolver mode — both methods resolve the domain via storeOptions', async () => {
+    captureChallenge('sess-mcd');
+    captureOtp();
+    const domainResolver = vi.fn().mockResolvedValue(domain);
+    const serverClient = newServerClient({ domain: domainResolver });
+
+    const challenge = await serverClient.challengePasswordlessDbConnection(
+      { email: 'user@example.com', connection: 'my-db' },
+      { ctx: 1 } as never
+    );
+    expect(challenge).toEqual({ authSession: 'sess-mcd' });
+
+    await serverClient.completePasswordlessDbConnection(
+      { authSession: 'sess-mcd', otp: '123456' },
+      { ctx: 1 } as never
+    );
+
+    // Each method must hand the caller's storeOptions to the resolver, not `undefined`.
+    expect(domainResolver).toHaveBeenCalledTimes(2);
+    expect(domainResolver).toHaveBeenNthCalledWith(1, { ctx: 1 });
+    expect(domainResolver).toHaveBeenNthCalledWith(2, { ctx: 1 });
+    expect(lastOtpForm!.get('auth_session')).toBe('sess-mcd');
+  });
+
+  test('exchange without a scope uses the client authorizationParams.scope, with openid ensured', async () => {
+    captureOtp();
+    await newServerClient({
+      authorizationParams: { scope: 'profile read:messages' },
+    }).completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(lastOtpForm!.get('scope')).toBe('openid profile read:messages');
+  });
+
+  test('exchange prefers options.scope over the client authorizationParams.scope', async () => {
+    captureOtp();
+    await newServerClient({
+      authorizationParams: { scope: 'profile read:messages' },
+    }).completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456', scope: 'openid email' });
+
+    expect(lastOtpForm!.get('scope')).toBe('openid email');
+  });
+
+  test('exchange stores the token with the scope it was requested with', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    await newServerClient({
+      stateStore,
+      authorizationParams: { scope: 'openid read:messages' },
+    }).completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.tokenSets[0]!.scope).toBe('openid read:messages');
+  });
+
+  test('challengePasswordlessDbConnection - should forward requestOptions to challengeWithEmail', async () => {
+    captureChallenge();
+    const serverClient = newServerClient();
+    const requestOptions = { headers: { 'X-Custom': 'value' } };
+    const spy = vi.spyOn(serverClient.authClient.passwordless, 'challengeWithEmail');
+
+    await serverClient.challengePasswordlessDbConnection(
+      { email: 'user@example.com', connection: 'my-db' },
+      undefined,
+      requestOptions
+    );
+
+    expect(spy).toHaveBeenCalledWith(expect.any(Object), requestOptions);
+    spy.mockRestore();
+  });
+
+  test('challengePasswordlessDbConnection - should forward requestOptions to challengeWithPhoneNumber', async () => {
+    captureChallenge();
+    const serverClient = newServerClient();
+    const requestOptions = { signal: new AbortController().signal };
+    const spy = vi.spyOn(serverClient.authClient.passwordless, 'challengeWithPhoneNumber');
+
+    await serverClient.challengePasswordlessDbConnection(
+      { phoneNumber: '+14155550100', connection: 'my-db' },
+      undefined,
+      requestOptions
+    );
+
+    expect(spy).toHaveBeenCalledWith(expect.any(Object), requestOptions);
+    spy.mockRestore();
+  });
+
+  test('completePasswordlessDbConnection - should forward requestOptions to getTokenByPasswordlessDbConnection', async () => {
+    captureOtp();
+    const serverClient = newServerClient();
+    const requestOptions = { headers: { 'X-Custom': 'value' } };
+    const spy = vi.spyOn(serverClient.authClient.passwordless, 'getTokenByPasswordlessDbConnection');
+
+    await serverClient.completePasswordlessDbConnection(
+      { authSession: '<auth_session>', otp: '123456' },
+      undefined,
+      requestOptions
+    );
+
+    expect(spy).toHaveBeenCalledWith(expect.any(Object), requestOptions);
+    spy.mockRestore();
+  });
+
+  test('completePasswordlessDbConnection - should forward requestOptions on the fullResponse path', async () => {
+    captureOtp();
+    const serverClient = newServerClient();
+    const requestOptions = { signal: new AbortController().signal };
+    const spy = vi.spyOn(serverClient.authClient.passwordless, 'getTokenByPasswordlessDbConnection');
+
+    await serverClient.completePasswordlessDbConnection(
+      { authSession: '<auth_session>', otp: '123456', fullResponse: true },
+      undefined,
+      requestOptions
+    );
+
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ fullResponse: true }), requestOptions);
+    spy.mockRestore();
+  });
+
+  test('completePasswordlessDbConnection - passes storeOptions to the state store', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const storeOptions = { ctx: 1 } as never;
+
+    await newServerClient({ stateStore }).completePasswordlessDbConnection(
+      { authSession: '<auth_session>', otp: '123456' },
+      storeOptions
+    );
+
+    expect(stateStore.get).toHaveBeenCalledWith(expect.any(String), storeOptions);
+    expect(stateStore.set).toHaveBeenCalledWith(expect.any(String), expect.any(Object), true, storeOptions);
+  });
+});
+
+describe('anonymous session clearing', () => {
+  const anonymousSessionIdentifier = '__a0_anon';
+
+  const seedAnonymousSession = (store: AnonymousStore) =>
+    store.set(anonymousSessionIdentifier, {
+      sessionToken: '<anon_session_token>',
+      sub: 'anon@2f1c1b7e',
+      createdAt: Math.floor(Date.now() / 1000),
+      tokenSets: [],
+      domain,
+    });
+
+  /** An anonymous store whose `delete` always fails, to prove the cleanup is best-effort. */
+  const brokenAnonymousStore = (): AnonymousStore => ({
+    get: vi.fn().mockResolvedValue(undefined),
+    set: vi.fn(),
+    delete: vi.fn().mockRejectedValue(new Error('anonymous store is down')),
+  });
+
+  const newServerClient = (
+    options: {
+      anonymousStore?: AnonymousStore;
+      clearAnonymousSessionOnLogin?: boolean;
+      transactionStore?: TransactionStore;
+      stateStore?: StateStore;
+      domain?: string | (() => Promise<string>);
+    } = {}
+  ) =>
+    new ServerClient({
+      domain: options.domain ?? domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: options.transactionStore ?? new DefaultTransactionStore({ secret: '<secret>' }),
+      stateStore: options.stateStore ?? new DefaultStateStore({ secret: '<secret>' }),
+      ...(options.anonymousStore && { anonymousStore: options.anonymousStore }),
+      ...(options.clearAnonymousSessionOnLogin !== undefined && {
+        clearAnonymousSessionOnLogin: options.clearAnonymousSessionOnLogin,
+      }),
+    });
+
+  const transactionStoreWithCode = () => ({
+    get: vi.fn().mockResolvedValue({ codeVerifier: '<code_verifier>' }),
+    set: vi.fn(),
+    delete: vi.fn(),
+  });
+
+  test('completeInteractiveLogin - clears the anonymous session', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore, transactionStore: transactionStoreWithCode() });
+
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+
+    expect(await serverClient.getUser()).toBeDefined();
+    expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('completeInteractiveLogin - keeps the anonymous session when clearAnonymousSessionOnLogin is false', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({
+      anonymousStore,
+      clearAnonymousSessionOnLogin: false,
+      transactionStore: transactionStoreWithCode(),
+    });
+
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+
+    expect(await serverClient.getUser()).toBeDefined();
+    // The application owns the cleanup now, so the session is still readable after login.
+    expect((await serverClient.anonymous.getSession())?.sub).toBe('anon@2f1c1b7e');
+  });
+
+  test('completeInteractiveLogin - a failing anonymous store does not fail the login', async () => {
+    const anonymousStore = brokenAnonymousStore();
+    const serverClient = newServerClient({ anonymousStore, transactionStore: transactionStoreWithCode() });
+
+    await expect(serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`))).resolves.toBeDefined();
+
+    expect(anonymousStore.delete).toHaveBeenCalled();
+    // The user session was written before the cleanup ran, so the login stands.
+    expect(await serverClient.getUser()).toBeDefined();
+  });
+
+  test('completeInteractiveLogin - forwards storeOptions to the anonymous store', async () => {
+    const anonymousStore = brokenAnonymousStore();
+    anonymousStore.delete = vi.fn();
+    const storeOptions = { request: '<request>' } as never;
+    const serverClient = newServerClient({ anonymousStore, transactionStore: transactionStoreWithCode() });
+
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`), storeOptions);
+
+    expect(anonymousStore.delete).toHaveBeenCalledWith(anonymousSessionIdentifier, storeOptions);
+  });
+
+  test('loginBackchannel - clears the anonymous session', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore });
+
+    await serverClient.loginBackchannel({ loginHint: { sub: '<sub>' }, bindingMessage: '<binding_message>' });
+
+    expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('loginWithCustomTokenExchange - clears the anonymous session', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore });
+
+    await serverClient.loginWithCustomTokenExchange({
+      subjectToken: 'external-token-123',
+      subjectTokenType: 'urn:acme:legacy-token',
+    });
+
+    expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('completePasswordless - clears the anonymous session', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore });
+
+    await serverClient.completePasswordless({
+      connection: 'email',
+      email: 'user@example.com',
+      verificationCode: '123456',
+    });
+
+    expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('completePasswordlessDbConnection - clears the anonymous session', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore });
+
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(await serverClient.getUser()).toBeDefined();
+    expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('completePasswordlessDbConnection - keeps the anonymous session when clearAnonymousSessionOnLogin is false', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore, clearAnonymousSessionOnLogin: false });
+
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(await serverClient.getUser()).toBeDefined();
+    expect((await serverClient.anonymous.getSession())?.sub).toBe('anon@2f1c1b7e');
+  });
+
+  test('completePasswordlessDbConnection - a failing anonymous store does not fail the login', async () => {
+    const anonymousStore = brokenAnonymousStore();
+    const serverClient = newServerClient({ anonymousStore });
+
+    await expect(
+      serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' })
+    ).resolves.toBeDefined();
+
+    expect(anonymousStore.delete).toHaveBeenCalled();
+    expect(await serverClient.getUser()).toBeDefined();
+  });
+
+  test('completePasswordlessMagicLink - clears the anonymous session', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const transactionStore = { get: vi.fn().mockResolvedValue({ state: 's1', domain }), set: vi.fn(), delete: vi.fn() };
+    const serverClient = newServerClient({ anonymousStore, transactionStore });
+
+    await serverClient.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=s1`));
+
+    expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('passkey.getToken - clears the anonymous session', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore });
+
+    await serverClient.passkey.getToken({
+      authSession: 'auth_session_challenge_123',
+      credential: fakePasskeyCredential,
+    });
+
+    expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('passkey.getToken - keeps the anonymous session when clearAnonymousSessionOnLogin is false', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore, clearAnonymousSessionOnLogin: false });
+
+    await serverClient.passkey.getToken({
+      authSession: 'auth_session_challenge_123',
+      credential: fakePasskeyCredential,
+    });
+
+    expect((await serverClient.anonymous.getSession())?.sub).toBe('anon@2f1c1b7e');
+  });
+
+  test('passkey.getToken - a failing anonymous store does not fail the login', async () => {
+    const anonymousStore = brokenAnonymousStore();
+    const serverClient = newServerClient({ anonymousStore });
+
+    await expect(
+      serverClient.passkey.getToken({ authSession: 'auth_session_challenge_123', credential: fakePasskeyCredential })
+    ).resolves.toBeDefined();
+    expect(await serverClient.getUser()).toBeDefined();
+  });
+
+  test('passkey.getToken - does not clear the anonymous session when the exchange fails', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    server.use(
+      http.post(mockOpenIdConfiguration.token_endpoint, () =>
+        HttpResponse.json({ error: '<error_code>', error_description: '<error_description>' }, { status: 400 })
+      )
+    );
+    const serverClient = newServerClient({ anonymousStore });
+
+    await expect(
+      serverClient.passkey.getToken({ authSession: 'auth_session_challenge_123', credential: fakePasskeyCredential })
+    ).rejects.toThrow();
+
+    // No user session was established, so the visitor is still anonymous.
+    expect((await anonymousStore.get(anonymousSessionIdentifier))?.sessionToken).toBe('<anon_session_token>');
+  });
+
+  test('logout - clears the anonymous session along with the user session', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore, transactionStore: transactionStoreWithCode() });
+
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`), undefined);
+    await seedAnonymousSession(anonymousStore);
+
+    await serverClient.logout({ returnTo: '/test_redirect_uri' });
+
+    expect(await serverClient.getUser()).toBeUndefined();
+    expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('logout - clears the anonymous session when there is no user session', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore });
+
+    const url = await serverClient.logout({ returnTo: '/test_redirect_uri' });
+
+    expect(url.host).toBe(domain);
+    expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('logout - clears the anonymous session even when clearAnonymousSessionOnLogin is false', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore, clearAnonymousSessionOnLogin: false });
+
+    await serverClient.logout({ returnTo: '/test_redirect_uri' });
+
+    expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('logout - a failing anonymous store does not block the logout redirect', async () => {
+    const anonymousStore = brokenAnonymousStore();
+    const serverClient = newServerClient({ anonymousStore });
+
+    const url = await serverClient.logout({ returnTo: '/test_redirect_uri' });
+
+    expect(url.pathname).toBe('/logout');
+    expect(anonymousStore.delete).toHaveBeenCalled();
+  });
+
+  test('logout - clears the anonymous session when domains match in resolver mode', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const stateStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() };
+    stateStore.get.mockResolvedValue({
+      user: { sub: '<sub>' },
+      idToken: '<id_token>',
+      refreshToken: undefined,
+      tokenSets: [],
+      domain,
+      internal: { sid: '<sid>', createdAt: Date.now() },
+    } satisfies StateData);
+    const serverClient = newServerClient({ anonymousStore, stateStore, domain: async () => domain });
+
+    await serverClient.logout({ returnTo: '/test_redirect_uri' });
+
+    expect(stateStore.delete).toHaveBeenCalled();
+    expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('logout - keeps everything when the stored session belongs to another domain (resolver mode)', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    server.use(
+      http.get('https://other.local/.well-known/openid-configuration', () =>
+        HttpResponse.json({
+          issuer: 'https://other.local/',
+          authorization_endpoint: 'https://other.local/authorize',
+          token_endpoint: 'https://other.local/custom/token',
+          end_session_endpoint: 'https://other.local/logout',
+        })
+      )
+    );
+    const stateStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() };
+    stateStore.get.mockResolvedValue({
+      user: { sub: '<sub>' },
+      idToken: '<id_token>',
+      refreshToken: undefined,
+      tokenSets: [],
+      domain,
+      internal: { sid: '<sid>', createdAt: Date.now() },
+    } satisfies StateData);
+    const serverClient = newServerClient({ anonymousStore, stateStore, domain: async () => 'other.local' });
+
+    await serverClient.logout({ returnTo: '/test_redirect_uri' });
+
+    // The state store is left alone for another tenant's session; the anonymous store follows it.
+    expect(stateStore.delete).not.toHaveBeenCalled();
+    expect((await anonymousStore.get(anonymousSessionIdentifier))?.sessionToken).toBe('<anon_session_token>');
+  });
+
+  test('login and logout work unchanged when no anonymousStore is configured', async () => {
+    const serverClient = newServerClient({ transactionStore: transactionStoreWithCode() });
+
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+    expect(await serverClient.getUser()).toBeDefined();
+
+    await serverClient.logout({ returnTo: '/test_redirect_uri' });
+    expect(await serverClient.getUser()).toBeUndefined();
+  });
+
+  // ─── startInteractiveLogin: transfer ticket ───────────────────────────────
+
+  test('startInteractiveLogin - appends anon_transfer_token to authorize URL when anonymous session is active', async () => {
+    server.use(
+      http.post(`https://${domain}/anonymous/token`, () =>
+        HttpResponse.json({ anon_transfer_token: 'test-ticket-jwe', token_type: 'N_A', expires_in: 30 })
+      )
+    );
+
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore });
+
+    const url = await serverClient.startInteractiveLogin({
+      authorizationParams: { redirect_uri: `https://${domain}/callback` },
+    });
+
+    expect(url.searchParams.get('anon_transfer_token')).toBe('test-ticket-jwe');
+  });
+
+  test('startInteractiveLogin - no anon_transfer_token when anonymous store is empty', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    // store is empty — no session seeded
+    const serverClient = newServerClient({ anonymousStore });
+
+    const url = await serverClient.startInteractiveLogin({
+      authorizationParams: { redirect_uri: `https://${domain}/callback` },
+    });
+
+    expect(url.searchParams.has('anon_transfer_token')).toBe(false);
+  });
+
+  test('startInteractiveLogin - no anon_transfer_token when no anonymousStore configured', async () => {
+    const serverClient = newServerClient();
+
+    const url = await serverClient.startInteractiveLogin({
+      authorizationParams: { redirect_uri: `https://${domain}/callback` },
+    });
+
+    expect(url.searchParams.has('anon_transfer_token')).toBe(false);
+  });
+
+  test('startInteractiveLogin - login proceeds without anon_transfer_token when mintTransferToken fails (fail-open)', async () => {
+    server.use(
+      http.post(`https://${domain}/anonymous/token`, () =>
+        HttpResponse.json({ error: 'server_error', error_description: 'oops' }, { status: 500 })
+      )
+    );
+
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore });
+
+    const url = await serverClient.startInteractiveLogin({
+      authorizationParams: { redirect_uri: `https://${domain}/callback` },
+    });
+
+    // login URL is still returned; transfer ticket failure is silent
+    expect(url).toBeDefined();
+    expect(url.searchParams.has('anon_transfer_token')).toBe(false);
+  });
+
+  test('startInteractiveLogin - sends session_token and correct audience to /anonymous/token', async () => {
+    let capturedBody: Record<string, unknown> = {};
+    server.use(
+      http.post(`https://${domain}/anonymous/token`, async ({ request }) => {
+        capturedBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ anon_transfer_token: 'test-ticket-jwe', token_type: 'N_A', expires_in: 30 });
+      })
+    );
+
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore });
+
+    await serverClient.startInteractiveLogin({
+      authorizationParams: { redirect_uri: `https://${domain}/callback` },
+    });
+
+    expect(capturedBody.session_token).toBe('<anon_session_token>');
+    expect(capturedBody.audience).toBe('urn:auth0:anon_transfer');
+  });
+});
+describe('allowInsecureRequests and keepDomainPath', () => {
+  const secret = '<secret>';
+
+  /** Mocks an authorization server; returns the URLs it was called on. */
+  const useAuthorizationServer = (origin: string, issuer: string, discoveryUrl: string) => {
+    const calls: string[] = [];
+    server.use(
+      http.get(discoveryUrl, ({ request }) => {
+        calls.push(`GET ${request.url}`);
+        return HttpResponse.json({
+          issuer,
+          authorization_endpoint: `${origin}/authorize`,
+          token_endpoint: `${origin}/oauth/token`,
+          jwks_uri: `${origin}/.well-known/jwks.json`,
+        });
+      }),
+      http.post(`${origin}/oauth/token`, ({ request }) => {
+        calls.push(`POST ${request.url}`);
+        return HttpResponse.json({ access_token: '<access_token_new>', token_type: 'Bearer', expires_in: 3600 });
+      })
+    );
+    return calls;
+  };
+
+  const session = (sessionDomain: string): StateData => ({
+    user: { sub: 'user_123' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets: [],
+    domain: sessionDomain,
+    internal: { sid: '<sid>', createdAt: Math.floor(Date.now() / 1000) },
+  });
+
+  const stateStoreWith = (stored?: StateData) => ({
+    get: vi.fn().mockResolvedValue(stored),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  });
+
+  const newClient = (options: Partial<ConstructorParameters<typeof ServerClient>[0]>) =>
+    new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      stateStore: new DefaultStateStore({ secret }),
+      transactionStore: new DefaultTransactionStore({ secret }),
+      authorizationParams: { redirect_uri: 'http://localhost:4000/callback' },
+      ...options,
+    });
+
+  test('an http domain with allowInsecureRequests uses http for discovery, the token endpoint and logout', async () => {
+    const origin = 'http://localhost:3999';
+    const calls = useAuthorizationServer(origin, `${origin}/`, `${origin}/.well-known/openid-configuration`);
+    const serverClient = newClient({
+      domain: origin,
+      allowInsecureRequests: true,
+      stateStore: stateStoreWith(session('localhost:3999')),
+    });
+
+    const loginUrl = await serverClient.startInteractiveLogin();
+    const tokenSet = await serverClient.getAccessToken();
+    const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:4000' });
+
+    expect(loginUrl.origin).toBe(origin);
+    expect(tokenSet.accessToken).toBe('<access_token_new>');
+    expect(logoutUrl.origin + logoutUrl.pathname).toBe(`${origin}/v2/logout`);
+    expect(calls).toEqual([`GET ${origin}/.well-known/openid-configuration`, `POST ${origin}/oauth/token`]);
+  });
+
+  test('an http domain without allowInsecureRequests still uses https, as before', async () => {
+    const calls = useAuthorizationServer(
+      'https://localhost:3999',
+      'https://localhost:3999/',
+      'https://localhost:3999/.well-known/openid-configuration'
+    );
+
+    const loginUrl = await newClient({ domain: 'http://localhost:3999' }).startInteractiveLogin();
+
+    expect(loginUrl.origin).toBe('https://localhost:3999');
+    expect(calls).toEqual(['GET https://localhost:3999/.well-known/openid-configuration']);
+  });
+
+  /** Mocks discovery over https that lists `http` endpoints; returns the URLs it was called on. */
+  const useMixedServer = (host: string) => {
+    const calls: string[] = [];
+    server.use(
+      http.get(`https://${host}/.well-known/openid-configuration`, ({ request }) => {
+        calls.push(`GET ${request.url}`);
+        return HttpResponse.json({
+          issuer: `https://${host}/`,
+          authorization_endpoint: `http://${host}/authorize`,
+          token_endpoint: `http://${host}/oauth/token`,
+          jwks_uri: `https://${host}/.well-known/jwks.json`,
+        });
+      }),
+      http.post(`http://${host}/oauth/token`, ({ request }) => {
+        calls.push(`POST ${request.url}`);
+        return HttpResponse.json({ access_token: '<access_token_new>', token_type: 'Bearer', expires_in: 3600 });
+      })
+    );
+    return calls;
+  };
+
+  /** The URL of the first request a login makes (the discovery request), answered with a 404. */
+  const firstRequestOfLogin = async (options: Partial<ConstructorParameters<typeof ServerClient>[0]>) => {
+    const urls: string[] = [];
+    server.use(
+      http.get(/.*/, ({ request }) => {
+        urls.push(request.url);
+        return new HttpResponse(null, { status: 404 });
+      })
+    );
+    await newClient({ discoveryCache: { ttl: 0 }, ...options })
+      .startInteractiveLogin()
+      .catch(() => undefined);
+    return urls[0];
+  };
+
+  test('a domain resolver never allows http endpoints from the discovery document, even with allowInsecureRequests', async () => {
+    const calls = useMixedServer('mixed-resolver.test');
+    const serverClient = newClient({
+      domain: () => 'mixed-resolver.test',
+      allowInsecureRequests: true,
+      stateStore: stateStoreWith(session('mixed-resolver.test')),
+    });
+
+    await expect(serverClient.getAccessToken()).rejects.toBeInstanceOf(Auth0AuthJs.TokenByRefreshTokenError);
+    expect(calls).toEqual(['GET https://mixed-resolver.test/.well-known/openid-configuration']);
+  });
+
+  test('a domain resolver uses https even for an http URL, with allowInsecureRequests', async () => {
+    const calls = useAuthorizationServer(
+      'https://localhost:3998',
+      'https://localhost:3998/',
+      'https://localhost:3998/.well-known/openid-configuration'
+    );
+
+    const loginUrl = await newClient({
+      domain: () => 'http://localhost:3998',
+      allowInsecureRequests: true,
+    }).startInteractiveLogin();
+
+    expect(loginUrl.origin).toBe('https://localhost:3998');
+    expect(calls).toEqual(['GET https://localhost:3998/.well-known/openid-configuration']);
+  });
+
+  test('a static https domain with allowInsecureRequests uses http endpoints from the discovery document', async () => {
+    const calls = useMixedServer('mixed-static-on.test');
+    const serverClient = newClient({
+      domain: 'mixed-static-on.test',
+      allowInsecureRequests: true,
+      stateStore: stateStoreWith(session('mixed-static-on.test')),
+    });
+
+    const loginUrl = await serverClient.startInteractiveLogin();
+    const tokenSet = await serverClient.getAccessToken();
+
+    expect(loginUrl.origin).toBe('http://mixed-static-on.test');
+    expect(tokenSet.accessToken).toBe('<access_token_new>');
+    expect(calls).toEqual([
+      'GET https://mixed-static-on.test/.well-known/openid-configuration',
+      'POST http://mixed-static-on.test/oauth/token',
+    ]);
+  });
+
+  test('a static https domain without allowInsecureRequests refuses http endpoints from the discovery document', async () => {
+    const calls = useMixedServer('mixed-static-off.test');
+    const serverClient = newClient({
+      domain: 'mixed-static-off.test',
+      stateStore: stateStoreWith(session('mixed-static-off.test')),
+    });
+
+    await expect(serverClient.getAccessToken()).rejects.toBeInstanceOf(Auth0AuthJs.TokenByRefreshTokenError);
+    expect(calls).toEqual(['GET https://mixed-static-off.test/.well-known/openid-configuration']);
+  });
+
+  test('a domain resolver refuses backchannel logout when jwks_uri uses http, without fetching it', async () => {
+    const host = 'jwks-http.test';
+    const jwksFetches: string[] = [];
+    server.use(
+      http.get(`https://${host}/.well-known/openid-configuration`, () =>
+        HttpResponse.json({
+          issuer: `https://${host}/`,
+          authorization_endpoint: `https://${host}/authorize`,
+          token_endpoint: `https://${host}/oauth/token`,
+          jwks_uri: `http://${host}/.well-known/jwks.json`,
+        })
+      ),
+      http.get(`http://${host}/.well-known/jwks.json`, ({ request }) => {
+        jwksFetches.push(request.url);
+        return HttpResponse.json({ keys: jwks });
+      })
+    );
+    const stateStore = stateStoreWith();
+    const logoutToken = await generateToken(host, 'user_123', '<client_id>', undefined, {
+      sid: '<sid>',
+      events: { 'http://schemas.openid.net/event/backchannel-logout': {} },
+    });
+
+    await expect(
+      newClient({ domain: () => host, allowInsecureRequests: true, stateStore }).handleBackchannelLogout(logoutToken)
+    ).rejects.toBeInstanceOf(Auth0AuthJs.VerifyLogoutTokenError);
+    expect(jwksFetches).toEqual([]);
+    expect(stateStore.deleteByLogoutToken).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['static', (value: string) => value],
+    ['resolver', (value: string) => () => value],
+  ] as const)('a %s host that starts with "http" is a host, not a URL', async (_mode, toDomain) => {
+    for (const host of ['httpbin.example.com', 'https-login.example.com']) {
+      expect(await firstRequestOfLogin({ domain: toDomain(host) })).toBe(
+        `https://${host}/.well-known/openid-configuration`
+      );
+    }
+  });
+
+  test('an upper-case scheme is recognised, and the host is lower-cased', async () => {
+    expect(await firstRequestOfLogin({ domain: 'HTTPS://Tenant.example.com' })).toBe(
+      'https://tenant.example.com/.well-known/openid-configuration'
+    );
+    expect(await firstRequestOfLogin({ domain: 'HTTP://localhost:3997', allowInsecureRequests: true })).toBe(
+      'http://localhost:3997/.well-known/openid-configuration'
+    );
+  });
+
+  test('a bare host with a port and a path keeps both with keepDomainPath', async () => {
+    expect(await firstRequestOfLogin({ domain: 'host.example.com:8443/oauth2/a', keepDomainPath: true })).toBe(
+      'https://host.example.com:8443/oauth2/a/.well-known/openid-configuration'
+    );
+  });
+
+  test('the query, fragment and credentials of a domain URL are dropped, as before', async () => {
+    const value = 'https://user:pass@strip.example.com/?x=1#frag';
+    const expected = 'https://strip.example.com/.well-known/openid-configuration';
+
+    expect(await firstRequestOfLogin({ domain: value })).toBe(expected);
+    expect(await firstRequestOfLogin({ domain: () => value })).toBe(expected);
+  });
+
+  test('with keepDomainPath, a static /.well-known/ metadata URL is refused by the constructor', () => {
+    const metadataUrl = 'https://myorg.okta.test/oauth2/default/.well-known/openid-configuration';
+
+    expect(() => newClient({ domain: metadataUrl, keepDomainPath: true })).toThrow(Auth0AuthJs.DomainValidationError);
+  });
+
+  test('keepDomainPath discovers a path issuer under its path and stores the path in the domain', async () => {
+    const issuer = 'https://myorg.okta.test/oauth2/default';
+    const calls = useAuthorizationServer('https://myorg.okta.test', issuer, `${issuer}/.well-known/openid-configuration`);
+    const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+
+    const loginUrl = await newClient({ domain: issuer, keepDomainPath: true, transactionStore }).startInteractiveLogin();
+
+    expect(loginUrl.origin + loginUrl.pathname).toBe('https://myorg.okta.test/authorize');
+    expect(calls).toEqual([`GET ${issuer}/.well-known/openid-configuration`]);
+    expect(transactionStore.set.mock.calls[0]![1].domain).toBe('myorg.okta.test/oauth2/default');
+  });
+
+  test('with keepDomainPath, a session of another issuer on the same host is not served', async () => {
+    const stored = session('myorg.okta.test/oauth2/a');
+
+    const sameIssuer = newClient({
+      domain: () => 'https://myorg.okta.test/oauth2/a',
+      keepDomainPath: true,
+      stateStore: stateStoreWith(stored),
+    });
+    const otherIssuer = newClient({
+      domain: () => 'https://myorg.okta.test/oauth2/b',
+      keepDomainPath: true,
+      stateStore: stateStoreWith(stored),
+    });
+
+    expect(await sameIssuer.getUser()).toEqual({ sub: 'user_123' });
+    expect(await otherIssuer.getUser()).toBeUndefined();
+  });
+
+  test('with keepDomainPath, a legacy session with only an ID token is matched on the issuer path', async () => {
+    const legacy: StateData = {
+      user: { sub: 'user_123' },
+      // A path issuer's ID token carries the issuer exactly as configured, without a trailing slash.
+      idToken: await generateToken('myorg.okta.test', 'user_123', '<client_id>', 'https://myorg.okta.test/oauth2/a'),
+      refreshToken: '<refresh_token>',
+      tokenSets: [],
+      internal: { sid: '<sid>', createdAt: Math.floor(Date.now() / 1000) },
+    };
+    const clientFor = (issuer: string) =>
+      newClient({ domain: () => issuer, keepDomainPath: true, stateStore: stateStoreWith(legacy) });
+
+    expect(await clientFor('https://myorg.okta.test/oauth2/a').getUser()).toEqual({ sub: 'user_123' });
+    expect(await clientFor('https://myorg.okta.test/oauth2/b').getUser()).toBeUndefined();
+  });
+
+  test('with keepDomainPath, a legacy session with only user.iss is matched on the issuer path', async () => {
+    const legacy: StateData = {
+      user: { sub: 'user_123', iss: 'https://myorg.okta.test/oauth2/a' },
+      idToken: '<id_token>',
+      refreshToken: '<refresh_token>',
+      tokenSets: [],
+      internal: { sid: '<sid>', createdAt: Math.floor(Date.now() / 1000) },
+    };
+    const clientFor = (issuer: string) =>
+      newClient({ domain: () => issuer, keepDomainPath: true, stateStore: stateStoreWith(legacy) });
+
+    expect(await clientFor('https://myorg.okta.test/oauth2/a').getUser()).toEqual(legacy.user);
+    expect(await clientFor('https://myorg.okta.test/oauth2/b').getUser()).toBeUndefined();
+  });
+
+  describe('with keepDomainPath, backchannel logout in resolver mode', () => {
+    const issuerA = 'https://bcl.okta.test/oauth2/a';
+    const logoutTokenFrom = (issuer: string) =>
+      generateToken('bcl.okta.test', 'user_123', '<client_id>', issuer, {
+        sid: '<sid>',
+        events: { 'http://schemas.openid.net/event/backchannel-logout': {} },
+      });
+
+    test('deletes the session of a path issuer, with the verified iss', async () => {
+      server.use(
+        http.get(`${issuerA}/.well-known/openid-configuration`, () =>
+          HttpResponse.json({
+            issuer: issuerA,
+            authorization_endpoint: `${issuerA}/v1/authorize`,
+            token_endpoint: `${issuerA}/v1/token`,
+            jwks_uri: `${issuerA}/v1/keys`,
+          })
+        ),
+        http.get(`${issuerA}/v1/keys`, () => HttpResponse.json({ keys: jwks }))
+      );
+      const stateStore = stateStoreWith();
+
+      await newClient({ domain: () => issuerA, keepDomainPath: true, stateStore }).handleBackchannelLogout(
+        await logoutTokenFrom(issuerA)
+      );
+
+      expect(stateStore.deleteByLogoutToken).toHaveBeenCalledWith(
+        { sid: '<sid>', sub: 'user_123', iss: issuerA },
+        undefined
+      );
+    });
+
+    test('refuses a logout token of another issuer on the same host', async () => {
+      const stateStore = stateStoreWith();
+
+      await expect(
+        newClient({ domain: () => issuerA, keepDomainPath: true, stateStore }).handleBackchannelLogout(
+          await logoutTokenFrom('https://bcl.okta.test/oauth2/b')
+        )
+      ).rejects.toThrow('Logout token issuer does not match the resolved domain');
+      expect(stateStore.deleteByLogoutToken).not.toHaveBeenCalled();
+    });
+  });
+
+  test('with keepDomainPath, the Enterprise Connect lookup stays at the root of the host', async () => {
+    const lookups: string[] = [];
+    server.use(
+      http.get('https://myorg.okta.test/.well-known/webfinger', ({ request }) => {
+        lookups.push(new URL(request.url).pathname);
+        return new HttpResponse(null, { status: 404 });
+      })
+    );
+
+    const result = await newClient({
+      domain: 'https://myorg.okta.test/oauth2/default',
+      keepDomainPath: true,
+    }).startEnterpriseLogin({ email: 'user@keep-domain-path.example' });
+
+    expect(result).toBeNull();
+    expect(lookups).toEqual(['/.well-known/webfinger']);
+  });
+
+  test('looks up the Enterprise Connect domain over https even when allowInsecureRequests is on', async () => {
+    const origin = 'http://localhost:3997';
+    useAuthorizationServer(origin, `${origin}/`, `${origin}/.well-known/openid-configuration`);
+    const lookups: string[] = [];
+    server.use(
+      http.get('https://localhost:3997/.well-known/webfinger', ({ request }) => {
+        const url = new URL(request.url);
+        lookups.push(url.origin + url.pathname);
+        return HttpResponse.json({
+          subject: url.searchParams.get('resource'),
+          links: [{ rel: 'http://openid.net/specs/connect/1.0/issuer', href: `${origin}/` }],
+        });
+      })
+    );
+
+    const url = await newClient({
+      domain: origin,
+      allowInsecureRequests: true,
+      enterpriseConnect: true,
+      stateStore: undefined,
+    }).startEnterpriseLogin({ email: 'user@insecure-webfinger.example' });
+
+    expect(lookups).toEqual(['https://localhost:3997/.well-known/webfinger']);
+    expect(url).not.toBeNull();
+    expect(url!.origin + url!.pathname).toBe(`${origin}/authorize`);
+  });
+});
+
+
+
+describe('completeInteractiveLogin - max_age', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+
+  const loginTokenResponse = () =>
+    new TokenResponse(
+      accessToken,
+      now() + 500,
+      '<id_token_new>',
+      '<refresh_token_new>',
+      '<scope>',
+      asIdTokenClaims({ iss: `https://${domain}/`, sub: 'user_123', iat: now(), exp: now() + 500 })
+    );
+
+  const setup = (transaction: Record<string, unknown> = {}) => {
+    const stateStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() };
+    const transactionStore = {
+      get: vi.fn().mockResolvedValue({ codeVerifier: '<code_verifier>', domain, ...transaction }),
+      set: vi.fn(),
+      delete: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore,
+      stateStore,
+    });
+    return { serverClient, stateStore };
+  };
+
+  const callbackUrl = () => new URL(`https://${domain}?code=123`);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test('startInteractiveLogin stores the effective max_age in the transaction', async () => {
+    const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      authorizationParams: { redirect_uri: '/callback', max_age: 600 },
+      transactionStore,
+      stateStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() },
+    });
+
+    await serverClient.startInteractiveLogin();
+    await serverClient.startInteractiveLogin({ authorizationParams: { max_age: '300' } });
+
+    expect(transactionStore.set.mock.calls[0]![1]).toStrictEqual(expect.objectContaining({ maxAge: 600 }));
+    expect(transactionStore.set.mock.calls[1]![1]).toStrictEqual(expect.objectContaining({ maxAge: 300 }));
+  });
+
+  test.each([
+    [0, 0],
+    ['0', 0],
+    [300, 300],
+    [' 300 ', 300],
+    ['300', 300],
+    ['007', 7],
+    ['', undefined],
+    ['   ', undefined],
+    ['abc', undefined],
+    [-5, undefined],
+    ['-5', undefined],
+    [NaN, undefined],
+    [Infinity, undefined],
+    [true, undefined],
+    ['.5', undefined],
+    ['1e3', undefined],
+    ['0x10', undefined],
+    ['1.0', undefined],
+    [1.5, undefined],
+    ['9007199254740993', undefined],
+    [1e21, undefined],
+  ])('startInteractiveLogin stores max_age %j as %j', async (maxAge, expected) => {
+    const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      authorizationParams: { redirect_uri: '/callback' },
+      transactionStore,
+      stateStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() },
+    });
+
+    await serverClient.startInteractiveLogin({ authorizationParams: { max_age: maxAge as unknown as number } });
+
+    const stored = transactionStore.set.mock.calls[0]![1];
+    if (expected === undefined) {
+      expect(stored).not.toHaveProperty('maxAge');
+    } else {
+      expect(stored.maxAge).toBe(expected);
+    }
+  });
+
+  test.each(['startLinkUser', 'startUnlinkUser'] as const)(
+    '%s sends the client-level max_age but does not enforce it at callback',
+    async (method) => {
+      const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+      const stateStore = {
+        get: vi.fn().mockResolvedValue({ user: { sub: '<sub>' }, idToken: '<id_token>' }),
+        set: vi.fn(),
+        delete: vi.fn(),
+        deleteByLogoutToken: vi.fn(),
+      };
+      const serverClient = new ServerClient({
+        domain,
+        clientId: '<client_id>',
+        clientSecret: '<client_secret>',
+        authorizationParams: { redirect_uri: '/callback', max_age: 300 },
+        transactionStore,
+        stateStore,
+      });
+
+      const url =
+        method === 'startLinkUser'
+          ? await serverClient.startLinkUser({ connection: '<connection>', connectionScope: '<connection_scope>' })
+          : await serverClient.startUnlinkUser({ connection: '<connection>' });
+
+      expect(url.searchParams.get('max_age')).toBe('300');
+      expect(transactionStore.set.mock.calls[0]![1]).not.toHaveProperty('maxAge');
+    }
+  );
+
+  test('startInteractiveLogin stores no max_age when none is sent', async () => {
+    const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      authorizationParams: { redirect_uri: '/callback' },
+      transactionStore,
+      stateStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() },
+    });
+
+    await serverClient.startInteractiveLogin();
+
+    expect(transactionStore.set.mock.calls[0]![1]).not.toHaveProperty('maxAge');
+  });
+
+  test.each([3600, 'abc'])(
+    'startInteractiveLogin stores the max_age it sent when the caller changes it to %j while the request is pending',
+    async (changed) => {
+      const params: { max_age: unknown } = { max_age: 300 };
+      let sentMaxAge: string | null | undefined;
+      server.use(
+        http.post(mockOpenIdConfiguration.pushed_authorization_request_endpoint, async ({ request }) => {
+          sentMaxAge = new URLSearchParams(await request.text()).get('max_age');
+          params.max_age = changed;
+          return HttpResponse.json({ request_uri: 'request_uri_123', expires_in: 60 }, { status: 201 });
+        })
+      );
+      const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+      const serverClient = new ServerClient({
+        domain,
+        clientId: '<client_id>',
+        clientSecret: '<client_secret>',
+        authorizationParams: { redirect_uri: '/callback' },
+        transactionStore,
+        stateStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() },
+      });
+
+      await serverClient.startInteractiveLogin({
+        pushedAuthorizationRequests: true,
+        authorizationParams: params as { max_age: number },
+      });
+
+      expect(sentMaxAge).toBe('300');
+      expect(transactionStore.set.mock.calls[0]![1]).toStrictEqual(expect.objectContaining({ maxAge: 300 }));
+    }
+  );
+
+  test('completeInteractiveLogin passes the transaction max_age to getTokenByCode', async () => {
+    const spy = vi.spyOn(AuthClient.prototype, 'getTokenByCode').mockResolvedValue(loginTokenResponse());
+    const { serverClient } = setup({ maxAge: 300 });
+
+    await serverClient.completeInteractiveLogin(callbackUrl());
+
+    expect(spy).toHaveBeenCalledWith(expect.any(URL), expect.objectContaining({ maxAge: 300 }), undefined);
+  });
+
+  test('completeInteractiveLogin rejects with TokenByCodeError and saves nothing when auth_time is missing and max_age was sent', async () => {
+    // The default mocked token endpoint returns an ID token without `auth_time`.
+    const { serverClient, stateStore } = setup({ maxAge: 300 });
+
+    await expect(serverClient.completeInteractiveLogin(callbackUrl())).rejects.toThrowError(
+      expect.objectContaining({ name: 'TokenByCodeError', statusCode: 200 })
+    );
+    expect(stateStore.set).not.toHaveBeenCalled();
+  });
+
+  test('completeInteractiveLogin is unchanged without max_age', async () => {
+    const { serverClient, stateStore } = setup();
+
+    await serverClient.completeInteractiveLogin(callbackUrl());
+
+    expect(stateStore.set).toHaveBeenCalled();
+  });
+});
+
+
+
+describe('httpTimeout', () => {
+  // Each test uses its own domain, so discovery is not served from the shared cache.
+  let domainCounter = 0;
+  const nextDomain = () => `timeout-${++domainCounter}.auth0.local`;
+
+  const useSlowDiscovery = (timeoutDomain: string, delayMs: number) =>
+    server.use(
+      http.get(`https://${timeoutDomain}/.well-known/openid-configuration`, async () => {
+        await delay(delayMs);
+        return HttpResponse.json({
+          issuer: `https://${timeoutDomain}/`,
+          authorization_endpoint: `https://${timeoutDomain}/authorize`,
+          token_endpoint: `https://${timeoutDomain}/oauth/token`,
+          jwks_uri: `https://${timeoutDomain}/.well-known/jwks.json`,
+        });
+      })
+    );
+
+  const makeClient = (
+    clientDomain: string | (() => Promise<string>),
+    extra: Partial<ConstructorParameters<typeof ServerClient>[0]> = {}
+  ) =>
+    new ServerClient({
+      domain: clientDomain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      authorizationParams: { redirect_uri: '/callback' },
+      transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+      stateStore: new DefaultStateStore({ secret: '<secret>' }),
+      ...extra,
+    });
+
+  // Resolves with how long `promise` took to be rejected.
+  const timeRejection = async (promise: Promise<unknown>) => {
+    const started = Date.now();
+    await expect(promise).rejects.toBeDefined();
+    return Date.now() - started;
+  };
+
+  test('reaches the AuthClient in static-domain mode', async () => {
+    const timeoutDomain = nextDomain();
+    useSlowDiscovery(timeoutDomain, 1000);
+    const serverClient = makeClient(timeoutDomain, { httpTimeout: 100 });
+
+    expect(await timeRejection(serverClient.startInteractiveLogin())).toBeLessThan(800);
+  });
+
+  test('reaches the AuthClient in resolver-function mode', async () => {
+    const timeoutDomain = nextDomain();
+    useSlowDiscovery(timeoutDomain, 1000);
+    const serverClient = makeClient(() => Promise.resolve(timeoutDomain), { httpTimeout: 100 });
+
+    expect(await timeRejection(serverClient.startInteractiveLogin())).toBeLessThan(800);
+  });
+
+  test('startEnterpriseLogin passes it to the domain lookup, and a slow lookup means not federated', async () => {
+    const timeoutDomain = nextDomain();
+    server.use(
+      http.get(`https://${timeoutDomain}/.well-known/webfinger`, async () => {
+        await delay(1000);
+        return new HttpResponse(null, { status: 200 });
+      })
+    );
+    const isFederatedSpy = vi.spyOn(Auth0AuthJs, 'isFederatedDomain');
+    const serverClient = makeClient(timeoutDomain, {
+      httpTimeout: 100,
+      enterpriseConnect: true,
+      stateStore: undefined,
+    });
+    const started = Date.now();
+
+    const url = await serverClient.startEnterpriseLogin({ email: 'jane@acme.com' });
+
+    expect(url).toBeNull();
+    expect(Date.now() - started).toBeLessThan(800);
+    expect(isFederatedSpy).toHaveBeenCalledWith(
+      timeoutDomain,
+      'acme.com',
+      expect.objectContaining({ httpTimeout: 100 })
+    );
+    isFederatedSpy.mockRestore();
+  });
+
+  test.each([0, -1, NaN, Infinity, -Infinity, 1500.5, 0.5, '1000', null, true, {}])(
+    'rejects httpTimeout %s at construction, in both domain modes',
+    (value) => {
+      const httpTimeout = value as unknown as number;
+      const expected = new InvalidConfigurationError('httpTimeout must be a positive integer (milliseconds)');
+
+      expect(() => makeClient(domain, { httpTimeout })).toThrow(expected);
+      expect(() => makeClient(() => Promise.resolve(domain), { httpTimeout })).toThrow(expected);
+      expect(() => makeClient(domain, { httpTimeout })).toThrow(InvalidConfigurationError);
+    }
+  );
+
+  test.each([1, 2147483647, 2592000000, Number.MAX_SAFE_INTEGER])(
+    'accepts httpTimeout %s at construction, in both domain modes',
+    (httpTimeout) => {
+      expect(() => makeClient(domain, { httpTimeout })).not.toThrow();
+      expect(() => makeClient(() => Promise.resolve(domain), { httpTimeout })).not.toThrow();
+    }
+  );
+
+  test('re-exports the rule and the wrapper from auth0-auth-js', async () => {
+    const mod = await import('./index.js');
+
+    expect(mod.isValidHttpTimeout).toBe(Auth0AuthJs.isValidHttpTimeout);
+    expect(mod.createTimeoutFetch).toBe(Auth0AuthJs.createTimeoutFetch);
+  });
+});
+
+describe('logout URL options', () => {
+  let domainCounter = 0;
+
+  /** A domain of its own with discovery and revocation mocked, so no cached discovery leaks between tests. */
+  const mockTenant = () => {
+    domainCounter += 1;
+    const tenant = `logout-${domainCounter}.auth0.local`;
+    const revoked: string[] = [];
+    server.use(
+      http.get(`https://${tenant}/.well-known/openid-configuration`, () =>
+        HttpResponse.json({
+          issuer: `https://${tenant}/`,
+          authorization_endpoint: `https://${tenant}/authorize`,
+          token_endpoint: `https://${tenant}/oauth/token`,
+          end_session_endpoint: `https://${tenant}/oidc/logout`,
+          revocation_endpoint: `https://${tenant}/oauth/revoke`,
+          jwks_uri: `https://${tenant}/.well-known/jwks.json`,
+        })
+      ),
+      http.post(`https://${tenant}/oauth/revoke`, async ({ request }) => {
+        revoked.push((await request.formData()).get('token') as string);
+        return new HttpResponse(null, { status: 200 });
+      })
+    );
+    return { tenant, revoked };
+  };
+
+  const logoutOptions = { returnTo: '/test_return_to', state: '<state>' };
+
+  const expectStateWithoutHints = (url: URL) => {
+    expect(url.pathname).toBe('/oidc/logout');
+    expect(url.searchParams.get('state')).toBe('<state>');
+    expect(url.searchParams.get('post_logout_redirect_uri')).toBe('/test_return_to');
+    expect(url.searchParams.has('id_token_hint')).toBe(false);
+    expect(url.searchParams.has('logout_hint')).toBe(false);
+  };
+
+  describe('logout options', () => {
+    test('reach the logout url with Enterprise Connect in resolver mode, federated still defaulting to true', async () => {
+      const { tenant } = mockTenant();
+      const serverClient = new ServerClient({
+        domain: () => Promise.resolve(tenant),
+        clientId: '<client_id>',
+        clientSecret: '<client_secret>',
+        enterpriseConnect: true,
+        discoveryCache: { ttl: 0 },
+        transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      });
+
+      const url = await serverClient.logout(logoutOptions);
+      expect(url.host).toBe(tenant);
+      expectStateWithoutHints(url);
+      expect(url.searchParams.has('federated')).toBe(true);
+
+      const withoutFederated = await serverClient.logout({ ...logoutOptions, federated: false });
+      expect(withoutFederated.searchParams.has('federated')).toBe(false);
+    });
+  });
+});
+
+describe('logout hints', () => {
+  const clientId = '<client_id>';
+  const stateIdentifier = '__custom_id';
+
+  type JarOptions = { jar: Record<string, string> };
+
+  // A cookie handler that, like the real ones, needs the store options to reach the request and response cookies.
+  const jarCookieHandler: CookieHandler<JarOptions> = {
+    setCookie: (name, value, _options, storeOptions) => {
+      if (!storeOptions) {
+        throw new Error('StoreOptions not provided');
+      }
+      storeOptions.jar[name] = value;
+    },
+    getCookie: (name, storeOptions) => {
+      if (!storeOptions) {
+        throw new Error('StoreOptions not provided');
+      }
+      return storeOptions.jar[name];
+    },
+    getCookies: (storeOptions) => {
+      if (!storeOptions) {
+        throw new Error('StoreOptions not provided');
+      }
+      return storeOptions.jar;
+    },
+    deleteCookie: (name, storeOptions) => {
+      if (!storeOptions) {
+        throw new Error('StoreOptions not provided');
+      }
+      delete storeOptions.jar[name];
+    },
+  };
+
+  let idTokenWithSid: string;
+  let idTokenWithoutSid: string;
+  let idTokenForOtherClient: string;
+
+  beforeAll(async () => {
+    idTokenWithSid = await generateToken(domain, 'user_123', clientId, undefined, { sid: '<sid>' });
+    idTokenWithoutSid = await generateToken(domain, 'user_123', clientId);
+    idTokenForOtherClient = await generateToken(domain, 'user_123', '<other_client_id>', undefined, { sid: '<sid>' });
+  });
+
+  const sessionWith = (overrides: Partial<StateData> = {}): StateData => ({
+    user: { sub: 'user_123' },
+    idToken: idTokenWithSid,
+    refreshToken: undefined,
+    tokenSets: [],
+    domain,
+    internal: { sid: '<sid>', createdAt: Math.floor(Date.now() / 1000) },
+    ...overrides,
+  });
+
+  const createStore = async (session?: StateData) => {
+    const stateStore = new DefaultStateStore({ secret: '<secret>' });
+    if (session) {
+      await stateStore.set('__a0_session', session);
+    }
+    return stateStore;
+  };
+
+  const createServerClient = (stateStore: StateStore) =>
+    new ServerClient({
+      domain,
+      clientId,
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+
+  const createResolverClient = (resolvedDomain: string, stateStore: StateStore) =>
+    new ServerClient({
+      domain: vi.fn().mockResolvedValue(resolvedDomain),
+      clientId,
+      clientSecret: '<client_secret>',
+      discoveryCache: { ttl: 0 },
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+
+  const createMockStore = (session: StateData | undefined) => ({
+    get: vi.fn().mockResolvedValue(session),
+    set: vi.fn(),
+    delete: vi.fn().mockResolvedValue(undefined),
+    deleteByLogoutToken: vi.fn(),
+  });
+
+  const mockResolverDomain = (resolverDomain: string) =>
+    server.use(
+      http.get(`https://${resolverDomain}/.well-known/openid-configuration`, () =>
+        HttpResponse.json({
+          issuer: `https://${resolverDomain}/`,
+          authorization_endpoint: `https://${resolverDomain}/authorize`,
+          token_endpoint: `https://${resolverDomain}/token`,
+          end_session_endpoint: `https://${resolverDomain}/logout`,
+          jwks_uri: `https://${resolverDomain}/.well-known/jwks.json`,
+        })
+      )
+    );
+
+  const expectNoHints = (url: URL) => {
+    expect(url.pathname).toBe('/logout');
+    expect(url.searchParams.has('id_token_hint')).toBe(false);
+    expect(url.searchParams.has('logout_hint')).toBe(false);
+    expect(url.searchParams.size).toBe(2);
+  };
+
+  describe("hint: 'id_token_hint'", () => {
+    test('should add the id_token_hint of the session to the logout url', async () => {
+      const serverClient = createServerClient(await createStore(sessionWith()));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.pathname).toBe('/logout');
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+      expect(url.searchParams.get('client_id')).toBe(clientId);
+      expect(url.searchParams.get('post_logout_redirect_uri')).toBe('/after-logout');
+      expect(url.searchParams.has('logout_hint')).toBe(false);
+      expect(url.searchParams.size).toBe(3);
+    });
+
+    test('should add the id_token_hint when hint is id_token_hint', async () => {
+      const serverClient = createServerClient(await createStore(sessionWith()));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+      expect(url.searchParams.has('logout_hint')).toBe(false);
+    });
+
+    test('should still clear the session when it adds the id_token_hint', async () => {
+      const stateStore = await createStore(sessionWith());
+      const serverClient = createServerClient(stateStore);
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+      await expect(stateStore.get('__a0_session')).resolves.toBeUndefined();
+    });
+
+    test('should add the id_token_hint next to the federated parameter', async () => {
+      const serverClient = createServerClient(await createStore(sessionWith()));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint', federated: true });
+
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+      expect(url.searchParams.has('federated')).toBe(true);
+      expect(url.searchParams.size).toBe(4);
+    });
+
+    test('should send the session id as logout_hint when the ID token has no sid', async () => {
+      const serverClient = createServerClient(await createStore(sessionWith({ idToken: idTokenWithoutSid })));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('logout_hint')).toBe('<sid>');
+      expect(url.searchParams.has('id_token_hint')).toBe(false);
+      expect(url.searchParams.size).toBe(3);
+    });
+
+    test('should send the session id as logout_hint when the ID token was issued to another application', async () => {
+      const serverClient = createServerClient(await createStore(sessionWith({ idToken: idTokenForOtherClient })));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('logout_hint')).toBe('<sid>');
+      expect(url.searchParams.has('id_token_hint')).toBe(false);
+    });
+
+    test('should send the session id as logout_hint when the session has no ID token', async () => {
+      const serverClient = createServerClient(await createStore(sessionWith({ idToken: undefined })));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('logout_hint')).toBe('<sid>');
+      expect(url.searchParams.has('id_token_hint')).toBe(false);
+    });
+
+    test('should send no hint when the ID token has no sid and the session has no session id', async () => {
+      const session = sessionWith({
+        idToken: idTokenWithoutSid,
+        internal: { sid: undefined as unknown as string, createdAt: Math.floor(Date.now() / 1000) },
+      });
+      const serverClient = createServerClient(await createStore(session));
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+    });
+
+    test('should send no hint when the sid of the ID token and the session id are empty strings', async () => {
+      const idTokenWithEmptySid = await generateToken(domain, 'user_123', clientId, undefined, { sid: '' });
+      const session = sessionWith({
+        idToken: idTokenWithEmptySid,
+        internal: { sid: '', createdAt: Math.floor(Date.now() / 1000) },
+      });
+      const serverClient = createServerClient(await createStore(session));
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+    });
+
+    test('should send no hint when the ID token has no sid and the session has no internal data', async () => {
+      const session = sessionWith({
+        idToken: idTokenWithoutSid,
+        internal: undefined as unknown as StateData['internal'],
+      });
+      const serverClient = createServerClient(await createStore(session));
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+    });
+
+    test('should not add a hint when no sid is known and the ID token was issued to another application', async () => {
+      const idToken = await generateToken(domain, 'user_123', '<other_client_id>');
+      const session = sessionWith({
+        idToken,
+        internal: { sid: undefined as unknown as string, createdAt: Math.floor(Date.now() / 1000) },
+      });
+      const serverClient = createServerClient(await createStore(session));
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+    });
+
+    test('should not add a hint when no sid is known and the ID token has no audience', async () => {
+      const idToken = await generateToken(domain, 'user_123', undefined);
+      const session = sessionWith({
+        idToken,
+        internal: { sid: undefined as unknown as string, createdAt: Math.floor(Date.now() / 1000) },
+      });
+      const serverClient = createServerClient(await createStore(session));
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+    });
+
+    test('should not add a hint when no sid is known and the ID token cannot be decoded', async () => {
+      const session = sessionWith({
+        idToken: 'not-a-jwt',
+        internal: { sid: undefined as unknown as string, createdAt: Math.floor(Date.now() / 1000) },
+      });
+      const serverClient = createServerClient(await createStore(session));
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+    });
+
+    test('should not add a hint when there is no session', async () => {
+      const serverClient = createServerClient(await createStore());
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+    });
+
+    test('should ignore an ID token and a session id that are not strings', async () => {
+      const session = sessionWith({
+        idToken: 42 as unknown as string,
+        internal: { sid: {} as unknown as string, createdAt: Math.floor(Date.now() / 1000) },
+      });
+      const serverClient = createServerClient(await createStore(session));
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+    });
+
+    test('should send the session id as logout_hint when the ID token has no audience', async () => {
+      const idToken = await generateToken(domain, 'user_123', undefined, undefined, { sid: '<sid>' });
+      const serverClient = createServerClient(await createStore(sessionWith({ idToken })));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('logout_hint')).toBe('<sid>');
+      expect(url.searchParams.has('id_token_hint')).toBe(false);
+    });
+
+    test('should send the session id as logout_hint when the audience of the ID token is a list', async () => {
+      const idToken = await generateToken(domain, 'user_123', undefined, undefined, {
+        sid: '<sid>',
+        aud: [clientId, '<other_client_id>'],
+      });
+      const serverClient = createServerClient(await createStore(sessionWith({ idToken })));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('logout_hint')).toBe('<sid>');
+      expect(url.searchParams.has('id_token_hint')).toBe(false);
+    });
+
+    test('should ignore a sid claim that is not a string and use the session id', async () => {
+      const idToken = await generateToken(domain, 'user_123', clientId, undefined, { sid: 42 });
+      const serverClient = createServerClient(await createStore(sessionWith({ idToken })));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('logout_hint')).toBe('<sid>');
+      expect(url.searchParams.has('id_token_hint')).toBe(false);
+    });
+
+    test('should still add the id_token_hint when the session has no internal data', async () => {
+      const session = sessionWith({ internal: undefined as unknown as StateData['internal'] });
+      const serverClient = createServerClient(await createStore(session));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+    });
+  });
+
+  describe('with a hint that is not supported', () => {
+    test.each([['None'], [false], ['']])('should send no hint, and still clear the session, for %j', async (hint) => {
+      const stateStore = await createStore(sessionWith());
+      const serverClient = createServerClient(stateStore);
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: hint as never });
+
+      expectNoHints(url);
+      await expect(stateStore.get('__a0_session')).resolves.toBeUndefined();
+    });
+  });
+
+  describe('hint: logout_hint', () => {
+    test('should send the sid of the ID token as logout_hint instead of the id_token_hint', async () => {
+      const serverClient = createServerClient(await createStore(sessionWith()));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'logout_hint' });
+
+      expect(url.pathname).toBe('/logout');
+      expect(url.searchParams.get('logout_hint')).toBe('<sid>');
+      expect(url.searchParams.has('id_token_hint')).toBe(false);
+      expect(url.searchParams.size).toBe(3);
+    });
+
+    test('should prefer the sid of the ID token over the older session id', async () => {
+      const newerIdToken = await generateToken(domain, 'user_123', clientId, undefined, {
+        sid: '<sid_after_new_login>',
+      });
+      const serverClient = createServerClient(await createStore(sessionWith({ idToken: newerIdToken })));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'logout_hint' });
+
+      expect(url.searchParams.get('logout_hint')).toBe('<sid_after_new_login>');
+    });
+
+    test('should use the session id when the ID token has no sid', async () => {
+      const serverClient = createServerClient(await createStore(sessionWith({ idToken: idTokenWithoutSid })));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'logout_hint' });
+
+      expect(url.searchParams.get('logout_hint')).toBe('<sid>');
+    });
+
+    test('should use the sid of the ID token when the session has no internal data', async () => {
+      const session = sessionWith({ internal: undefined as unknown as StateData['internal'] });
+      const stateStore = await createStore(session);
+      const serverClient = createServerClient(stateStore);
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'logout_hint' });
+
+      expect(url.searchParams.get('logout_hint')).toBe('<sid>');
+      await expect(stateStore.get('__a0_session')).resolves.toBeUndefined();
+    });
+
+    test('should not add a hint when the session has no internal data and the ID token has no sid', async () => {
+      const session = sessionWith({
+        idToken: idTokenWithoutSid,
+        internal: undefined as unknown as StateData['internal'],
+      });
+      const serverClient = createServerClient(await createStore(session));
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'logout_hint' }));
+    });
+
+    test('should add the logout_hint next to the federated parameter', async () => {
+      const serverClient = createServerClient(await createStore(sessionWith()));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'logout_hint', federated: true });
+
+      expect(url.searchParams.get('logout_hint')).toBe('<sid>');
+      expect(url.searchParams.has('federated')).toBe(true);
+      expect(url.searchParams.size).toBe(4);
+    });
+
+    test('should not add a hint when no session id is known', async () => {
+      const session = sessionWith({
+        idToken: idTokenWithoutSid,
+        internal: { sid: undefined as unknown as string, createdAt: Math.floor(Date.now() / 1000) },
+      });
+      const serverClient = createServerClient(await createStore(session));
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'logout_hint' }));
+    });
+
+    test('should not add a hint when there is no session', async () => {
+      const serverClient = createServerClient(await createStore());
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'logout_hint' }));
+    });
+
+    test('should keep a session id with special characters in a single logout_hint parameter', async () => {
+      const hostile = '&client_id=evil#fragment';
+      const hostileIdToken = await generateToken(domain, 'user_123', clientId, undefined, { sid: hostile });
+      const serverClient = createServerClient(await createStore(sessionWith({ idToken: hostileIdToken })));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'logout_hint' });
+
+      expect(url.searchParams.getAll('logout_hint')).toEqual([hostile]);
+      expect(url.searchParams.getAll('client_id')).toEqual([clientId]);
+      expect(url.searchParams.size).toBe(3);
+      expect(url.hash).toBe('');
+    });
+  });
+
+  describe('hint: none', () => {
+    test('should not add a hint and still clear the session', async () => {
+      const stateStore = await createStore(sessionWith());
+      const serverClient = createServerClient(stateStore);
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'none' }));
+      await expect(stateStore.get('__a0_session')).resolves.toBeUndefined();
+    });
+  });
+
+  describe('single domain', () => {
+    test('should still log out and build the url when the session cannot be read', async () => {
+      const mockStateStore = createMockStore(undefined);
+      mockStateStore.get.mockRejectedValue(new Error('store unavailable'));
+      const serverClient = createServerClient(mockStateStore);
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(mockStateStore.delete).toHaveBeenCalled();
+      expectNoHints(url);
+    });
+
+    test('should revoke the refresh token, then clear the session, and still add the hint', async () => {
+      const revocationEndpoint = `https://${domain}/oauth/revoke`;
+      const ops: string[] = [];
+      server.use(
+        http.get(`https://${domain}/.well-known/openid-configuration`, () =>
+          HttpResponse.json({ ...mockOpenIdConfiguration, revocation_endpoint: revocationEndpoint })
+        ),
+        http.post(revocationEndpoint, () => {
+          ops.push('revoke');
+          return new HttpResponse(null, { status: 200 });
+        })
+      );
+      const mockStateStore = createMockStore(sessionWith({ refreshToken: '<refresh_token>' }));
+      mockStateStore.delete.mockImplementation(async () => {
+        ops.push('delete');
+      });
+      const serverClient = new ServerClient({
+        domain,
+        clientId,
+        clientSecret: '<client_secret>',
+        discoveryCache: { ttl: 0 },
+        transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+        stateStore: mockStateStore,
+      });
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(ops).toEqual(['revoke', 'delete']);
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+    });
+
+    // Records the refresh token of each revocation request.
+    const recordRevocations = () => {
+      const revocationEndpoint = `https://${domain}/oauth/revoke`;
+      const revoked: (string | null)[] = [];
+      server.use(
+        http.get(`https://${domain}/.well-known/openid-configuration`, () =>
+          HttpResponse.json({ ...mockOpenIdConfiguration, revocation_endpoint: revocationEndpoint })
+        ),
+        http.post(revocationEndpoint, async ({ request }) => {
+          revoked.push(new URLSearchParams(await request.text()).get('token'));
+          return new HttpResponse(null, { status: 200 });
+        })
+      );
+      return revoked;
+    };
+
+    const createRevokingClient = (stateStore: StateStore) =>
+      new ServerClient({
+        domain,
+        clientId,
+        clientSecret: '<client_secret>',
+        discoveryCache: { ttl: 0 },
+        transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+        stateStore,
+      });
+
+    test.each([undefined, 'none'] as const)(
+      'should send no hint and read the session once, for the revocation, with hint %s',
+      async (hint) => {
+        const revoked = recordRevocations();
+        const mockStateStore = createMockStore(sessionWith({ refreshToken: '<refresh_token>' }));
+
+        const url = await createRevokingClient(mockStateStore).logout({ returnTo: '/after-logout', ...(hint && { hint }) });
+
+        expectNoHints(url);
+        expect(mockStateStore.get).toHaveBeenCalledTimes(1);
+        expect(revoked).toEqual(['<refresh_token>']);
+      }
+    );
+
+    test('should read the session once with a hint, and revoke the refresh token from that read', async () => {
+      const revoked = recordRevocations();
+      const mockStateStore = createMockStore(sessionWith({ refreshToken: '<refresh_token>' }));
+
+      const url = await createRevokingClient(mockStateStore).logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+      expect(mockStateStore.get).toHaveBeenCalledTimes(1);
+      expect(revoked).toEqual(['<refresh_token>']);
+    });
+
+    test('should still revoke the refresh token when the first session read fails', async () => {
+      const revocationEndpoint = `https://${domain}/oauth/revoke`;
+      let revoked = false;
+      server.use(
+        http.get(`https://${domain}/.well-known/openid-configuration`, () =>
+          HttpResponse.json({ ...mockOpenIdConfiguration, revocation_endpoint: revocationEndpoint })
+        ),
+        http.post(revocationEndpoint, () => {
+          revoked = true;
+          return new HttpResponse(null, { status: 200 });
+        })
+      );
+      const mockStateStore = createMockStore(sessionWith({ refreshToken: '<refresh_token>' }));
+      mockStateStore.get.mockRejectedValueOnce(new Error('store unavailable'));
+      const serverClient = new ServerClient({
+        domain,
+        clientId,
+        clientSecret: '<client_secret>',
+        discoveryCache: { ttl: 0 },
+        transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+        stateStore: mockStateStore,
+      });
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(revoked).toBe(true);
+      expect(mockStateStore.delete).toHaveBeenCalled();
+      expectNoHints(url);
+    });
+
+    test('should not add a hint when the session belongs to another Auth0 domain', async () => {
+      const stateStore = await createStore(sessionWith({ domain: 'other.local' }));
+      const serverClient = createServerClient(stateStore);
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+      await expect(stateStore.get('__a0_session')).resolves.toBeUndefined();
+    });
+
+    test('should add the hint when the session has no stored domain', async () => {
+      const serverClient = createServerClient(await createStore(sessionWith({ domain: undefined })));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+    });
+
+    test('should still log out, without a hint, when the stored domain of the session is not valid', async () => {
+      const stateStore = await createStore(sessionWith({ domain: 'not a host' }));
+      const serverClient = createServerClient(stateStore);
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+      await expect(stateStore.get('__a0_session')).resolves.toBeUndefined();
+    });
+
+    test('should not add a hint to the v2 logout url', async () => {
+      server.use(
+        http.get(`https://${domain}/.well-known/openid-configuration`, () =>
+          HttpResponse.json(
+            Object.fromEntries(
+              Object.entries(mockOpenIdConfiguration).filter(([key]) => key !== 'end_session_endpoint')
+            )
+          )
+        )
+      );
+      const serverClient = new ServerClient({
+        domain,
+        clientId,
+        clientSecret: '<client_secret>',
+        discoveryCache: { ttl: 0 },
+        transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+        stateStore: await createStore(sessionWith()),
+      });
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.pathname).toBe('/v2/logout');
+      expect(url.searchParams.has('id_token_hint')).toBe(false);
+      expect(url.searchParams.has('logout_hint')).toBe(false);
+      expect(url.searchParams.size).toBe(2);
+    });
+  });
+
+  describe('resolver mode', () => {
+    test('should add the id_token_hint when the session belongs to the resolved domain', async () => {
+      const mockStateStore = createMockStore(sessionWith());
+      const serverClient = createResolverClient(domain, mockStateStore);
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+      expect(mockStateStore.delete).toHaveBeenCalled();
+    });
+
+    test('should add the logout_hint when the session belongs to the resolved domain and hint is logout_hint', async () => {
+      const serverClient = createResolverClient(domain, createMockStore(sessionWith()));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'logout_hint' });
+
+      expect(url.searchParams.get('logout_hint')).toBe('<sid>');
+      expect(url.searchParams.has('id_token_hint')).toBe(false);
+    });
+
+    test('should not add a hint when the session belongs to a different domain', async () => {
+      mockResolverDomain('resolver.local');
+      const mockStateStore = createMockStore(sessionWith({ domain: 'session.local' }));
+      const serverClient = createResolverClient('resolver.local', mockStateStore);
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'logout_hint' });
+
+      expect(url.host).toBe('resolver.local');
+      expectNoHints(url);
+      expect(mockStateStore.delete).not.toHaveBeenCalled();
+    });
+
+    test('should not add a hint when the session has no domain and no issuer', async () => {
+      const mockStateStore = createMockStore(
+        sessionWith({ domain: undefined, user: { sub: 'user_123' }, idToken: undefined })
+      );
+      const serverClient = createResolverClient(domain, mockStateStore);
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+      expect(mockStateStore.delete).not.toHaveBeenCalled();
+    });
+
+    test('should take the domain of an older session without one from its issuer', async () => {
+      const mockStateStore = createMockStore(
+        sessionWith({ domain: undefined, user: { sub: 'user_123', iss: `https://${domain}/` } })
+      );
+      const serverClient = createResolverClient(domain, mockStateStore);
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+      expect(mockStateStore.delete).toHaveBeenCalled();
+    });
+
+    test('should not add a hint when the issuer of an older session without a domain is another domain', async () => {
+      mockResolverDomain('resolver.local');
+      const mockStateStore = createMockStore(
+        sessionWith({ domain: undefined, user: { sub: 'user_123', iss: 'https://session.local/' } })
+      );
+      const serverClient = createResolverClient('resolver.local', mockStateStore);
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+      expect(mockStateStore.delete).not.toHaveBeenCalled();
+    });
+
+    test('should not add a hint when there is no session', async () => {
+      const serverClient = createResolverClient(domain, createMockStore(undefined));
+
+      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+    });
+  });
+
+  describe('with stores that need the store options', () => {
+    test('should read the session of a stateless store with the store options and a custom identifier', async () => {
+      const storeOptions: JarOptions = { jar: {} };
+      const stateStore = new StatelessStateStore<JarOptions>({ secret: '<secret>' }, jarCookieHandler);
+      await stateStore.set(stateIdentifier, sessionWith(), false, storeOptions);
+      expect(Object.keys(storeOptions.jar).length).toBeGreaterThan(0);
+      const serverClient = new ServerClient<JarOptions>({
+        domain,
+        clientId,
+        clientSecret: '<client_secret>',
+        stateIdentifier,
+        transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+        stateStore,
+      });
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }, storeOptions);
+
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+      expect(storeOptions.jar).toEqual({});
+    });
+
+    test('should read the session of a stateful store with the store options and a custom identifier', async () => {
+      const storeOptions: JarOptions = { jar: {} };
+      const sessions = new Map<string, StateData>();
+      const sessionStore: SessionStore<JarOptions> = {
+        get: async (id) => sessions.get(id),
+        set: async (id, data) => {
+          sessions.set(id, data);
+        },
+        delete: async (id) => {
+          sessions.delete(id);
+        },
+        deleteByLogoutToken: async () => {},
+      };
+      const stateStore = new StatefulStateStore<JarOptions>(
+        { secret: '<secret>', store: sessionStore },
+        jarCookieHandler
+      );
+      await stateStore.set(stateIdentifier, sessionWith(), false, storeOptions);
+      expect(sessions.size).toBe(1);
+      const serverClient = new ServerClient<JarOptions>({
+        domain,
+        clientId,
+        clientSecret: '<client_secret>',
+        stateIdentifier,
+        transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+        stateStore,
+      });
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }, storeOptions);
+
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+      expect(sessions.size).toBe(0);
+      expect(storeOptions.jar).toEqual({});
+    });
+  });
+
+  describe('after a login', () => {
+    test('should send the ID token that the login stored, and its sid as logout_hint', async () => {
+      const loginIdToken = await generateToken(domain, 'user_123', clientId, undefined, { sid: '<login_sid>' });
+      server.use(
+        http.post(mockOpenIdConfiguration.token_endpoint, () =>
+          HttpResponse.json({
+            access_token: 'access_token',
+            id_token: loginIdToken,
+            expires_in: 60,
+            token_type: 'Bearer',
+            scope: 'openid',
+          })
+        )
+      );
+      const stateStore = await createStore();
+      const serverClient = new ServerClient({
+        domain,
+        clientId,
+        clientSecret: '<client_secret>',
+        transactionStore: {
+          get: vi.fn().mockResolvedValue({ codeVerifier: 'test-code-verifier' }),
+          set: vi.fn(),
+          delete: vi.fn(),
+        },
+        stateStore,
+      });
+      await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+
+      const withIdToken = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+      expect(withIdToken.searchParams.get('id_token_hint')).toBe(loginIdToken);
+
+      // The first logout cleared the session, so log in again to check the other hint.
+      await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+      const withSessionId = await serverClient.logout({ returnTo: '/after-logout', hint: 'logout_hint' });
+      expect(withSessionId.searchParams.get('logout_hint')).toBe('<login_sid>');
+    });
+  });
+
+  describe('state and strategy', () => {
+    test('should forward state next to the hint', async () => {
+      const serverClient = createServerClient(await createStore(sessionWith()));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint', state: '<state>' });
+
+      expect(url.searchParams.get('state')).toBe('<state>');
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+      expect(url.searchParams.size).toBe(4);
+    });
+
+    test('should forward state in resolver mode, with and without a session', async () => {
+      for (const session of [sessionWith(), undefined]) {
+        const serverClient = createResolverClient(domain, createMockStore(session));
+
+        const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint', state: '<state>' });
+
+        expect(url.searchParams.get('state')).toBe('<state>');
+        expect(url.searchParams.has('id_token_hint')).toBe(session !== undefined);
+      }
+    });
+
+    test("should build the v2 logout url without hints or state for strategy 'v2', and still clear the session", async () => {
+      const stateStore = await createStore(sessionWith());
+      const serverClient = createServerClient(stateStore);
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint', state: '<state>', strategy: 'v2' });
+
+      expect(url.pathname).toBe('/v2/logout');
+      expect([...url.searchParams.keys()].sort()).toEqual(['client_id', 'returnTo']);
+      await expect(stateStore.get('__a0_session')).resolves.toBeUndefined();
+    });
+
+    test("should use the end_session_endpoint for strategy 'oidc'", async () => {
+      const serverClient = createServerClient(await createStore(sessionWith()));
+
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint', strategy: 'oidc' });
+
+      expect(url.pathname).toBe('/logout');
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+    });
+
+    test("should throw for strategy 'oidc' when the tenant has no end_session_endpoint, after clearing the session", async () => {
+      server.use(
+        http.get(`https://${domain}/.well-known/openid-configuration`, () =>
+          HttpResponse.json(
+            Object.fromEntries(
+              Object.entries(mockOpenIdConfiguration).filter(([key]) => key !== 'end_session_endpoint')
+            )
+          )
+        )
+      );
+      const stateStore = await createStore(sessionWith());
+      const serverClient = new ServerClient({
+        domain,
+        clientId,
+        clientSecret: '<client_secret>',
+        discoveryCache: { ttl: 0 },
+        transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+        stateStore,
+      });
+
+      const error = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint', strategy: 'oidc' }).catch((e: unknown) => e);
+      // Catchable through this package's own exports.
+      expect(error).toBeInstanceOf(PublicNotSupportedError);
+      expect((error as InstanceType<typeof PublicNotSupportedError>).code).toBe(
+        PublicNotSupportedErrorCode.RP_INITIATED_LOGOUT_NOT_SUPPORTED
+      );
+      await expect(stateStore.get('__a0_session')).resolves.toBeUndefined();
+    });
+
+    test('should ignore an idTokenHint and a logoutHint that a JavaScript caller passes', async () => {
+      const callerHints = { idTokenHint: '<caller_id_token>', logoutHint: '<caller_sid>' };
+
+      const withDefault = await createServerClient(await createStore(sessionWith())).logout({
+        returnTo: '/after-logout',
+        ...callerHints,
+      } as LogoutOptions);
+      expectNoHints(withDefault);
+
+      const withIdTokenHint = await createServerClient(await createStore(sessionWith())).logout({
+        returnTo: '/after-logout',
+        hint: 'id_token_hint',
+        ...callerHints,
+      } as LogoutOptions);
+      expect(withIdTokenHint.searchParams.get('id_token_hint')).toBe(idTokenWithSid);
+      expect(withIdTokenHint.searchParams.has('logout_hint')).toBe(false);
+
+      const withNone = await createServerClient(await createStore(sessionWith())).logout({
+        returnTo: '/after-logout',
+        hint: 'none',
+        ...callerHints,
+      } as LogoutOptions);
+      expectNoHints(withNone);
+    });
+  });
+});
+
+describe('session domain from the ID token iss (resolver mode)', () => {
+  let domainCounter = 0;
+
+  /** A domain of its own with discovery and revocation mocked, so no cached discovery leaks between tests. */
+  const mockTenant = () => {
+    domainCounter += 1;
+    const tenant = `logout-${domainCounter}.auth0.local`;
+    const revoked: string[] = [];
+    server.use(
+      http.get(`https://${tenant}/.well-known/openid-configuration`, () =>
+        HttpResponse.json({
+          issuer: `https://${tenant}/`,
+          authorization_endpoint: `https://${tenant}/authorize`,
+          token_endpoint: `https://${tenant}/oauth/token`,
+          end_session_endpoint: `https://${tenant}/oidc/logout`,
+          revocation_endpoint: `https://${tenant}/oauth/revoke`,
+          jwks_uri: `https://${tenant}/.well-known/jwks.json`,
+        })
+      ),
+      http.post(`https://${tenant}/oauth/revoke`, async ({ request }) => {
+        revoked.push((await request.formData()).get('token') as string);
+        return new HttpResponse(null, { status: 200 });
+      })
+    );
+    return { tenant, revoked };
+  };
+
+  const mockStateStore = (stateData?: StateData) => ({
+    get: vi.fn().mockResolvedValue(stateData),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  });
+
+  const createClient = (domainOption: string | (() => Promise<string>), stateStore: StateStore) =>
+    new ServerClient({
+      domain: domainOption,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      discoveryCache: { ttl: 0 },
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+
+  const sessionWith = async (
+    idTokenIssuerDomain: string | undefined,
+    extra: Partial<StateData> = {}
+  ): Promise<StateData> => ({
+    user: { sub: '<sub>' },
+    idToken: idTokenIssuerDomain ? await generateToken(idTokenIssuerDomain, '<sub>', '<client_id>') : undefined,
+    refreshToken: '<refresh_token>',
+    tokenSets: [],
+    internal: { sid: '<sid>', createdAt: Date.now() },
+    ...extra,
+  });
+
+  test('accepts a session with no domain and no user.iss when the ID token iss matches', async () => {
+    const { tenant, revoked } = mockTenant();
+    const stateData = await sessionWith(tenant);
+
+    const sessionClient = createClient(() => Promise.resolve(tenant), mockStateStore(stateData));
+    expect(await sessionClient.getSession()).toBeDefined();
+
+    await createClient(() => Promise.resolve(tenant), mockStateStore(stateData)).revokeRefreshToken();
+    expect(revoked).toEqual(['<refresh_token>']);
+
+    const stateStore = mockStateStore(stateData);
+    await createClient(() => Promise.resolve(tenant), stateStore).logout({ returnTo: '/test_return_to' });
+    expect(stateStore.delete).toHaveBeenCalled();
+    expect(revoked).toEqual(['<refresh_token>', '<refresh_token>']);
+  });
+
+  test('refuses the session when the ID token iss is another domain', async () => {
+    const { tenant, revoked } = mockTenant();
+    const stateData = await sessionWith('other.auth0.local');
+    const stateStore = mockStateStore(stateData);
+    const serverClient = createClient(() => Promise.resolve(tenant), stateStore);
+
+    expect(await serverClient.getSession()).toBeUndefined();
+    await serverClient.revokeRefreshToken();
+    await serverClient.logout({ returnTo: '/test_return_to' });
+
+    expect(stateStore.delete).not.toHaveBeenCalled();
+    expect(revoked).toEqual([]);
+  });
+
+  test.each([
+    ['no ID token', undefined],
+    ['an ID token that does not decode', '<id_token>'],
+    ['an ID token whose iss is not a valid URL', 'header.eyJpc3MiOiJodHRwczovL1tiYWQifQ.sig'],
+  ])('refuses a session with no domain, no user.iss and %s', async (_, idToken) => {
+    const { tenant } = mockTenant();
+    const stateData = await sessionWith(undefined, { idToken });
+    const stateStore = mockStateStore(stateData);
+    const serverClient = createClient(() => Promise.resolve(tenant), stateStore);
+
+    expect(await serverClient.getSession()).toBeUndefined();
+    await serverClient.logout({ returnTo: '/test_return_to' });
+    expect(stateStore.delete).not.toHaveBeenCalled();
+  });
+
+  test('a stored domain wins over the ID token iss', async () => {
+    const { tenant } = mockTenant();
+    const stateData = await sessionWith(tenant, { domain: 'other.auth0.local' });
+    const serverClient = createClient(() => Promise.resolve(tenant), mockStateStore(stateData));
+
+    expect(await serverClient.getSession()).toBeUndefined();
+  });
+
+  test('static mode still uses the static domain', async () => {
+    const { tenant } = mockTenant();
+    const stateData = await sessionWith('other.auth0.local');
+    const serverClient = createClient(tenant, mockStateStore(stateData));
+
+    expect(await serverClient.getSession()).toBeDefined();
+  });
+});
+
+describe('getAccessTokenForConnection - account key', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+
+  const exchanged = () => new TokenResponse('<connection_token_new>', now() + 3600, undefined, undefined, '<scope>');
+
+  const entry = (accessToken: string, expiresIn: number, loginHint?: string) => ({
+    connection: 'google-oauth2',
+    ...(loginHint && { loginHint }),
+    accessToken,
+    scope: '<scope>',
+    expiresAt: now() + expiresIn,
+  });
+
+  const session = (overrides: Partial<StateData> = {}): StateData => ({
+    user: { sub: 'user_123' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets: [],
+    internal: { sid: '<sid>', createdAt: now() },
+    ...overrides,
+  });
+
+  /** A state store whose `get` returns whatever was last `set`. */
+  const setup = (options: { stored?: StateData } = {}) => {
+    let current = options.stored;
+    const stateStore = {
+      get: vi.fn(async () => current),
+      set: vi.fn(async (_identifier: string, stateData: StateData) => {
+        current = stateData;
+      }),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+    return { serverClient, stateStore, saved: () => current };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('account key', () => {
+    test('a call without loginHint does not use a hinted entry: it exchanges and appends an unhinted one', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockResolvedValue(exchanged());
+      const { serverClient, saved } = setup({
+        stored: session({ connectionTokenSets: [entry('<work>', 3600, 'work@example.com')] }),
+      });
+
+      const result = await serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' });
+
+      expect(spy).toHaveBeenCalledOnce();
+      expect(result.accessToken).toBe('<connection_token_new>');
+      expect(saved()!.connectionTokenSets!.map((t) => [t.loginHint, t.accessToken])).toEqual([
+        ['work@example.com', '<work>'],
+        [undefined, '<connection_token_new>'],
+      ]);
+      expect(saved()!.connectionTokenSets![1]).not.toHaveProperty('loginHint');
+    });
+
+    test('an unhinted exchange replaces only the unhinted entry and keeps the hinted ones', async () => {
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockResolvedValue(exchanged());
+      const { serverClient, saved } = setup({
+        stored: session({
+          connectionTokenSets: [
+            entry('<work>', 3600, 'work@example.com'),
+            entry('<unhinted_old>', -10),
+            entry('<personal>', 3600, 'personal@example.com'),
+          ],
+        }),
+      });
+
+      await serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' });
+
+      expect(saved()!.connectionTokenSets!.map((t) => [t.loginHint, t.accessToken])).toEqual([
+        ['work@example.com', '<work>'],
+        [undefined, '<connection_token_new>'],
+        ['personal@example.com', '<personal>'],
+      ]);
+    });
+
+    test('a hinted exchange replaces only the entry with that hint', async () => {
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockResolvedValue(exchanged());
+      const { serverClient, saved } = setup({
+        stored: session({
+          connectionTokenSets: [entry('<unhinted>', 3600), entry('<work_old>', -10, 'work@example.com')],
+        }),
+      });
+
+      await serverClient.getAccessTokenForConnection({ connection: 'google-oauth2', loginHint: 'work@example.com' });
+
+      expect(saved()!.connectionTokenSets!.map((t) => [t.loginHint, t.accessToken])).toEqual([
+        [undefined, '<unhinted>'],
+        ['work@example.com', '<connection_token_new>'],
+      ]);
+    });
   });
 });

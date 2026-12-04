@@ -13,12 +13,20 @@ export type GrantRequestFn = GrantRequestFnBase;
  * Superset of the MFA sub-client options: `/passwordless/start` requires client
  * authentication on the request body (FR-1c), so the client-auth fields are
  * bundled here. Mirrors the auth method resolution used by `AuthClient`.
+ *
+ * @category Configuration
  */
 export interface PasswordlessClientOptions {
   /**
    * The Auth0 domain, e.g. `tenant.auth0.com`.
    */
   domain: string;
+  /**
+   * Base URL of the authorization server (scheme, host and port). Set by `AuthClient`; defaults to
+   * `https://${domain}`.
+   * @internal
+   */
+  baseUrl?: string;
   /**
    * The Auth0 client ID.
    */

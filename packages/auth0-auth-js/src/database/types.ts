@@ -1,7 +1,18 @@
 import type { TelemetryConfig } from '../telemetry.js';
 
+/**
+ * Options for creating a {@link DatabaseClient}.
+ *
+ * @category Configuration
+ */
 export interface DatabaseClientOptions {
   domain: string;
+  /**
+   * Base URL of the authorization server (scheme, host and port). Set by `AuthClient`; defaults to
+   * `https://${domain}`.
+   * @internal
+   */
+  baseUrl?: string;
   clientId: string;
   customFetch?: typeof fetch;
   /**

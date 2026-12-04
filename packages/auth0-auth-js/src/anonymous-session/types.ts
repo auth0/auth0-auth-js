@@ -8,6 +8,18 @@ export interface AnonymousSessionClientOptions {
    */
   domain: string;
   /**
+   * Base URL of the authorization server (scheme, host and port). Set by `AuthClient`; defaults to
+   * `https://${domain}`.
+   * @internal
+   */
+  baseUrl?: string;
+  /**
+   * Resolves the base URL for each request, when it is only known after discovery (the origin of the mTLS
+   * token endpoint alias). Set by `AuthClient` when `useMtls` is on; takes precedence over `https://${domain}`.
+   * @internal
+   */
+  resolveBaseUrl?: () => Promise<string>;
+  /**
    * The client ID of the application.
    */
   clientId: string;
@@ -70,19 +82,6 @@ export interface AnonymousSession {
    * Scopes granted to this anonymous session.
    */
   scope?: string;
-  /**
-   * `true` when `getAccessToken()` was called with a `sessionToken` that had
-   * expired or been invalidated, and a fresh anonymous identity was silently
-   * created to replace it.
-   *
-   * When `true` the returned `sessionToken` belongs to a **new identity** —
-   * the previous `sub`, any attached metadata, and any server-side state keyed
-   * to the old identity are permanently gone.
-   *
-   * Absent when `createSession()` is called directly or when `getAccessToken()`
-   * is called without a `sessionToken`.
-   */
-  sessionReplaced?: boolean;
 }
 
 /**
