@@ -1,7 +1,7 @@
 import { OrganizationValidationError, PasskeyGetTokenError } from '@auth0/auth0-auth-js';
 import { MissingRequiredArgumentError, MissingTransactionError } from '../errors.js';
-import { applySessionExpiryAtLogin, updateStateData } from '../state/utils.js';
-import { ensureOpenIdScope } from '../utils.js';
+import { applySessionExpiryAtLogin, runBeforeSessionSaved, updateStateData } from '../state/utils.js';
+import { audienceLabel, ensureOpenIdScope, resolveAudienceOption } from '../utils.js';
 import {
   assertVerificationCodes,
   createPasskeyTransaction,
@@ -23,6 +23,7 @@ import type {
   PasskeyGetTokenResult,
   PasskeyStartLoginResult,
   PasskeyStartSignupResult,
+  CompleteLoginOptions,
 } from '../types.js';
 import type { RequestOptions, TokenResponse } from '@auth0/auth0-auth-js';
 
@@ -142,16 +143,24 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
    * @param options The auth session, serialized credential, optional realm/scope/audience/organization, and the `verification` codes when `register()` returned `verificationRequired`.
    * @param storeOptions Optional options used to pass to the State Store (and to resolve the domain in resolver mode).
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the token exchange. Use headers to forward the end user's IP address as auth0-forwarded-for.
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
    * @throws {PasskeyGetTokenError} If there was an issue exchanging the credential for tokens. No session is persisted. When `isRetryable` is `true`, retry as described above. When the cause is `mfa_required`, use `isMfaRequiredError(error)` to narrow the error and read `cause.mfa_token`. When `cause.error` is `invalid_request`, for example for a missing code, the attempt usually stays open: fix the request and call again with the same `authSession`. Otherwise the attempt is usually over, so start again with `register()` or `challenge()`. A temporary failure, such as rate limiting (`statusCode` 429), can leave it open.
    * @throws {OrganizationValidationError} When `organization` is passed and the returned ID token's organization claim is missing or does not match. The error is thrown before the session is written, so no session is persisted in this case.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
    *
+   * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   *
    * @returns A promise resolving to an object containing the authorizationDetails (when RAR was used).
    */
-  async getToken(options: PasskeyGetTokenOptions, storeOptions?: TStoreOptions, requestOptions?: RequestOptions): Promise<PasskeyGetTokenResult> {
+  async getToken(
+    options: PasskeyGetTokenOptions,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
+  ): Promise<PasskeyGetTokenResult> {
     const scope = ensureOpenIdScope(options.scope ?? this.#options.defaultScope);
-    const audience = options.audience ?? this.#options.defaultAudience;
+    const audience = resolveAudienceOption(options, this.#options.defaultAudience);
 
     const domain = await this.#options.resolveDomain(storeOptions);
     const authClient = this.#options.getAuthClient(domain);
@@ -162,7 +171,7 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
       audience,
     }, requestOptions);
 
-    return this.#persistSession(domain, audience, tokenEndpointResponse, storeOptions);
+    return this.#persistSession(domain, audience, scope, tokenEndpointResponse, storeOptions, loginOptions);
   }
 
   /**
@@ -287,6 +296,7 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
    * @param options The serialized credential, a one-time code for every identifier that still needs one (see `verificationRequired`), and optional scope/audience. Set scope/audience in your server code, never from the request.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the token exchange. Use headers to forward the end user's IP address as auth0-forwarded-for.
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}. Any error it throws is rethrown unchanged and nothing is persisted; the transaction is already deleted, as the auth session is used up.
    *
    * @throws {MissingRequiredArgumentError} When `credential` is not provided, or its `response.clientDataJSON` is missing or cannot be read. Auth0 is not called, and the flow is kept.
    * @throws {MissingTransactionError} When no passkey signup or login is in progress, it has expired, or the credential was created for another challenge (for example in another tab, before a newer start replaced the transaction). Auth0 is not called; start a new flow.
@@ -300,7 +310,8 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
   async complete(
     options: PasskeyCompleteOptions,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<PasskeyGetTokenResult> {
     if (!options?.credential) {
       throw new MissingRequiredArgumentError('credential');
@@ -336,7 +347,7 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
     assertVerificationCodes(options.verification, transaction.verificationRequired ?? []);
 
     const scope = ensureOpenIdScope(options.scope ?? this.#options.defaultScope);
-    const audience = options.audience ?? this.#options.defaultAudience;
+    const audience = resolveAudienceOption(options, this.#options.defaultAudience);
     const authClient = this.#options.getAuthClient(transaction.domain);
 
     let tokenEndpointResponse: TokenResponse;
@@ -367,7 +378,7 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
       // see above
     }
 
-    return this.#persistSession(transaction.domain, audience, tokenEndpointResponse, storeOptions);
+    return this.#persistSession(transaction.domain, audience, scope, tokenEndpointResponse, storeOptions, loginOptions);
   }
 
   async #register(options: PasskeyRegisterOptions, storeOptions?: TStoreOptions, requestOptions?: RequestOptions) {
@@ -436,14 +447,24 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
   async #persistSession(
     domain: string,
     audience: string | undefined,
+    scope: string,
     tokenEndpointResponse: TokenResponse,
-    storeOptions?: TStoreOptions
+    storeOptions?: TStoreOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<PasskeyGetTokenResult> {
     const existingStateData = await this.#options.stateStore.get(this.#options.stateStoreIdentifier, storeOptions);
 
-    const stateData = applySessionExpiryAtLogin(
-      updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, { domain }),
-      tokenEndpointResponse.claims
+    const stateData = await runBeforeSessionSaved(
+      applySessionExpiryAtLogin(
+        updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
+          domain,
+          login: true,
+          requestedScope: scope,
+        }),
+        tokenEndpointResponse.claims
+      ),
+      tokenEndpointResponse,
+      loginOptions
     );
 
     await this.#options.stateStore.set(this.#options.stateStoreIdentifier, stateData, true, storeOptions);

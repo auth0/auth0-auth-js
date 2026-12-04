@@ -1,8 +1,11 @@
-import { expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { TokenResponse } from '@auth0/auth0-auth-js';
-import type { StateData } from '../types.js';
+import type { StateData, TokenSet } from '../types.js';
 import { SessionExpiredError } from '../errors.js';
 import {
+  isRefreshOfLogin,
+  findTokenSetIndex,
+  upsertTokenSet,
   updateStateData,
   updateStateDataForConnectionTokenSet,
   matchesConnectionTokenSet,
@@ -1057,4 +1060,269 @@ test('updateStateData + applySessionExpiryAtLogin - different-user re-login yiel
 
   expect(updatedState.user!.sub).toBe('<different_sub>');
   expect(updatedState.sessionExpiresAt).toBe(fresh);
+});
+
+describe('updateStateData - the latest login goes first', () => {
+  const claims = { iss: '<iss>', aud: '<client_id>', sub: '<sub>', iat: 1_000, exp: Date.now() + 500 };
+  const tokenResponse = (accessToken: string, refreshToken?: string, scope = '<scope>') =>
+    ({
+      idToken: '<id_token>',
+      accessToken,
+      refreshToken,
+      expiresAt: Date.now() / 1000 + 500,
+      scope,
+      claims,
+    }) as unknown as TokenResponse;
+  const tokenSet = (audience: string, accessToken: string, scope = '<scope>') => ({
+    audience,
+    accessToken,
+    scope,
+    expiresAt: Date.now() / 1000 + 500,
+  });
+  const session = (): StateData => ({
+    user: { sub: '<sub>', iss: '<iss>' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets: [tokenSet('api-a', '<a>'), tokenSet('api-b', '<b>')],
+    internal: { sid: '<sid>', createdAt: 1 },
+  });
+
+  test('a login puts its token set first and keeps the others', () => {
+    const state = updateStateData('api-c', session(), tokenResponse('<c>', '<rt_c>'), { login: true });
+
+    expect(state.tokenSets.map((t) => t.audience)).toEqual(['api-c', 'api-a', 'api-b']);
+    expect(state.refreshToken).toBe('<rt_c>');
+    expect(state.internal).toEqual({ sid: '<sid>', createdAt: 1 });
+  });
+
+  test('a login replaces the token set with the same audience and scope, and moves it first', () => {
+    const state = updateStateData('api-b', session(), tokenResponse('<b2>', '<rt_b>'), { login: true });
+
+    expect(state.tokenSets.map((t) => [t.audience, t.accessToken])).toEqual([
+      ['api-b', '<b2>'],
+      ['api-a', '<a>'],
+    ]);
+  });
+
+  test('a login keeps a token set with the same audience but another scope', () => {
+    const state = updateStateData('api-b', session(), tokenResponse('<b2>', '<rt_b>', '<other_scope>'), {
+      login: true,
+    });
+
+    expect(state.tokenSets.map((t) => [t.audience, t.scope])).toEqual([
+      ['api-b', '<other_scope>'],
+      ['api-a', '<scope>'],
+      ['api-b', '<scope>'],
+    ]);
+  });
+
+  test('a login without a refresh token keeps the stored refresh token', () => {
+    const state = updateStateData('api-c', session(), tokenResponse('<c>'), { login: true });
+
+    expect(state.tokenSets[0]!.audience).toBe('api-c');
+    expect(state.refreshToken).toBe('<refresh_token>');
+  });
+
+  test('a refresh updates its token set in place', () => {
+    const state = updateStateData('api-b', session(), tokenResponse('<b2>', '<rotated_rt>'));
+
+    expect(state.tokenSets.map((t) => [t.audience, t.accessToken])).toEqual([
+      ['api-a', '<a>'],
+      ['api-b', '<b2>'],
+    ]);
+    expect(state.refreshToken).toBe('<rotated_rt>');
+  });
+
+  test('a refresh for a new audience is appended, never put first', () => {
+    const state = updateStateData('api-c', session(), tokenResponse('<c>', '<rotated_rt>'));
+
+    expect(state.tokenSets.map((t) => t.audience)).toEqual(['api-a', 'api-b', 'api-c']);
+  });
+
+  test("another user's login starts a fresh session", () => {
+    const response = {
+      ...tokenResponse('<x>', '<rt_x>'),
+      claims: { ...claims, sub: '<other_sub>' },
+    } as unknown as TokenResponse;
+
+    const state = updateStateData('api-x', session(), response, { login: true });
+
+    expect(state.tokenSets.map((t) => t.audience)).toEqual(['api-x']);
+    expect(state.internal.sid).not.toBe('<sid>');
+  });
+});
+
+describe('requested scope', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const tokenSet = (overrides: Partial<TokenSet> = {}): TokenSet => ({
+    audience: '<audience>',
+    accessToken: '<access_token>',
+    scope: 'openid read',
+    expiresAt: now() + 3600,
+    ...overrides,
+  });
+  const response = (overrides: Partial<TokenResponse> = {}) =>
+    ({
+      accessToken: '<new_access_token>',
+      expiresAt: now() + 3600,
+      scope: 'openid read',
+      ...overrides,
+    }) as TokenResponse;
+
+  describe('findTokenSetIndex', () => {
+    test('matches on the requested scope, not on the granted scope', () => {
+      const tokenSets = [tokenSet({ scope: 'openid read', requestedScope: 'openid read offline_access' })];
+
+      expect(findTokenSetIndex(tokenSets, '<audience>', 'offline_access openid')).toBe(0);
+    });
+
+    test('matches a token set saved without a requested scope on its granted scope', () => {
+      expect(findTokenSetIndex([tokenSet()], '<audience>', 'read')).toBe(0);
+      expect(findTokenSetIndex([tokenSet()], '<audience>', 'write')).toBe(-1);
+    });
+
+    test('matches any token set for the audience without a scope, and none for another audience', () => {
+      expect(findTokenSetIndex([tokenSet()], '<audience>', undefined)).toBe(0);
+      expect(findTokenSetIndex([tokenSet()], '<other_audience>', undefined)).toBe(-1);
+    });
+
+    test('prefers a token set that has not expired', () => {
+      const tokenSets = [tokenSet({ accessToken: '<expired>', expiresAt: now() - 10 }), tokenSet({ scope: 'openid read write' })];
+
+      expect(findTokenSetIndex(tokenSets, '<audience>', 'read')).toBe(1);
+    });
+
+    test('ranks a token set without a granted scope last', () => {
+      const tokenSets = [tokenSet({ scope: undefined, requestedScope: 'read' }), tokenSet({ scope: 'openid read write' })];
+
+      expect(findTokenSetIndex(tokenSets, '<audience>', 'read')).toBe(1);
+    });
+
+    test('prefers the fewest scopes in the key, then the token set stored first', () => {
+      const wide = tokenSet({ scope: 'openid read write' });
+
+      expect(findTokenSetIndex([wide, tokenSet()], '<audience>', 'read')).toBe(1);
+      expect(findTokenSetIndex([tokenSet({ accessToken: '<first>' }), tokenSet()], '<audience>', 'read')).toBe(0);
+    });
+  });
+
+  describe('upsertTokenSet', () => {
+    test('stores the requested scope only when it differs from the granted scope', () => {
+      const [narrowed] = upsertTokenSet([], '<audience>', response(), 'openid read offline_access');
+      const [same] = upsertTokenSet([], '<audience>', response(), 'read openid');
+
+      expect(narrowed!.requestedScope).toBe('openid read offline_access');
+      expect(same).not.toHaveProperty('requestedScope');
+    });
+
+    test('replaces the token set found for the requested scope in place and keeps its key', () => {
+      const tokenSets = [
+        tokenSet({ audience: '<other_audience>' }),
+        tokenSet({ expiresAt: now() - 10, requestedScope: 'openid read offline_access' }),
+      ];
+
+      const updated = upsertTokenSet(tokenSets, '<audience>', response(), 'openid read');
+
+      expect(updated).toHaveLength(2);
+      expect(updated[0]).toBe(tokenSets[0]);
+      expect(updated[1]).toMatchObject({
+        accessToken: '<new_access_token>',
+        scope: 'openid read',
+        requestedScope: 'openid read offline_access',
+      });
+    });
+
+    test('keys a narrower token on the requested scope alone, so the key never claims a scope the token lost', () => {
+      const tokenSets = [tokenSet({ scope: 'openid read write', expiresAt: now() - 10 })];
+
+      const [updated] = upsertTokenSet(tokenSets, '<audience>', response({ scope: 'openid read' }), 'read');
+
+      expect(updated).toMatchObject({ scope: 'openid read', requestedScope: 'read' });
+      expect(findTokenSetIndex([updated!], '<audience>', 'write')).toBe(-1);
+    });
+
+    test('merges the keys of two asks that Auth0 answers with the same granted scope', () => {
+      const tokenSets = [tokenSet({ requestedScope: 'openid read offline_access' })];
+
+      const updated = upsertTokenSet(tokenSets, '<audience>', response({ scope: 'read openid' }), 'openid read write');
+
+      expect(updated).toHaveLength(1);
+      expect(updated[0]!.requestedScope).toBe('openid read offline_access write');
+      expect(findTokenSetIndex(updated, '<audience>', 'openid read offline_access')).toBe(0);
+      expect(findTokenSetIndex(updated, '<audience>', 'openid read write')).toBe(0);
+    });
+
+    test('does not merge two asks answered without a granted scope', () => {
+      const first = upsertTokenSet([], '<audience>', response({ accessToken: '<token_a>', scope: undefined }), 'a');
+      const both = upsertTokenSet(first, '<audience>', response({ accessToken: '<token_b>', scope: undefined }), 'b');
+
+      expect(both.map(({ accessToken, requestedScope }) => [accessToken, requestedScope])).toEqual([
+        ['<token_a>', 'a'],
+        ['<token_b>', 'b'],
+      ]);
+    });
+
+    test('without a requested scope, replaces the token set with the same granted scope and keeps its key', () => {
+      const tokenSets = [tokenSet({ requestedScope: 'openid read offline_access' })];
+
+      const updated = upsertTokenSet(tokenSets, '<audience>', response({ scope: 'read openid' }));
+
+      expect(updated).toHaveLength(1);
+      expect(updated[0]).toMatchObject({ accessToken: '<new_access_token>', requestedScope: 'openid read offline_access' });
+    });
+
+    test('without a requested scope or a granted scope, replaces the token set that records neither', () => {
+      const tokenSets = [tokenSet({ scope: undefined })];
+
+      const updated = upsertTokenSet(tokenSets, '<audience>', response({ scope: undefined }));
+
+      expect(updated).toEqual([expect.objectContaining({ accessToken: '<new_access_token>' })]);
+    });
+
+    test('appends a token set for another audience', () => {
+      const tokenSets = [tokenSet()];
+
+      const updated = upsertTokenSet(tokenSets, '<other_audience>', response(), 'openid read');
+
+      expect(updated).toHaveLength(2);
+      expect(updated[1]!.audience).toBe('<other_audience>');
+    });
+  });
+
+  test('updateStateData - saves the requested scope with the token, for a new and an existing session', () => {
+    const fresh = updateStateData('<audience>', undefined, response(), { requestedScope: 'openid read offline_access' });
+    const existing = updateStateData('<audience>', fresh, response({ accessToken: '<newer_access_token>' }), {
+      requestedScope: 'openid read offline_access',
+    });
+
+    expect(fresh.tokenSets).toEqual([expect.objectContaining({ requestedScope: 'openid read offline_access' })]);
+    expect(existing.tokenSets).toEqual([
+      expect.objectContaining({ accessToken: '<newer_access_token>', requestedScope: 'openid read offline_access' }),
+    ]);
+  });
+});
+
+describe('isRefreshOfLogin', () => {
+  const tokenSet = (audience: string, scope: string, requestedScope?: string): TokenSet => ({
+    audience,
+    accessToken: '<access_token>',
+    scope,
+    requestedScope,
+    expiresAt: 0,
+  });
+  // The login asked for `email`, which the client's own scope leaves out.
+  const tokenSets = [tokenSet('api-a', 'openid profile', 'openid profile email'), tokenSet('api-b', 'openid')];
+
+  test.each([
+    ['no tokens in the session', [], 'api-a', undefined, false],
+    ['another audience than the login', tokenSets, 'api-b', undefined, false],
+    ['no scope sent: Auth0 answers with the grant of the login', tokenSets, 'api-a', undefined, true],
+    ['a scope that leaves out part of the scope the login asked for', tokenSets, 'api-a', 'openid profile', false],
+    ['the whole scope the login asked for', tokenSets, 'api-a', 'openid profile email', true],
+    ['more than the scope the login asked for', tokenSets, 'api-a', 'openid profile email read', true],
+    ['the scope in another order, without "openid"', tokenSets, 'api-a', 'email profile', true],
+    ['a login with no requested scope: its granted scope is the one asked for', [tokenSet('api-a', 'openid profile')], 'api-a', 'profile', true],
+  ] as const)('%s', (_, sets, audience, sentScope, expected) => {
+    expect(isRefreshOfLogin([...sets], audience, sentScope)).toBe(expected);
+  });
 });
