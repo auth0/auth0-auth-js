@@ -14,7 +14,7 @@ import * as Auth0AuthJs from '@auth0/auth0-auth-js';
 
 import { setupServer } from 'msw/node';
 import { http, HttpResponse, delay } from 'msw';
-import { generateToken } from './test-utils/tokens.js';
+import { generateToken, jwks } from './test-utils/tokens.js';
 import {
   AnonymousStore,
   AuthorizationParameters,
@@ -13367,6 +13367,405 @@ describe('anonymous session clearing', () => {
     expect(capturedBody.audience).toBe('urn:auth0:anon_transfer');
   });
 });
+describe('allowInsecureRequests and keepDomainPath', () => {
+  const secret = '<secret>';
+
+  /** Mocks an authorization server; returns the URLs it was called on. */
+  const useAuthorizationServer = (origin: string, issuer: string, discoveryUrl: string) => {
+    const calls: string[] = [];
+    server.use(
+      http.get(discoveryUrl, ({ request }) => {
+        calls.push(`GET ${request.url}`);
+        return HttpResponse.json({
+          issuer,
+          authorization_endpoint: `${origin}/authorize`,
+          token_endpoint: `${origin}/oauth/token`,
+          jwks_uri: `${origin}/.well-known/jwks.json`,
+        });
+      }),
+      http.post(`${origin}/oauth/token`, ({ request }) => {
+        calls.push(`POST ${request.url}`);
+        return HttpResponse.json({ access_token: '<access_token_new>', token_type: 'Bearer', expires_in: 3600 });
+      })
+    );
+    return calls;
+  };
+
+  const session = (sessionDomain: string): StateData => ({
+    user: { sub: 'user_123' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets: [],
+    domain: sessionDomain,
+    internal: { sid: '<sid>', createdAt: Math.floor(Date.now() / 1000) },
+  });
+
+  const stateStoreWith = (stored?: StateData) => ({
+    get: vi.fn().mockResolvedValue(stored),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  });
+
+  const newClient = (options: Partial<ConstructorParameters<typeof ServerClient>[0]>) =>
+    new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      stateStore: new DefaultStateStore({ secret }),
+      transactionStore: new DefaultTransactionStore({ secret }),
+      authorizationParams: { redirect_uri: 'http://localhost:4000/callback' },
+      ...options,
+    });
+
+  test('an http domain with allowInsecureRequests uses http for discovery, the token endpoint and logout', async () => {
+    const origin = 'http://localhost:3999';
+    const calls = useAuthorizationServer(origin, `${origin}/`, `${origin}/.well-known/openid-configuration`);
+    const serverClient = newClient({
+      domain: origin,
+      allowInsecureRequests: true,
+      stateStore: stateStoreWith(session('localhost:3999')),
+    });
+
+    const loginUrl = await serverClient.startInteractiveLogin();
+    const tokenSet = await serverClient.getAccessToken();
+    const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:4000' });
+
+    expect(loginUrl.origin).toBe(origin);
+    expect(tokenSet.accessToken).toBe('<access_token_new>');
+    expect(logoutUrl.origin + logoutUrl.pathname).toBe(`${origin}/v2/logout`);
+    expect(calls).toEqual([`GET ${origin}/.well-known/openid-configuration`, `POST ${origin}/oauth/token`]);
+  });
+
+  test('an http domain without allowInsecureRequests still uses https, as before', async () => {
+    const calls = useAuthorizationServer(
+      'https://localhost:3999',
+      'https://localhost:3999/',
+      'https://localhost:3999/.well-known/openid-configuration'
+    );
+
+    const loginUrl = await newClient({ domain: 'http://localhost:3999' }).startInteractiveLogin();
+
+    expect(loginUrl.origin).toBe('https://localhost:3999');
+    expect(calls).toEqual(['GET https://localhost:3999/.well-known/openid-configuration']);
+  });
+
+  /** Mocks discovery over https that lists `http` endpoints; returns the URLs it was called on. */
+  const useMixedServer = (host: string) => {
+    const calls: string[] = [];
+    server.use(
+      http.get(`https://${host}/.well-known/openid-configuration`, ({ request }) => {
+        calls.push(`GET ${request.url}`);
+        return HttpResponse.json({
+          issuer: `https://${host}/`,
+          authorization_endpoint: `http://${host}/authorize`,
+          token_endpoint: `http://${host}/oauth/token`,
+          jwks_uri: `https://${host}/.well-known/jwks.json`,
+        });
+      }),
+      http.post(`http://${host}/oauth/token`, ({ request }) => {
+        calls.push(`POST ${request.url}`);
+        return HttpResponse.json({ access_token: '<access_token_new>', token_type: 'Bearer', expires_in: 3600 });
+      })
+    );
+    return calls;
+  };
+
+  /** The URL of the first request a login makes (the discovery request), answered with a 404. */
+  const firstRequestOfLogin = async (options: Partial<ConstructorParameters<typeof ServerClient>[0]>) => {
+    const urls: string[] = [];
+    server.use(
+      http.get(/.*/, ({ request }) => {
+        urls.push(request.url);
+        return new HttpResponse(null, { status: 404 });
+      })
+    );
+    await newClient({ discoveryCache: { ttl: 0 }, ...options })
+      .startInteractiveLogin()
+      .catch(() => undefined);
+    return urls[0];
+  };
+
+  test('a domain resolver never allows http endpoints from the discovery document, even with allowInsecureRequests', async () => {
+    const calls = useMixedServer('mixed-resolver.test');
+    const serverClient = newClient({
+      domain: () => 'mixed-resolver.test',
+      allowInsecureRequests: true,
+      stateStore: stateStoreWith(session('mixed-resolver.test')),
+    });
+
+    await expect(serverClient.getAccessToken()).rejects.toBeInstanceOf(Auth0AuthJs.TokenByRefreshTokenError);
+    expect(calls).toEqual(['GET https://mixed-resolver.test/.well-known/openid-configuration']);
+  });
+
+  test('a domain resolver uses https even for an http URL, with allowInsecureRequests', async () => {
+    const calls = useAuthorizationServer(
+      'https://localhost:3998',
+      'https://localhost:3998/',
+      'https://localhost:3998/.well-known/openid-configuration'
+    );
+
+    const loginUrl = await newClient({
+      domain: () => 'http://localhost:3998',
+      allowInsecureRequests: true,
+    }).startInteractiveLogin();
+
+    expect(loginUrl.origin).toBe('https://localhost:3998');
+    expect(calls).toEqual(['GET https://localhost:3998/.well-known/openid-configuration']);
+  });
+
+  test('a static https domain with allowInsecureRequests uses http endpoints from the discovery document', async () => {
+    const calls = useMixedServer('mixed-static-on.test');
+    const serverClient = newClient({
+      domain: 'mixed-static-on.test',
+      allowInsecureRequests: true,
+      stateStore: stateStoreWith(session('mixed-static-on.test')),
+    });
+
+    const loginUrl = await serverClient.startInteractiveLogin();
+    const tokenSet = await serverClient.getAccessToken();
+
+    expect(loginUrl.origin).toBe('http://mixed-static-on.test');
+    expect(tokenSet.accessToken).toBe('<access_token_new>');
+    expect(calls).toEqual([
+      'GET https://mixed-static-on.test/.well-known/openid-configuration',
+      'POST http://mixed-static-on.test/oauth/token',
+    ]);
+  });
+
+  test('a static https domain without allowInsecureRequests refuses http endpoints from the discovery document', async () => {
+    const calls = useMixedServer('mixed-static-off.test');
+    const serverClient = newClient({
+      domain: 'mixed-static-off.test',
+      stateStore: stateStoreWith(session('mixed-static-off.test')),
+    });
+
+    await expect(serverClient.getAccessToken()).rejects.toBeInstanceOf(Auth0AuthJs.TokenByRefreshTokenError);
+    expect(calls).toEqual(['GET https://mixed-static-off.test/.well-known/openid-configuration']);
+  });
+
+  test('a domain resolver refuses backchannel logout when jwks_uri uses http, without fetching it', async () => {
+    const host = 'jwks-http.test';
+    const jwksFetches: string[] = [];
+    server.use(
+      http.get(`https://${host}/.well-known/openid-configuration`, () =>
+        HttpResponse.json({
+          issuer: `https://${host}/`,
+          authorization_endpoint: `https://${host}/authorize`,
+          token_endpoint: `https://${host}/oauth/token`,
+          jwks_uri: `http://${host}/.well-known/jwks.json`,
+        })
+      ),
+      http.get(`http://${host}/.well-known/jwks.json`, ({ request }) => {
+        jwksFetches.push(request.url);
+        return HttpResponse.json({ keys: jwks });
+      })
+    );
+    const stateStore = stateStoreWith();
+    const logoutToken = await generateToken(host, 'user_123', '<client_id>', undefined, {
+      sid: '<sid>',
+      events: { 'http://schemas.openid.net/event/backchannel-logout': {} },
+    });
+
+    await expect(
+      newClient({ domain: () => host, allowInsecureRequests: true, stateStore }).handleBackchannelLogout(logoutToken)
+    ).rejects.toBeInstanceOf(Auth0AuthJs.VerifyLogoutTokenError);
+    expect(jwksFetches).toEqual([]);
+    expect(stateStore.deleteByLogoutToken).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['static', (value: string) => value],
+    ['resolver', (value: string) => () => value],
+  ] as const)('a %s host that starts with "http" is a host, not a URL', async (_mode, toDomain) => {
+    for (const host of ['httpbin.example.com', 'https-login.example.com']) {
+      expect(await firstRequestOfLogin({ domain: toDomain(host) })).toBe(
+        `https://${host}/.well-known/openid-configuration`
+      );
+    }
+  });
+
+  test('an upper-case scheme is recognised, and the host is lower-cased', async () => {
+    expect(await firstRequestOfLogin({ domain: 'HTTPS://Tenant.example.com' })).toBe(
+      'https://tenant.example.com/.well-known/openid-configuration'
+    );
+    expect(await firstRequestOfLogin({ domain: 'HTTP://localhost:3997', allowInsecureRequests: true })).toBe(
+      'http://localhost:3997/.well-known/openid-configuration'
+    );
+  });
+
+  test('a bare host with a port and a path keeps both with keepDomainPath', async () => {
+    expect(await firstRequestOfLogin({ domain: 'host.example.com:8443/oauth2/a', keepDomainPath: true })).toBe(
+      'https://host.example.com:8443/oauth2/a/.well-known/openid-configuration'
+    );
+  });
+
+  test('the query, fragment and credentials of a domain URL are dropped, as before', async () => {
+    const value = 'https://user:pass@strip.example.com/?x=1#frag';
+    const expected = 'https://strip.example.com/.well-known/openid-configuration';
+
+    expect(await firstRequestOfLogin({ domain: value })).toBe(expected);
+    expect(await firstRequestOfLogin({ domain: () => value })).toBe(expected);
+  });
+
+  test('with keepDomainPath, a static /.well-known/ metadata URL is refused by the constructor', () => {
+    const metadataUrl = 'https://myorg.okta.test/oauth2/default/.well-known/openid-configuration';
+
+    expect(() => newClient({ domain: metadataUrl, keepDomainPath: true })).toThrow(Auth0AuthJs.DomainValidationError);
+  });
+
+  test('keepDomainPath discovers a path issuer under its path and stores the path in the domain', async () => {
+    const issuer = 'https://myorg.okta.test/oauth2/default';
+    const calls = useAuthorizationServer('https://myorg.okta.test', issuer, `${issuer}/.well-known/openid-configuration`);
+    const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+
+    const loginUrl = await newClient({ domain: issuer, keepDomainPath: true, transactionStore }).startInteractiveLogin();
+
+    expect(loginUrl.origin + loginUrl.pathname).toBe('https://myorg.okta.test/authorize');
+    expect(calls).toEqual([`GET ${issuer}/.well-known/openid-configuration`]);
+    expect(transactionStore.set.mock.calls[0]![1].domain).toBe('myorg.okta.test/oauth2/default');
+  });
+
+  test('with keepDomainPath, a session of another issuer on the same host is not served', async () => {
+    const stored = session('myorg.okta.test/oauth2/a');
+
+    const sameIssuer = newClient({
+      domain: () => 'https://myorg.okta.test/oauth2/a',
+      keepDomainPath: true,
+      stateStore: stateStoreWith(stored),
+    });
+    const otherIssuer = newClient({
+      domain: () => 'https://myorg.okta.test/oauth2/b',
+      keepDomainPath: true,
+      stateStore: stateStoreWith(stored),
+    });
+
+    expect(await sameIssuer.getUser()).toEqual({ sub: 'user_123' });
+    expect(await otherIssuer.getUser()).toBeUndefined();
+  });
+
+  test('with keepDomainPath, a legacy session with only an ID token is matched on the issuer path', async () => {
+    const legacy: StateData = {
+      user: { sub: 'user_123' },
+      // A path issuer's ID token carries the issuer exactly as configured, without a trailing slash.
+      idToken: await generateToken('myorg.okta.test', 'user_123', '<client_id>', 'https://myorg.okta.test/oauth2/a'),
+      refreshToken: '<refresh_token>',
+      tokenSets: [],
+      internal: { sid: '<sid>', createdAt: Math.floor(Date.now() / 1000) },
+    };
+    const clientFor = (issuer: string) =>
+      newClient({ domain: () => issuer, keepDomainPath: true, stateStore: stateStoreWith(legacy) });
+
+    expect(await clientFor('https://myorg.okta.test/oauth2/a').getUser()).toEqual({ sub: 'user_123' });
+    expect(await clientFor('https://myorg.okta.test/oauth2/b').getUser()).toBeUndefined();
+  });
+
+  test('with keepDomainPath, a legacy session with only user.iss is matched on the issuer path', async () => {
+    const legacy: StateData = {
+      user: { sub: 'user_123', iss: 'https://myorg.okta.test/oauth2/a' },
+      idToken: '<id_token>',
+      refreshToken: '<refresh_token>',
+      tokenSets: [],
+      internal: { sid: '<sid>', createdAt: Math.floor(Date.now() / 1000) },
+    };
+    const clientFor = (issuer: string) =>
+      newClient({ domain: () => issuer, keepDomainPath: true, stateStore: stateStoreWith(legacy) });
+
+    expect(await clientFor('https://myorg.okta.test/oauth2/a').getUser()).toEqual(legacy.user);
+    expect(await clientFor('https://myorg.okta.test/oauth2/b').getUser()).toBeUndefined();
+  });
+
+  describe('with keepDomainPath, backchannel logout in resolver mode', () => {
+    const issuerA = 'https://bcl.okta.test/oauth2/a';
+    const logoutTokenFrom = (issuer: string) =>
+      generateToken('bcl.okta.test', 'user_123', '<client_id>', issuer, {
+        sid: '<sid>',
+        events: { 'http://schemas.openid.net/event/backchannel-logout': {} },
+      });
+
+    test('deletes the session of a path issuer, with the verified iss', async () => {
+      server.use(
+        http.get(`${issuerA}/.well-known/openid-configuration`, () =>
+          HttpResponse.json({
+            issuer: issuerA,
+            authorization_endpoint: `${issuerA}/v1/authorize`,
+            token_endpoint: `${issuerA}/v1/token`,
+            jwks_uri: `${issuerA}/v1/keys`,
+          })
+        ),
+        http.get(`${issuerA}/v1/keys`, () => HttpResponse.json({ keys: jwks }))
+      );
+      const stateStore = stateStoreWith();
+
+      await newClient({ domain: () => issuerA, keepDomainPath: true, stateStore }).handleBackchannelLogout(
+        await logoutTokenFrom(issuerA)
+      );
+
+      expect(stateStore.deleteByLogoutToken).toHaveBeenCalledWith(
+        { sid: '<sid>', sub: 'user_123', iss: issuerA },
+        undefined
+      );
+    });
+
+    test('refuses a logout token of another issuer on the same host', async () => {
+      const stateStore = stateStoreWith();
+
+      await expect(
+        newClient({ domain: () => issuerA, keepDomainPath: true, stateStore }).handleBackchannelLogout(
+          await logoutTokenFrom('https://bcl.okta.test/oauth2/b')
+        )
+      ).rejects.toThrow('Logout token issuer does not match the resolved domain');
+      expect(stateStore.deleteByLogoutToken).not.toHaveBeenCalled();
+    });
+  });
+
+  test('with keepDomainPath, the Enterprise Connect lookup stays at the root of the host', async () => {
+    const lookups: string[] = [];
+    server.use(
+      http.get('https://myorg.okta.test/.well-known/webfinger', ({ request }) => {
+        lookups.push(new URL(request.url).pathname);
+        return new HttpResponse(null, { status: 404 });
+      })
+    );
+
+    const result = await newClient({
+      domain: 'https://myorg.okta.test/oauth2/default',
+      keepDomainPath: true,
+    }).startEnterpriseLogin({ email: 'user@keep-domain-path.example' });
+
+    expect(result).toBeNull();
+    expect(lookups).toEqual(['/.well-known/webfinger']);
+  });
+
+  test('looks up the Enterprise Connect domain over https even when allowInsecureRequests is on', async () => {
+    const origin = 'http://localhost:3997';
+    useAuthorizationServer(origin, `${origin}/`, `${origin}/.well-known/openid-configuration`);
+    const lookups: string[] = [];
+    server.use(
+      http.get('https://localhost:3997/.well-known/webfinger', ({ request }) => {
+        const url = new URL(request.url);
+        lookups.push(url.origin + url.pathname);
+        return HttpResponse.json({
+          subject: url.searchParams.get('resource'),
+          links: [{ rel: 'http://openid.net/specs/connect/1.0/issuer', href: `${origin}/` }],
+        });
+      })
+    );
+
+    const url = await newClient({
+      domain: origin,
+      allowInsecureRequests: true,
+      enterpriseConnect: true,
+      stateStore: undefined,
+    }).startEnterpriseLogin({ email: 'user@insecure-webfinger.example' });
+
+    expect(lookups).toEqual(['https://localhost:3997/.well-known/webfinger']);
+    expect(url).not.toBeNull();
+    expect(url!.origin + url!.pathname).toBe(`${origin}/authorize`);
+  });
+});
+
+
 
 describe('completeInteractiveLogin - max_age', () => {
   const now = () => Math.floor(Date.now() / 1000);
