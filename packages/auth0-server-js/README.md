@@ -4,6 +4,7 @@ Using this SDK as-is in your application may not be trivial, as it is designed t
 
 ![Release](https://img.shields.io/npm/v/@auth0/auth0-server-js)
 ![Downloads](https://img.shields.io/npm/dw/@auth0/auth0-server-js)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/auth0/auth0-auth-js)
 [![License](https://img.shields.io/:license-mit-blue.svg?style=flat)](https://opensource.org/licenses/MIT)
 
 📚 [Documentation](#documentation) - 🚀 [Getting Started](#getting-started) - 💬 [Feedback](#feedback)
@@ -53,6 +54,8 @@ const auth0 = new ServerClient<StoreOptions>({
 
 The `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, and `AUTH0_CLIENT_SECRET` can be obtained from the [Auth0 Dashboard](https://manage.auth0.com) once you've created an application. **This application must be a `Regular Web Application`**.
 The `AUTH0_REDIRECT_URI` is needed to tell Auth0 what URL to redirect back to after successful authentication, e.g. `http://localhost:3000/auth/callback`. Your application needs to handle this endpoint and call the SDK's `completeInteractiveLogin(url: string)` to finish the authentication process. See below for more information.
+
+For an issuer with a path, such as `https://myorg.okta.com/oauth2/default`, set `keepDomainPath: true`. For local development and tests against a mock server over `http`, set `allowInsecureRequests: true`; do not enable it in production. See [Configuring an issuer URL and local development over http](./EXAMPLES.md#configuring-an-issuer-url-and-local-development-over-http).
 
 To put a time limit on each HTTP request the SDK makes to Auth0, set `httpTimeout` in milliseconds. It is not set by default. See [Configuring a request time limit](./EXAMPLES.md#configuring-a-request-time-limit).
 

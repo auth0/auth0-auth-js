@@ -1,5 +1,7 @@
-import { updateStateData, applySessionExpiryAtLogin } from '../state/utils.js';
-import type { ServerMfaClientOptions, MfaVerifyResponse } from './types.js';
+import { updateStateData, applySessionExpiryAtLogin, runBeforeSessionSaved } from '../state/utils.js';
+import type { CompleteLoginOptions } from '../types.js';
+import { audienceLabel, mergeScopes, resolveAudienceOption } from '../utils.js';
+import type { ServerMfaClientOptions, MfaVerifyResponse, ServerMfaVerifyOptions } from './types.js';
 import type {
   ListAuthenticatorsOptions,
   AuthenticatorResponse,
@@ -7,7 +9,6 @@ import type {
   EnrollmentResponse,
   ChallengeOptions,
   ChallengeResponse,
-  MfaVerifyOptions,
   RequestOptions,
 } from '@auth0/auth0-auth-js';
 
@@ -26,33 +27,66 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * Lists all MFA authenticators enrolled by the user.
    *
    * @param options - Options for listing authenticators
+   * @param requestOptions - Optional per-request options (signal, headers, customFetch).
+   * @param storeOptions - Optional options used to resolve the domain in resolver (multi-tenant) mode.
+   *   It comes after `requestOptions`, so a resolver-mode call that sets no per-request options passes
+   *   `undefined` before it. Unlike `verify` and the other sub-clients, this method has always taken
+   *   `requestOptions` second, and that order is kept so existing callers do not break.
    * @returns Promise resolving to an array of enrolled authenticators
    * @throws {MfaListAuthenticatorsError} When the request fails
    */
-  async listAuthenticators(options: ListAuthenticatorsOptions, requestOptions?: RequestOptions): Promise<AuthenticatorResponse[]> {
-    return this.#options.authClient.mfa.listAuthenticators(options, requestOptions);
+  async listAuthenticators(
+    options: ListAuthenticatorsOptions,
+    requestOptions?: RequestOptions,
+    storeOptions?: TStoreOptions
+  ): Promise<AuthenticatorResponse[]> {
+    const domain = await this.#options.resolveDomain(storeOptions);
+    const authClient = this.#options.getAuthClient(domain);
+    return authClient.mfa.listAuthenticators(options, requestOptions);
   }
 
   /**
    * Enrolls a new MFA authenticator for the user.
    *
    * @param options - Enrollment options
+   * @param requestOptions - Optional per-request options (signal, headers, customFetch).
+   * @param storeOptions - Optional options used to resolve the domain in resolver (multi-tenant) mode.
+   *   It comes after `requestOptions`, so a resolver-mode call that sets no per-request options passes
+   *   `undefined` before it. Unlike `verify` and the other sub-clients, this method has always taken
+   *   `requestOptions` second, and that order is kept so existing callers do not break.
    * @returns Promise resolving to enrollment response with authenticator details
    * @throws {MfaEnrollmentError} When enrollment fails
    */
-  async enrollAuthenticator(options: EnrollAuthenticatorOptions, requestOptions?: RequestOptions): Promise<EnrollmentResponse> {
-    return this.#options.authClient.mfa.enrollAuthenticator(options, requestOptions);
+  async enrollAuthenticator(
+    options: EnrollAuthenticatorOptions,
+    requestOptions?: RequestOptions,
+    storeOptions?: TStoreOptions
+  ): Promise<EnrollmentResponse> {
+    const domain = await this.#options.resolveDomain(storeOptions);
+    const authClient = this.#options.getAuthClient(domain);
+    return authClient.mfa.enrollAuthenticator(options, requestOptions);
   }
 
   /**
    * Initiates an MFA challenge for user verification.
    *
    * @param options - Challenge options
+   * @param requestOptions - Optional per-request options (signal, headers, customFetch).
+   * @param storeOptions - Optional options used to resolve the domain in resolver (multi-tenant) mode.
+   *   It comes after `requestOptions`, so a resolver-mode call that sets no per-request options passes
+   *   `undefined` before it. Unlike `verify` and the other sub-clients, this method has always taken
+   *   `requestOptions` second, and that order is kept so existing callers do not break.
    * @returns Promise resolving to challenge response with challenge details
    * @throws {MfaChallengeError} When the challenge fails
    */
-  async challengeAuthenticator(options: ChallengeOptions, requestOptions?: RequestOptions): Promise<ChallengeResponse> {
-    return this.#options.authClient.mfa.challengeAuthenticator(options, requestOptions);
+  async challengeAuthenticator(
+    options: ChallengeOptions,
+    requestOptions?: RequestOptions,
+    storeOptions?: TStoreOptions
+  ): Promise<ChallengeResponse> {
+    const domain = await this.#options.resolveDomain(storeOptions);
+    const authClient = this.#options.getAuthClient(domain);
+    return authClient.mfa.challengeAuthenticator(options, requestOptions);
   }
 
   /**
@@ -61,26 +95,68 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * Exchanges the MFA token and verification code for access, ID, and refresh tokens,
    * then saves them into the user's session automatically.
    *
-   * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify
-   * @param storeOptions - Optional options forwarded to the session store. Can be omitted when
-   *   using the built-in stores; required if your custom store needs extra context (e.g. a request object).
+   * What it saves depends on `options.origin`, which tells what Auth0 answered with `mfa_required`:
+   * - `'login'`: this completes a login (`completePasswordless`, `passkey.getToken`, ...), so the session is saved as
+   *   after any login: this token set goes first, `user`, `sid` and the session start time come from its ID token,
+   *   and a different user or organization starts a fresh session.
+   * - `'refresh'` (the default): this completes the step-up of a session that already exists (`getAccessToken()`), so
+   *   the `user`, `sid` and session start time of that session are kept, like on a refresh.
+   *
+   * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify. Pass `origin`
+   *   (see {@link ServerMfaVerifyOptions}), and the `scope` of the `getAccessToken()` call that Auth0 answered with
+   *   `mfa_required`, so the new token is found again for it.
+   * @param storeOptions - Optional options forwarded to the session store (and used to resolve the
+   *   domain in resolver mode). Can be omitted when using the built-in stores in static mode; required
+   *   if your custom store needs extra context (e.g. a request object) or you are in resolver mode.
+   * @param requestOptions - Optional per-request options (signal, headers, customFetch).
+   * @param loginOptions - Optional options. `beforeSessionSaved` runs once the session is built, before it is saved;
+   *   see {@link CompleteLoginOptions}.
    * @returns The tokens returned by Auth0 after successful verification
    * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code)
+   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    */
-  async verify(options: MfaVerifyOptions, storeOptions?: TStoreOptions, requestOptions?: RequestOptions): Promise<MfaVerifyResponse> {
-    const tokenResponse = await this.#options.authClient.mfa.verify(options, requestOptions);
+  async verify(
+    options: ServerMfaVerifyOptions,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
+  ): Promise<MfaVerifyResponse> {
+    const domain = await this.#options.resolveDomain(storeOptions);
+    const authClient = this.#options.getAuthClient(domain);
 
-    const audience = options.audience ?? this.#options.defaultAudience;
-    const existingStateData = await this.#options.stateStore.get(
-      this.#options.stateStoreIdentifier,
-      storeOptions
-    );
+    const tokenResponse = await authClient.mfa.verify(options, requestOptions);
 
-    const updatedStateData = applySessionExpiryAtLogin(
-      updateStateData(audience, existingStateData, tokenResponse, {
-        domain: this.#options.domain,
-      }),
-      tokenResponse.claims
+    const storedStateData = await this.#options.stateStore.get(this.#options.stateStoreIdentifier, storeOptions);
+    // A response without an ID token gives `updateStateData` no `iss`/`sub` to compare, so it would
+    // keep the stored user. If that session belongs to another tenant, start a fresh one instead of
+    // stamping this tenant's domain on the other tenant's user and tokens.
+    const existingStateData =
+      storedStateData && this.#options.isSessionForDomain(storedStateData, domain) ? storedStateData : undefined;
+
+    // The audience the new token is stored under, by the rule of what Auth0 answered with `mfa_required`. An `audience`
+    // key in the call wins, also when it is `''` or `undefined`, which mean no audience.
+    // - A login uses the audience of the client, as the logins do.
+    // - A refresh (a step-up of `getAccessToken()`) uses the rule of `getAccessToken()`: a refresh without an audience is
+    //   for the grant of the session's refresh token, which is the latest login's, so it is stored under that login's
+    //   audience (`tokenSets[0]`), and the audience of the client is only the fallback for a session without token sets.
+    const audience =
+      options.origin === 'login'
+        ? audienceLabel(resolveAudienceOption(options, this.#options.defaultAudience))
+        : (resolveAudienceOption(options, undefined) ??
+          existingStateData?.tokenSets[0]?.audience ??
+          this.#options.defaultAudience);
+
+    const updatedStateData = await runBeforeSessionSaved(
+      applySessionExpiryAtLogin(
+        updateStateData(audience, existingStateData, tokenResponse, {
+          domain,
+          login: options.origin === 'login',
+          requestedScope: options.scope ? mergeScopes(this.#options.defaultScope, options.scope) : undefined,
+        }),
+        tokenResponse.claims
+      ),
+      tokenResponse,
+      loginOptions
     );
 
     await this.#options.stateStore.set(

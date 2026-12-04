@@ -84,9 +84,8 @@ export function assertValidOrganization(organization: string): void {
  * - any other value is matched case-insensitively against `org_name`.
  *
  * Validation only applies when an ID token was returned. If no ID token is present
- * (`claims` is undefined) there is nothing to validate and the function is a no-op —
- * for example, token-exchange flows that return only an access token. When an ID token
- * is present, a missing or mismatched organization claim throws.
+ * (`claims` is undefined) there is nothing to validate and the function is a no-op.
+ * When an ID token is present, a missing or mismatched organization claim throws.
  *
  * Assumes `organization` has already passed {@link assertValidOrganization}.
  *

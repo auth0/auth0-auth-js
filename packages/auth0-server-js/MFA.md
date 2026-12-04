@@ -6,11 +6,12 @@ The `auth0-server-js` SDK supports listing enrolled authenticators, enrolling ne
 > MFA support is in Early Access. For background, see the [Auth0 MFA documentation](https://auth0.com/docs/secure/multi-factor-authentication).
 
 > [!IMPORTANT]
-> `serverClient.mfa` is only available when using a **static domain** configuration. It is not supported in [resolver mode](./EXAMPLES.md#multiple-custom-domains-mcd).
+> `serverClient.mfa` works with a static `domain` and with a [resolver function](./EXAMPLES.md#resolver-mode) (multi-tenant). In resolver mode, pass the same `storeOptions` to each MFA method so the request resolves the intended tenant. See [Resolver Mode (Multi-Tenant)](#resolver-mode-multi-tenant) for the argument order.
 
 ## Table of Contents
 
 - [Setup](#setup)
+- [Resolver Mode (Multi-Tenant)](#resolver-mode-multi-tenant)
 - [Handling MFA Required](#handling-mfa-required)
 - [Listing Authenticators](#listing-authenticators)
 - [Enrolling an Authenticator](#enrolling-an-authenticator)
@@ -30,7 +31,7 @@ The `auth0-server-js` SDK supports listing enrolled authenticators, enrolling ne
 
 ## Setup
 
-Enable MFA in your [Auth0 Dashboard](https://manage.auth0.com) under **Security** > **Multi-factor Auth**, then instantiate `ServerClient` with a static domain:
+Enable MFA in your [Auth0 Dashboard](https://manage.auth0.com) under **Security** > **Multi-factor Auth**, then instantiate `ServerClient` (a static domain is shown here; see [Resolver Mode](#resolver-mode-multi-tenant) for a resolver function):
 
 ```ts
 import { ServerClient } from '@auth0/auth0-server-js';
@@ -43,6 +44,38 @@ const serverClient = new ServerClient({
   stateStore: myStateStore,
 });
 ```
+
+## Resolver Mode (Multi-Tenant)
+
+When `domain` is a resolver function, each MFA method resolves the tenant per call, the same way `passkey` and `database` do. Pass your per-request `storeOptions` so the resolver can choose the tenant. `verify` also uses it to read and write the session of that tenant, and stamps the resolved domain on it.
+
+The argument order is not the same for every method:
+
+| Method | Shape |
+|--------|-------|
+| `listAuthenticators`, `enrollAuthenticator`, `challengeAuthenticator` | `(options, requestOptions?, storeOptions?)` |
+| `verify` | `(options, storeOptions?, requestOptions?)` |
+
+The first three have taken `requestOptions` second since MFA was released, so `storeOptions` comes third. Pass `undefined` for `requestOptions` when you have none:
+
+```ts
+const storeOptions = { request, reply }; // whatever your domain resolver and stores read
+
+const authenticators = await serverClient.mfa.listAuthenticators({ mfaToken }, undefined, storeOptions);
+
+await serverClient.mfa.challengeAuthenticator(
+  { mfaToken, challengeType: 'otp', authenticatorId: authenticators[0].id },
+  undefined,
+  storeOptions
+);
+
+await serverClient.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, storeOptions);
+```
+
+> [!NOTE]
+> Passing `storeOptions` as the second argument of `listAuthenticators`, `enrollAuthenticator` or `challengeAuthenticator` hands it to `requestOptions` instead, and the resolver then receives `undefined`.
+
+In static-domain mode `storeOptions` is not needed for these three methods, so existing calls do not change.
 
 ## Handling MFA Required
 
@@ -64,6 +97,41 @@ try {
     } else {
       // Authenticators exist — run the challenge flow
     }
+  } else {
+    throw err;
+  }
+}
+```
+
+`completePasswordlessDbConnection()` can fail with `mfa_required` as well, when the database connection requires a further factor after the one-time code. It throws a `PasswordlessDbGetTokenError`, `isMfaRequiredError` detects it, and `err.cause.mfa_token` is read the same way. No session is persisted in that case:
+
+```ts
+try {
+  await serverClient.completePasswordlessDbConnection({ authSession, otp });
+} catch (err) {
+  if (isMfaRequiredError(err)) {
+    const mfaToken = err.cause.mfa_token;
+    const authenticators = await serverClient.mfa.listAuthenticators({ mfaToken });
+    // ...then run the enrollment or challenge flow below
+  } else {
+    throw err; // e.g. a wrong or expired one-time code
+  }
+}
+```
+
+`mfa_required` can also come from the login methods. `isMfaRequiredError` detects it on all of them and `err.cause.mfa_token` is read the same way: `passkey.complete()` (a `PasskeyGetTokenError`) and `completePasswordless()` (a `PasswordlessVerifyError`). No session is persisted in that case. Continue with `serverClient.mfa`, in resolver mode passing the same `storeOptions`:
+
+```ts
+try {
+  await serverClient.completePasswordless(
+    { connection: 'email', email: 'user@example.com', verificationCode: '123456' },
+    storeOptions
+  );
+} catch (err) {
+  if (isMfaRequiredError(err)) {
+    const mfaToken = err.cause.mfa_token;
+    const authenticators = await serverClient.mfa.listAuthenticators({ mfaToken }, undefined, storeOptions);
+    // ...then challenge and verify as shown below
   }
 }
 ```
@@ -247,6 +315,36 @@ const session = await serverClient.getSession(storeOptions);
 console.log(session?.user?.sub); // authenticated user
 ```
 
+To change the session before it is saved, pass a `beforeSessionSaved` hook as the fourth argument. It receives the session and `{ idTokenClaims, authorizationDetails }`; the state it returns is saved exactly as returned, and if it throws, nothing is saved. See [Changing the session before it is saved](./EXAMPLES.md#changing-the-session-before-it-is-saved).
+
+```ts
+await serverClient.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, storeOptions, undefined, {
+  beforeSessionSaved: (stateData) => ({ ...stateData, user: stateData.user && { sub: stateData.user.sub } }),
+});
+```
+
+### Login or step-up: pass `origin`
+
+`verify()` completes two different things, and the `mfaToken` is sealed, so the SDK cannot tell which one it is. The code that caught the `mfa_required` error knows, so pass it as `origin`:
+
+| `origin` | Auth0 answered `mfa_required` to | What `verify()` saves |
+|---|---|---|
+| `'login'` | a login method: `completePasswordless()`, `completePasswordlessMagicLink()`, `passkey.getToken()`, `passkey.complete()` or `loginWithCustomTokenExchange()` | The session of a login: this token set goes first, `user`, `sid` and the session start time come from its ID token, and a different user or organization starts a fresh session. |
+| `'refresh'` (default) | `getAccessToken()`, which is a step-up of the session you already have | The session keeps its `user`, `sid` and start time, and the token set is added after the ones it has. Without an `audience`, the token is stored under the audience of the latest login, as `getAccessToken()` stores a refresh, so pass the `audience` of the `getAccessToken()` call when it had one. |
+
+```ts
+try {
+  await serverClient.completePasswordless({ connection: 'email', email, verificationCode }, storeOptions);
+} catch (error) {
+  if (isMfaRequiredError(error)) {
+    // Later, once the user has entered the code:
+    await serverClient.mfa.verify({ mfaToken: error.cause.mfa_token, factorType: 'otp', otp, origin: 'login' }, storeOptions);
+  }
+}
+```
+
+Without `origin: 'login'`, a login that completes for a user who still has a session keeps that session's old identity, and its token set is added after the others. Because the new refresh token belongs to this login, a later `getAccessToken()` without an audience can then store its token under the wrong audience.
+
 To target a specific audience when storing the token set, pass `audience` in the verify options:
 
 ```ts
@@ -256,6 +354,21 @@ await serverClient.mfa.verify(
     factorType: 'otp',
     otp: '123456',
     audience: 'https://api.example.com',
+  },
+  storeOptions
+);
+```
+
+When the MFA step-up was triggered by `getAccessToken()`, pass the same `scope` you passed to that call. It is not sent to Auth0 (the `mfaToken` already carries the request). The SDK merges it with the configured scope, as `getAccessToken()` does, and saves it with the new token, so the next `getAccessToken()` for the same scope is served from the session instead of refreshing, even when Auth0 granted fewer scopes:
+
+```ts
+await serverClient.mfa.verify(
+  {
+    mfaToken,
+    factorType: 'otp',
+    otp: '123456',
+    audience: 'https://api.example.com',
+    scope: 'read:orders', // as in getAccessToken({ audience: 'https://api.example.com', scope: 'read:orders' })
   },
   storeOptions
 );
