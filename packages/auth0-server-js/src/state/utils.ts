@@ -1,7 +1,7 @@
 import type { AccessTokenForConnectionOptions, CompleteLoginOptions, ConnectionTokenSet, StateData, TokenSet, UserClaims } from '../types.js';
 import { TokenResponse } from '@auth0/auth0-auth-js';
 import { SessionExpiredError } from '../errors.js';
-import { cacheKeyScope, compareScopes, ensureOpenIdScope, mergeScopes, splitScopes } from '../utils.js';
+import { cacheKeyScope, compareScopes, ensureOpenIdScope, mergeScopes, normalizeDomain, splitScopes } from '../utils.js';
 
 /**
  * Negative leeway (in seconds) applied to the `session_expiry` ceiling to absorb
@@ -224,7 +224,8 @@ export function checkSessionExpiryAtLogin(claims: TokenResponse['claims']): numb
 /**
  * Stamps the IPSIE `session_expiry` ceiling onto freshly-built login state.
  *
- * Call this ONLY at the login sites (interactive login, backchannel login, MFA verify, passkey login) — i.e.
+ * Call this ONLY at the login sites (every login: interactive, backchannel, passwordless, magic link, custom token
+ * exchange, passkey, MFA verify) — i.e.
  * with the state produced by {@link updateStateData} from a genuine authentication response.
  * It must NOT be called on the refresh path: the ceiling is write-once per authentication and
  * preserved unchanged across refreshes (see {@link updateStateData}).
@@ -341,10 +342,65 @@ export function isRefreshOfLogin(tokenSets: TokenSet[], audience: string, sentSc
 }
 
 /**
+ * Puts the token set of a login first and removes every other token set for its audience, whatever its scope.
+ *
+ * A login is a new authentication, so an older token set for the same audience can carry an older assurance (it was
+ * issued before a step-up) or an older consent. Kept, it can be served instead of the new one: a lookup prefers the
+ * token set with the fewest scopes, and the older one often has fewer. Token sets for other audiences are kept.
+ *
+ * The key of a removed token set (see {@link cacheKeyScope}) is merged into the key of the new one only when the new
+ * token was granted every scope the removed one was granted, so a later call for that key is still a cache hit. When
+ * the new token was granted less, merging would make its key claim a scope it does not have, and a cache hit would
+ * then serve a token without it. That token set is removed without a merge, and the next call for its scope refreshes.
+ *
+ * @param tokenSets The token sets after the upsert of the login's response.
+ * @param loginTokenSet The token set of the login, one of `tokenSets`.
+ * @returns The token sets, with the login's first.
+ */
+export function supersedeTokenSets(tokenSets: TokenSet[], loginTokenSet: TokenSet): TokenSet[] {
+  const others = tokenSets.filter((tokenSet) => tokenSet !== loginTokenSet);
+  const superseded = others.filter((tokenSet) => tokenSet.audience === loginTokenSet.audience);
+
+  const key = superseded
+    .filter((tokenSet) => compareScopes(loginTokenSet.scope, tokenSet.scope))
+    .reduce<string | undefined>(
+      (merged, tokenSet) => mergeScopes(merged, cacheKeyScope(tokenSet)) || undefined,
+      cacheKeyScope(loginTokenSet)
+    );
+
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { requestedScope, ...granted } = loginTokenSet;
+  const keyed: TokenSet =
+    key && !compareScopes(key, granted.scope, { strict: true }) ? { ...granted, requestedScope: key } : granted;
+
+  return [keyed, ...others.filter((tokenSet) => tokenSet.audience !== loginTokenSet.audience)];
+}
+
+/**
+ * Whether a login on `loginDomain` is on another domain than the session stored for `sessionDomain`. A domain that is
+ * not known, such as a session saved before the domain was stored, or one that cannot be read, is not a mismatch, as
+ * for `sub` and `iss`.
+ */
+function isOtherDomain(sessionDomain: string | undefined, loginDomain: string | undefined): boolean {
+  if (!sessionDomain || !loginDomain) {
+    return false;
+  }
+
+  try {
+    // Both are normalized by the client already, with the path when `keepDomainPath` is set. Keep the path here, so two
+    // issuers on one host are two domains, as they are for the session.
+    return normalizeDomain(sessionDomain, true) !== normalizeDomain(loginDomain, true);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Utility function to update the state with a new response from the token endpoint
  *
- * A login (`context.login`) puts its token set first, so `tokenSets[0]` is always the latest login. A refresh
- * updates its token set in place, or appends it when it is new.
+ * A login (`context.login`) puts its token set first, so `tokenSets[0]` is always the latest login, and removes every
+ * older token set for its audience (see {@link supersedeTokenSets}). A refresh updates its token set in place, or
+ * appends it when it is new, and keeps the others.
  *
  * @param audience The audience the token endpoint response is stored under
  * @param stateData The existing state data to update, or undefined if no state data available.
@@ -354,6 +410,14 @@ export function isRefreshOfLogin(tokenSets: TokenSet[], audience: string, sentSc
  * @param context.syncUser `true` when the response comes from a refresh-token grant for the token set of the login: the user
  *                of the session then follows the claims of the refreshed ID token, so it does not go stale. Other
  *                responses leave the user of an existing session as it is.
+ *                `login` is `true` when the response completes a login, not a refresh. A login is a new authentication,
+ *                so when it merges into an existing session for the same user it takes the identity fields (`user`,
+ *                `internal.sid` and `internal.createdAt`) from the new ID token instead of keeping the old ones, and a
+ *                change of organization (`org_id`) or of domain starts a fresh session, like a `sub` or `iss` mismatch
+ *                does, so that tokens issued in the previous organization or by the previous domain are not carried
+ *                into the new one. Token sets for other audiences are kept, and those for the login's audience are
+ *                replaced by the login's (see {@link supersedeTokenSets}). A login without an ID token has no identity to take, so the session keeps the one
+ *                it has.
  * @returns Updated state data.
  */
 export function updateStateData(
@@ -373,39 +437,57 @@ export function updateStateData(
 
     const subMismatch = newSub !== undefined && existingSub !== undefined && newSub !== existingSub;
     const issMismatch = newIss !== undefined && existingIss !== undefined && newIss !== existingIss;
+    // Only a login can change organization. A refresh keeps the organization of the session it belongs to.
+    const orgMismatch = context?.login === true && tokenEndpointResponse.claims.org_id !== stateData.user?.org_id;
 
-    if (subMismatch || issMismatch) {
+    if (subMismatch || issMismatch || orgMismatch) {
       stateData = undefined;
     }
+  }
+
+  // A login on another domain starts a fresh session too. The tokens of the session were issued by the other domain,
+  // and the APIs of this one reject them. `iss` does not always catch it: the stored user can have no `iss` (an app can
+  // remove it in `beforeSessionSaved`). A refresh always runs on the domain of its session, so only a login is checked.
+  if (stateData && context?.login === true && isOtherDomain(stateData.domain, context.domain)) {
+    stateData = undefined;
   }
 
   if (stateData) {
     let tokenSets = upsertTokenSet(stateData.tokenSets, audience, tokenEndpointResponse, context?.requestedScope);
 
     if (context?.login) {
-      // The latest login goes first. The upsert creates exactly one new token set object, the one of this response.
+      // The latest login goes first, and it replaces every older token set for its audience. The upsert creates exactly
+      // one new token set object, the one of this response.
       const loginTokenSet = tokenSets.find((tokenSet) => !stateData.tokenSets.includes(tokenSet));
       if (loginTokenSet) {
-        tokenSets = [loginTokenSet, ...tokenSets.filter((tokenSet) => tokenSet !== loginTokenSet)];
+        tokenSets = supersedeTokenSets(tokenSets, loginTokenSet);
       }
     }
 
-    // A refresh brings a new ID token with the current profile of the user, so the user follows it, like `idToken`
-    // does. Without an ID token (no `openid` scope) there are no claims, and without a user there is nothing to keep
-    // in sync. In both cases the user stays as it is, so a refresh never gives a session without a user a user.
-    const user =
-      context?.syncUser && stateData.user && tokenEndpointResponse.claims
-        ? userAfterRefresh(stateData.user, tokenEndpointResponse.claims)
-        : stateData.user;
+    const claims = tokenEndpointResponse.claims;
+    let user = stateData.user;
+    let internal = stateData.internal;
+
+    if (claims && context?.login) {
+      // A login is a new authentication: the identity of the session comes from its ID token (see `context.login`).
+      user = claims;
+      internal = { ...internal, sid: claims.sid as string, createdAt: Math.floor(Date.now() / 1000) };
+    } else if (claims && context?.syncUser && user) {
+      // A refresh brings a new ID token with the current profile of the user, so the user follows it, like `idToken`
+      // does. Without an ID token (no `openid` scope) there are no claims, and without a user there is nothing to keep
+      // in sync. In both cases the user stays as it is, so a refresh never gives a session without a user a user.
+      user = userAfterRefresh(user, claims);
+    }
 
     // The `session_expiry` ceiling is intentionally NOT derived here. It is stamped once at the
-    // login sites (interactive login, backchannel login, MFA verify, passkey login) and preserved across every
+    // login sites (every login: interactive, backchannel, passwordless, magic link, custom token exchange, passkey, MFA verify) and preserved across every
     // refresh via the `...stateData` spread below. A refresh-token grant must never overwrite the
     // ceiling — even when a Post-Login Action stamps `session_expiry` on the refreshed ID token —
     // because that would let the session outlive the bound asserted at the original login.
     return {
       ...stateData,
       user,
+      internal,
       idToken: tokenEndpointResponse.idToken ?? stateData.idToken,
       refreshToken: tokenEndpointResponse.refreshToken ?? stateData.refreshToken,
       tokenSets,

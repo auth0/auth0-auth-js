@@ -95,9 +95,16 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * Exchanges the MFA token and verification code for access, ID, and refresh tokens,
    * then saves them into the user's session automatically.
    *
-   * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify. Pass the
-   *   `scope` of the `getAccessToken()` call that Auth0 answered with `mfa_required`, so the new token is found
-   *   again for it.
+   * What it saves depends on `options.origin`, which tells what Auth0 answered with `mfa_required`:
+   * - `'login'`: this completes a login (`completePasswordless`, `passkey.getToken`, ...), so the session is saved as
+   *   after any login: this token set goes first, `user`, `sid` and the session start time come from its ID token,
+   *   and a different user or organization starts a fresh session.
+   * - `'refresh'` (the default): this completes the step-up of a session that already exists (`getAccessToken()`), so
+   *   the `user`, `sid` and session start time of that session are kept, like on a refresh.
+   *
+   * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify. Pass `origin`
+   *   (see {@link ServerMfaVerifyOptions}), and the `scope` of the `getAccessToken()` call that Auth0 answered with
+   *   `mfa_required`, so the new token is found again for it.
    * @param storeOptions - Optional options forwarded to the session store (and used to resolve the
    *   domain in resolver mode). Can be omitted when using the built-in stores in static mode; required
    *   if your custom store needs extra context (e.g. a request object) or you are in resolver mode.
@@ -126,13 +133,24 @@ export class ServerMfaClient<TStoreOptions = unknown> {
     const existingStateData =
       storedStateData && this.#options.isSessionForDomain(storedStateData, domain) ? storedStateData : undefined;
 
-    // Aligned with the logins: an `audience` key in the call wins, also when it is `''` or `undefined` (no audience).
-    const audience = audienceLabel(resolveAudienceOption(options, this.#options.defaultAudience));
+    // The audience the new token is stored under, by the rule of what Auth0 answered with `mfa_required`. An `audience`
+    // key in the call wins, also when it is `''` or `undefined`, which mean no audience.
+    // - A login uses the audience of the client, as the logins do.
+    // - A refresh (a step-up of `getAccessToken()`) uses the rule of `getAccessToken()`: a refresh without an audience is
+    //   for the grant of the session's refresh token, which is the latest login's, so it is stored under that login's
+    //   audience (`tokenSets[0]`), and the audience of the client is only the fallback for a session without token sets.
+    const audience =
+      options.origin === 'login'
+        ? audienceLabel(resolveAudienceOption(options, this.#options.defaultAudience))
+        : (resolveAudienceOption(options, undefined) ??
+          existingStateData?.tokenSets[0]?.audience ??
+          this.#options.defaultAudience);
 
     const updatedStateData = await runBeforeSessionSaved(
       applySessionExpiryAtLogin(
         updateStateData(audience, existingStateData, tokenResponse, {
           domain,
+          login: options.origin === 'login',
           requestedScope: options.scope ? mergeScopes(this.#options.defaultScope, options.scope) : undefined,
         }),
         tokenResponse.claims

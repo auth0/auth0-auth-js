@@ -1870,6 +1870,58 @@ test('completeInteractiveLogin - should return the appState', async () => {
   expect(appState!.foo).toBe('<bar>');
 });
 
+test('completeInteractiveLogin - a same-user re-login refreshes user, sid and createdAt of the existing session', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const stateStore = {
+    get: vi.fn().mockResolvedValue({
+      user: { sub: 'user_123', iss: `https://${domain}/`, name: 'Old Name' },
+      idToken: '<id_token_old>',
+      refreshToken: '<refresh_token_old>',
+      tokenSets: [],
+      domain,
+      internal: { sid: '<old_sid>', createdAt: now - 2 * 86400 },
+    } as StateData),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    transactionStore: { get: vi.fn().mockResolvedValue({}), set: vi.fn(), delete: vi.fn() },
+    stateStore,
+  });
+  const getTokenByCodeSpy = vi.spyOn(AuthClient.prototype, 'getTokenByCode').mockResolvedValue(
+    new TokenResponse(
+      '<access_token_new>',
+      now + 500,
+      '<id_token_new>',
+      '<refresh_token_new>',
+      '<scope>',
+      asIdTokenClaims({
+        iss: `https://${domain}/`,
+        sub: 'user_123',
+        name: 'New Name',
+        sid: '<new_sid>',
+        iat: now,
+        exp: now + 500,
+      })
+    )
+  );
+
+  try {
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+
+    const saved = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(saved.user!.name).toBe('New Name');
+    expect(saved.internal.sid).toBe('<new_sid>');
+    expect(saved.internal.createdAt).toBeGreaterThanOrEqual(now);
+  } finally {
+    getTokenByCodeSpy.mockRestore();
+  }
+});
+
 test('completeInteractiveLogin - should delete stored transaction', async () => {
   const mockTransactionStore = {
     get: vi.fn(),
@@ -14119,6 +14171,187 @@ describe('anonymous session clearing', () => {
   });
 });
 
+describe('passkey.getToken - a login starts a fresh session', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const probe = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+
+  const passkeyTokenResponse = (claims: Record<string, unknown>) =>
+    new TokenResponse(
+      '<access_token_new>',
+      now() + 500,
+      '<id_token_new>',
+      '<refresh_token_new>',
+      '<scope>',
+      asIdTokenClaims({ iss: `https://${domain}/`, sub: 'user_123', iat: now(), exp: now() + 500, ...claims })
+    );
+
+  const existingSession = (user: Record<string, unknown>): StateData => ({
+    user: { iss: `https://${domain}/`, sub: 'user_123', ...user },
+    idToken: '<id_token_old>',
+    refreshToken: '<refresh_token_old>',
+    tokenSets: [
+      { audience: 'https://other-api', scope: 'openid', accessToken: '<other_access_token>', expiresAt: now() + 500 },
+    ],
+    domain,
+    internal: { sid: '<sid_old>', createdAt: 1000 },
+  });
+
+  const run = async (session: StateData, claims: Record<string, unknown>) => {
+    vi.spyOn(Object.getPrototypeOf(probe.passkey), 'getTokenByPasskey').mockResolvedValue(passkeyTokenResponse(claims));
+    const stateStore = {
+      get: vi.fn().mockResolvedValue(session),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+
+    await serverClient.passkey.getToken({ authSession: '<auth_session>', credential: {} as never });
+
+    return stateStore.set.mock.calls[0]![1] as StateData;
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test('a re-login of the same user takes user, sid and the start time from the new login, and keeps other token sets', async () => {
+    const before = now();
+    const saved = await run(existingSession({ name: 'Old Name' }), { sid: '<sid_new>', name: 'New Name' });
+
+    expect(saved.user).toEqual(expect.objectContaining({ sub: 'user_123', sid: '<sid_new>', name: 'New Name' }));
+    expect(saved.internal.sid).toBe('<sid_new>');
+    expect(saved.internal.createdAt).toBeGreaterThanOrEqual(before);
+    expect(saved.tokenSets.map((tokenSet) => tokenSet.audience)).toEqual(['default', 'https://other-api']);
+  });
+
+  test('a login into another organization replaces the existing session', async () => {
+    const saved = await run(existingSession({ org_id: 'org_old' }), { sid: '<sid_new>', org_id: 'org_new' });
+
+    expect(saved.user).toEqual(expect.objectContaining({ org_id: 'org_new' }));
+    expect(saved.refreshToken).toBe('<refresh_token_new>');
+    expect(saved.tokenSets.map((tokenSet) => tokenSet.audience)).toEqual(['default']);
+  });
+});
+
+describe('login methods - a login starts a fresh session', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const issuer = `https://${domain}/`;
+
+  const loginResponse = (claims: Record<string, unknown> = {}) =>
+    new TokenResponse(
+      '<access_token_new>',
+      now() + 500,
+      '<id_token_new>',
+      '<refresh_token_new>',
+      '<scope>',
+      asIdTokenClaims({ iss: issuer, sub: 'user_123', sid: '<sid_new>', name: 'New Name', iat: now(), exp: now() + 500, ...claims })
+    );
+
+  const existingSession = (): StateData => ({
+    user: { iss: issuer, sub: 'user_123', sid: '<sid_old>', name: 'Old Name', org_id: 'org_old' },
+    idToken: '<id_token_old>',
+    refreshToken: '<refresh_token_old>',
+    tokenSets: [
+      { audience: 'https://other-api', scope: 'openid', accessToken: '<other_access_token>', expiresAt: now() + 500 },
+    ],
+    domain,
+    internal: { sid: '<sid_old>', createdAt: 1000 },
+  });
+
+  // Every login method, with the method of the AuthClient that it gets its tokens from.
+  const loginMethods: {
+    name: string;
+    authClientMethod: string;
+    login: (serverClient: ServerClient) => Promise<unknown>;
+    transaction?: Record<string, unknown>;
+  }[] = [
+    {
+      name: 'loginBackchannel',
+      authClientMethod: 'backchannelAuthentication',
+      login: (c) => c.loginBackchannel({ loginHint: { sub: 'user_123' }, bindingMessage: '<binding_message>' }),
+    },
+    {
+      name: 'completePasswordless (email)',
+      authClientMethod: 'getTokenByPasswordlessEmail',
+      login: (c) => c.completePasswordless({ connection: 'email', email: 'user@example.com', verificationCode: '123456' }),
+    },
+    {
+      name: 'completePasswordless (sms)',
+      authClientMethod: 'getTokenByPasswordlessSms',
+      login: (c) => c.completePasswordless({ connection: 'sms', phoneNumber: '+14155550100', verificationCode: '123456' }),
+    },
+    {
+      name: 'completePasswordlessMagicLink',
+      authClientMethod: 'getTokenByMagicLinkCode',
+      login: (c) => c.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=s1`)),
+      transaction: { state: 's1', domain },
+    },
+    {
+      name: 'loginWithCustomTokenExchange',
+      authClientMethod: 'exchangeToken',
+      login: (c) => c.loginWithCustomTokenExchange({ subjectToken: 'external-token', subjectTokenType: 'urn:acme:legacy-token' }),
+    },
+  ];
+
+  const run = async (
+    { authClientMethod, login, transaction }: (typeof loginMethods)[number],
+    claims: Record<string, unknown>
+  ) => {
+    vi.spyOn(AuthClient.prototype as unknown as Record<string, (...args: unknown[]) => unknown>, authClientMethod).mockResolvedValue(
+      loginResponse(claims)
+    );
+    const stateStore = {
+      get: vi.fn().mockResolvedValue(existingSession()),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn().mockResolvedValue(transaction), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+
+    await login(serverClient);
+
+    return stateStore.set.mock.calls[0]![1] as StateData;
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test.each(loginMethods)(
+    '$name: a re-login of the same user takes user, sid and the start time from the new login, and keeps other token sets',
+    async (method) => {
+      const before = now();
+      const saved = await run(method, { org_id: 'org_old' });
+
+      expect(saved.user).toEqual(expect.objectContaining({ sub: 'user_123', sid: '<sid_new>', name: 'New Name' }));
+      expect(saved.internal.sid).toBe('<sid_new>');
+      expect(saved.internal.createdAt).toBeGreaterThanOrEqual(before);
+      expect(saved.tokenSets.map((tokenSet) => tokenSet.audience)).toContain('https://other-api');
+    }
+  );
+
+  test.each(loginMethods)('$name: a login into another organization replaces the existing session', async (method) => {
+    const saved = await run(method, { org_id: 'org_new' });
+
+    expect(saved.user).toEqual(expect.objectContaining({ org_id: 'org_new', sid: '<sid_new>' }));
+    expect(saved.refreshToken).toBe('<refresh_token_new>');
+    expect(saved.tokenSets.map((tokenSet) => tokenSet.audience)).not.toContain('https://other-api');
+  });
+});
+
 describe('allowInsecureRequests and keepDomainPath', () => {
   const secret = '<secret>';
 
@@ -16961,6 +17194,8 @@ describe('logins that complete without a redirect apply the session_expiry ceili
       serverClient.completePasswordless({ connection: 'email', email: 'user@example.com', verificationCode: '123456' }),
     'completePasswordlessMagicLink': (serverClient: ServerClient) =>
       serverClient.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=s1`)),
+    'loginWithCustomTokenExchange': (serverClient: ServerClient) =>
+      serverClient.loginWithCustomTokenExchange({ subjectToken: 'x', subjectTokenType: 'urn:acme:legacy-token' }),
   } as const;
 
   const setup = async (idTokenClaims: Record<string, unknown>, existing?: { sessionExpiresAt?: number }) => {
@@ -17111,7 +17346,7 @@ describe('completePasswordlessDbConnection - saves the session as the other logi
     return { saved: stateStore.set.mock.calls[0]![1] as StateData, sent: spy.mock.calls[0]![0] as Record<string, unknown> };
   };
 
-  test('a login again puts its token set first', async () => {
+  test('a login again puts its token set first and takes the identity of the new login', async () => {
     const { saved } = await run(
       {
         user: { sub: 'user_123', iss: `https://${domain}/`, name: 'Old' },
@@ -17124,6 +17359,8 @@ describe('completePasswordlessDbConnection - saves the session as the other logi
     );
 
     expect(saved.tokenSets.map((t) => t.accessToken)).toEqual(['<new>', '<b>']);
+    expect(saved.internal.sid).toBe('<new_sid>');
+    expect(saved.internal.createdAt).toBeGreaterThan(1);
   });
 
   test("an audience '' on the call means no audience: nothing is sent and the token is stored under default", async () => {

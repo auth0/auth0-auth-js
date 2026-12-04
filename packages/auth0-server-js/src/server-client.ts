@@ -80,6 +80,7 @@ import {
   audienceLabel,
   DEFAULT_AUDIENCE_LABEL,
   normalizeAudience,
+  normalizeDomain,
   normalizeNullParams,
   resolveAudience,
   resolveAudienceOption,
@@ -103,16 +104,6 @@ import type { StoreIdentifier } from './store/transaction-slot.js';
 import { ServerDatabaseClient } from './database/server-database-client.js';
 import { NullStateStore, applyEnterpriseConnectRestrictions } from './enterprise-connect.js';
 import { ServerAnonymousClient } from './anonymous/server-anonymous-client.js';
-
-// The domain that identifies a session: the host. With `keepPath` (the `keepDomainPath` option), also the path
-// of an issuer that is not at the root of its host (an Okta custom authorization server, for example), which
-// keeps two issuers on one host apart. Without it the path is ignored, as before.
-const normalizeDomain = (value: string, keepPath = false) => {
-  const trimmed = value.trim();
-  const parsed = /^https?:\/\//i.test(trimmed) ? new URL(trimmed) : new URL(`https://${trimmed}`);
-  const path = keepPath && parsed.pathname !== '/' ? parsed.pathname : '';
-  return `${parsed.host.toLowerCase()}${path}`;
-};
 
 // The `max_age` to enforce at the callback: a non-negative whole number, or a string of digits (surrounding
 // whitespace allowed). Anything else (blank, fractional, negative, hex, exponent, unsafe integer) is not a usable
@@ -1827,8 +1818,9 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
-    // A login like the others: its token set goes first with the scope it asked for as the key, the session-expiry
-    // ceiling is stamped, and `beforeSessionSaved` runs last. The label `'default'` is never sent.
+    // A login like the others: its token set goes first with the scope it asked for as the key, the identity comes from
+    // its ID token, the session-expiry ceiling is stamped, and `beforeSessionSaved` runs last. The label `'default'` is
+    // never sent.
     const stateData = await runBeforeSessionSaved(
       applySessionExpiryAtLogin(
         updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
@@ -2539,6 +2531,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @throws {TokenExchangeError} If the exchange fails or the subject token is invalid.
    * @throws {MissingClientAuthError} If client credentials are not configured.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
    * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object containing `authorizationDetails` when RAR was used.
@@ -2592,11 +2585,14 @@ export class ServerClient<TStoreOptions = unknown> {
     // client's audience.
     const audience = resolveAudienceOption(options, undefined);
     const stateData = await runBeforeSessionSaved(
-      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
-        domain,
-        login: true,
-        requestedScope: scope,
-      }),
+      applySessionExpiryAtLogin(
+        updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
+          domain,
+          login: true,
+          requestedScope: scope,
+        }),
+        tokenEndpointResponse.claims
+      ),
       tokenEndpointResponse,
       loginOptions
     );

@@ -14,6 +14,26 @@ export type ServerMfaVerifyOptions = MfaVerifyOptions & {
    * granted scope.
    */
   scope?: string;
+  /**
+   * What Auth0 answered with `mfa_required`, so the SDK saves the result the right way. The MFA token is sealed, so
+   * the SDK cannot tell this itself; the code that caught the error knows.
+   *
+   * - `'login'`: a login method (`completePasswordless`, `completePasswordlessMagicLink`, `passkey.getToken`,
+   *   `passkey.complete` or `loginWithCustomTokenExchange`) answered with `mfa_required`. Verifying completes that
+   *   login, and Auth0 issues a new refresh token family for it. The session is saved as after any login: the token
+   *   set of this login goes first, and `user`, `internal.sid` and `internal.createdAt` come from its ID token. A
+   *   change of organization starts a fresh session.
+   * - `'refresh'`: `getAccessToken()` answered with `mfa_required`, which is a step-up of the session that already
+   *   exists. Auth0 continues the refresh token family of that session, so the session keeps its `user`,
+   *   `internal.sid` and `internal.createdAt`, and the new token set is added after the ones it has. Without an
+   *   `audience`, the token is stored under the audience of the latest login, as `getAccessToken()` stores a refresh:
+   *   the refresh was for that login's grant. Pass the `audience` of the `getAccessToken()` call when it had one.
+   *
+   * When omitted, `verify()` behaves as `'refresh'`. A login completed that way, for a user who still has a session,
+   * keeps the old identity, and a bare `getAccessToken()` can then store a token under the wrong audience, so pass
+   * `'login'` after a login method.
+   */
+  origin?: 'login' | 'refresh';
 };
 
 /**
