@@ -6,7 +6,8 @@ import { generateToken, jwks } from '../test-utils/tokens.js';
 import { DefaultStateStore } from '../test-utils/default-state-store.js';
 import { DefaultTransactionStore } from '../test-utils/default-transaction-store.js';
 import { DefaultAnonymousStore } from '../test-utils/default-anonymous-store.js';
-import { InvalidConfigurationError, SessionExpiredError } from '../errors.js';
+import { SessionExpiredError } from '../errors.js';
+import type { StateData } from '../types.js';
 import {
   MfaListAuthenticatorsError,
   MfaEnrollmentError,
@@ -483,6 +484,55 @@ describe('ServerMfaClient', () => {
       expect(session!.tokenSets.find((ts) => ts.audience === 'https://step-up-api.example.com')).toBeDefined();
     });
 
+    test('should save the requested scope with the token, and replace it on a later verification for the same scope', async () => {
+      const client = createServerClient();
+      const scope = 'openid profile email offline_access read:orders';
+
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456', scope });
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456', scope });
+
+      const session = await client.getSession();
+      expect(session!.tokenSets).toHaveLength(1);
+      expect(session!.tokenSets[0]).toMatchObject({ scope: 'openid profile email', requestedScope: scope });
+    });
+
+    test('should merge the requested scope with the configured scope, as getAccessToken does', async () => {
+      const client = new ServerClient({
+        domain,
+        clientId,
+        clientSecret,
+        authorizationParams: { scope: 'openid profile email offline_access' },
+        transactionStore: new DefaultTransactionStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+        stateStore: new DefaultStateStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+      });
+
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456', scope: 'read:orders' });
+
+      const session = await client.getSession();
+      expect(session!.tokenSets[0]!.requestedScope).toBe('openid profile email offline_access read:orders');
+    });
+
+    test('should not send the requested scope to Auth0', async () => {
+      let capturedBody: FormData | undefined;
+      server.use(
+        http.post(`https://${domain}/custom/token`, async ({ request }) => {
+          capturedBody = await request.formData();
+          return HttpResponse.json({
+            access_token: 'mfa-access-token',
+            id_token: idToken,
+            token_type: 'Bearer',
+            expires_in: 86400,
+            scope: 'openid profile email',
+          });
+        })
+      );
+      const client = createServerClient();
+
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456', scope: 'openid read:orders' });
+
+      expect(capturedBody!.get('scope')).toBeNull();
+    });
+
     test('should include client_secret in token request', async () => {
       let capturedBody: FormData | undefined;
 
@@ -612,6 +662,42 @@ describe('ServerMfaClient', () => {
         expect(mfaError.cause!.error).toBe('invalid_grant');
         expect(mfaError.cause!.error_description).toBe('Malformed mfa_token');
       }
+    });
+
+    test('static mode merges a response without an ID token into a session stored under another domain', async () => {
+      const stateStore = new DefaultStateStore({ secret: 'test-secret-that-is-at-least-32-chars' });
+      const client = new ServerClient({
+        domain,
+        clientId,
+        clientSecret,
+        transactionStore: new DefaultTransactionStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+        stateStore,
+      });
+      // A session written while the app was on another (canonical) domain. Static mode has one
+      // tenant, so it must still be merged, and re-stamped with the configured domain.
+      await stateStore.set('__a0_session', {
+        domain: 'old.example.com',
+        user: { sub: 'user|123' },
+        idToken,
+        refreshToken: 'stored_refresh_token',
+        tokenSets: [
+          { audience: 'default', scope: 'openid', accessToken: 'stored_access_token', expiresAt: 9999999999 },
+        ],
+        internal: { sid: 'sid', createdAt: Math.floor(Date.now() / 1000) },
+      });
+      server.use(
+        http.post(`https://${domain}/custom/token`, () =>
+          HttpResponse.json({ access_token: 'access_only', token_type: 'Bearer', expires_in: 86400, scope: 'read:x' })
+        )
+      );
+
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' });
+
+      const stored = await stateStore.get('__a0_session');
+      expect(stored!.user!.sub).toBe('user|123');
+      expect(stored!.refreshToken).toBe('stored_refresh_token');
+      expect(stored!.tokenSets.map((t) => t.accessToken)).toEqual(['stored_access_token', 'access_only']);
+      expect(stored!.domain).toBe(domain);
     });
 
     test('should handle verify response without id_token', async () => {
@@ -808,17 +894,236 @@ describe('ServerMfaClient', () => {
     });
   });
 
-  describe('mfa getter in resolver mode', () => {
-    test('should throw InvalidConfigurationError when domain is a resolver function', () => {
-      const resolverClient = new ServerClient({
-        domain: async () => domain,
+  describe('mfa in resolver mode', () => {
+    const makeResolverClient = (resolver: (storeOptions?: unknown) => Promise<string>) =>
+      new ServerClient({
+        domain: resolver,
         clientId,
         clientSecret,
         transactionStore: new DefaultTransactionStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
         stateStore: new DefaultStateStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
       });
 
-      expect(() => resolverClient.mfa).toThrow(InvalidConfigurationError);
+    test('mfa getter no longer throws when domain is a resolver function', () => {
+      const resolverClient = makeResolverClient(async () => domain);
+
+      expect(() => resolverClient.mfa).not.toThrow();
+      expect(resolverClient.mfa).toBeDefined();
+    });
+
+    test('listAuthenticators resolves the domain per call with storeOptions', async () => {
+      const resolver = vi.fn(async () => domain);
+      const client = makeResolverClient(resolver);
+      const storeOptions = { req: 'list-req' };
+
+      const authenticators = await client.mfa.listAuthenticators({ mfaToken }, undefined, storeOptions);
+
+      expect(authenticators).toHaveLength(2);
+      expect(resolver).toHaveBeenCalledWith(storeOptions);
+    });
+
+    test('enrollAuthenticator resolves the domain per call with storeOptions', async () => {
+      const resolver = vi.fn(async () => domain);
+      const client = makeResolverClient(resolver);
+      const storeOptions = { req: 'enroll-req' };
+
+      const response = await client.mfa.enrollAuthenticator(
+        { authenticatorTypes: ['otp'], mfaToken },
+        undefined,
+        storeOptions
+      );
+
+      expect(response).toHaveProperty('authenticatorType', 'otp');
+      expect(resolver).toHaveBeenCalledWith(storeOptions);
+    });
+
+    test('challengeAuthenticator resolves the domain per call with storeOptions', async () => {
+      const resolver = vi.fn(async () => domain);
+      const client = makeResolverClient(resolver);
+      const storeOptions = { req: 'challenge-req' };
+
+      const response = await client.mfa.challengeAuthenticator(
+        { challengeType: 'otp', mfaToken },
+        undefined,
+        storeOptions
+      );
+
+      expect(response).toHaveProperty('challengeType', 'otp');
+      expect(resolver).toHaveBeenCalledWith(storeOptions);
+    });
+
+    test('verify resolves the domain per call and persists state stamped with the resolved domain', async () => {
+      const resolver = vi.fn(async () => domain);
+      const client = makeResolverClient(resolver);
+      const storeOptions = { req: 'verify-req' };
+
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, storeOptions);
+
+      expect(resolver).toHaveBeenCalledWith(storeOptions);
+
+      // getSession in resolver mode validates the stamped domain against the resolved current
+      // domain; returning a valid session proves the resolved string (not the resolver function)
+      // was stamped into state.
+      const session = await client.getSession(storeOptions);
+      expect(session).toBeDefined();
+      expect(session!.user!.sub).toBe('user|123');
+      expect(session!.domain).toBe(domain);
+    });
+
+    describe('with two tenants', () => {
+      const otherDomain = 'other.auth0.local';
+      const byTenant = async (storeOptions?: unknown) =>
+        (storeOptions as { tenant?: string } | undefined)?.tenant === 'other' ? otherDomain : domain;
+
+      // A second tenant with its own discovery document, keys, authenticators and token endpoint, so a
+      // request that reaches the wrong tenant returns different data (or fails) instead of passing.
+      const useOtherTenant = async () => {
+        const otherIdToken = await generateToken(otherDomain, 'user|other', clientId);
+        server.use(
+          http.get(`https://${otherDomain}/.well-known/openid-configuration`, () =>
+            HttpResponse.json(buildOpenIdConfiguration(otherDomain))
+          ),
+          http.get(`https://${otherDomain}/.well-known/jwks.json`, () => HttpResponse.json({ keys: jwks })),
+          http.get(`https://${otherDomain}/mfa/authenticators`, ({ request }) =>
+            request.headers.get('Authorization') === `Bearer ${mfaToken}`
+              ? HttpResponse.json([
+                  { id: 'totp|other', authenticator_type: 'otp', active: true, name: 'Other tenant authenticator' },
+                ])
+              : HttpResponse.json({ error: 'invalid_token' }, { status: 401 })
+          ),
+          http.post(`https://${otherDomain}/custom/token`, () =>
+            HttpResponse.json({
+              access_token: 'other_access_token',
+              id_token: otherIdToken,
+              refresh_token: 'other_refresh_token',
+              token_type: 'Bearer',
+              expires_in: 86400,
+              scope: 'openid profile email',
+            })
+          )
+        );
+      };
+
+      test('listAuthenticators reaches the tenant that storeOptions resolves to', async () => {
+        await useOtherTenant();
+        const client = makeResolverClient(byTenant);
+
+        const fromOther = await client.mfa.listAuthenticators({ mfaToken }, undefined, { tenant: 'other' });
+        const fromDefault = await client.mfa.listAuthenticators({ mfaToken }, undefined, { tenant: 'default' });
+
+        expect(fromOther.map((a) => a.id)).toEqual(['totp|other']);
+        expect(fromDefault).toHaveLength(2);
+      });
+
+      test('verify exchanges at the resolved tenant and stamps that tenant on the session', async () => {
+        await useOtherTenant();
+        const client = makeResolverClient(byTenant);
+        const storeOptions = { tenant: 'other' };
+
+        await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, storeOptions);
+
+        const session = await client.getSession(storeOptions);
+        expect(session).toBeDefined();
+        expect(session!.domain).toBe(otherDomain);
+        expect(session!.user!.sub).toBe('user|other');
+        expect(session!.tokenSets[0]!.accessToken).toBe('other_access_token');
+      });
+
+      // A response without an ID token gives `updateStateData` no `iss`/`sub` to compare.
+      const respondWithoutIdToken = (tenantDomain: string, accessToken: string) =>
+        server.use(
+          http.post(`https://${tenantDomain}/custom/token`, () =>
+            HttpResponse.json({ access_token: accessToken, token_type: 'Bearer', expires_in: 86400, scope: 'read:x' })
+          )
+        );
+
+      test("verify without an ID token does not carry another tenant's session into this tenant", async () => {
+        await useOtherTenant();
+        const stateStore = new DefaultStateStore({ secret: 'test-secret-that-is-at-least-32-chars' });
+        const client = new ServerClient({
+          domain: byTenant,
+          clientId,
+          clientSecret,
+          transactionStore: new DefaultTransactionStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+          stateStore,
+        });
+
+        await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, { tenant: 'default' });
+        expect((await stateStore.get('__a0_session'))!.user!.sub).toBe('user|123');
+
+        respondWithoutIdToken(otherDomain, 'other_access_only');
+        await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, { tenant: 'other' });
+
+        const stored = await stateStore.get('__a0_session');
+        expect(stored!.domain).toBe(otherDomain);
+        expect(stored!.user).toBeUndefined();
+        expect(stored!.idToken).toBeUndefined();
+        expect(stored!.refreshToken).toBeUndefined();
+        expect(stored!.tokenSets.map((t) => t.accessToken)).toEqual(['other_access_only']);
+        // The default tenant no longer sees a session either: the record now belongs to the other tenant.
+        expect(await client.getSession({ tenant: 'default' })).toBeUndefined();
+      });
+
+      test('verify without an ID token still merges into the same tenant session (step-up)', async () => {
+        await useOtherTenant();
+        const stateStore = new DefaultStateStore({ secret: 'test-secret-that-is-at-least-32-chars' });
+        const client = new ServerClient({
+          domain: byTenant,
+          clientId,
+          clientSecret,
+          transactionStore: new DefaultTransactionStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+          stateStore,
+        });
+
+        await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, { tenant: 'other' });
+
+        respondWithoutIdToken(otherDomain, 'step_up_access_token');
+        await client.mfa.verify(
+          { mfaToken, factorType: 'otp', otp: '123456', audience: 'https://api.example.com' },
+          { tenant: 'other' }
+        );
+
+        const stored = await stateStore.get('__a0_session');
+        expect(stored!.domain).toBe(otherDomain);
+        expect(stored!.user!.sub).toBe('user|other');
+        expect(stored!.refreshToken).toBe('other_refresh_token');
+        expect(stored!.tokenSets.map((t) => t.accessToken)).toEqual(['other_access_token', 'step_up_access_token']);
+      });
+
+      test('a failing resolver surfaces its error and no request is made', async () => {
+        const client = makeResolverClient(async () => {
+          throw new Error('no tenant for this request');
+        });
+
+        await expect(client.mfa.listAuthenticators({ mfaToken }, undefined, { tenant: 'x' })).rejects.toThrow(
+          'no tenant for this request'
+        );
+        await expect(
+          client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, { tenant: 'x' })
+        ).rejects.toThrow('no tenant for this request');
+      });
+    });
+
+    test('verify clears the anonymous session in resolver mode too', async () => {
+      const anonymousStore = new DefaultAnonymousStore({ secret: 'test-secret-that-is-at-least-32-chars' });
+      await anonymousStore.set('__a0_anon', {
+        sessionToken: '<anon_session_token>',
+        createdAt: Math.floor(Date.now() / 1000),
+        tokenSets: [],
+        domain,
+      });
+      const client = new ServerClient({
+        domain: async () => domain,
+        clientId,
+        clientSecret,
+        transactionStore: new DefaultTransactionStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+        stateStore: new DefaultStateStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+        anonymousStore,
+      });
+
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, { req: 'verify-req' });
+
+      expect(await anonymousStore.get('__a0_anon')).toBeUndefined();
     });
   });
 
@@ -1088,6 +1393,239 @@ describe('ServerMfaClient', () => {
       await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' });
 
       expect(capturedTag).toBeNull();
+    });
+  });
+  describe('verify: what it saves for `origin`', () => {
+    const secret = 'test-secret-that-is-at-least-32-chars';
+    const now = () => Math.floor(Date.now() / 1000);
+
+    // A session of `user|123` for audience A, as an earlier login left it.
+    const existingSession = (): StateData => ({
+      user: { sub: 'user|123', iss: `https://${domain}/`, name: 'Before', org_id: 'org_a' },
+      idToken: 'old-id-token',
+      refreshToken: 'old-refresh-token',
+      tokenSets: [{ audience: 'https://api-a', accessToken: 'at-a', scope: 'openid profile email', expiresAt: now() + 3600 }],
+      internal: { sid: 'old-sid', createdAt: 1 },
+    });
+
+    const setup = async (state: StateData, idTokenClaims: Record<string, unknown> = {}) => {
+      const stateStore = new DefaultStateStore({ secret });
+      await stateStore.set('__a0_session', state);
+      const client = new ServerClient({
+        domain,
+        clientId,
+        clientSecret,
+        transactionStore: new DefaultTransactionStore({ secret }),
+        stateStore,
+      });
+      const loginIdToken = await generateToken(domain, 'user|123', clientId, undefined, {
+        sid: 'new-sid',
+        name: 'After',
+        org_id: 'org_a',
+        ...idTokenClaims,
+      });
+      server.use(
+        http.post(`https://${domain}/custom/token`, () =>
+          HttpResponse.json({
+            access_token: 'at-b',
+            id_token: loginIdToken,
+            refresh_token: 'rt-of-the-new-family',
+            token_type: 'Bearer',
+            expires_in: 86400,
+            scope: 'openid profile email',
+          })
+        )
+      );
+      return { client, stateStore };
+    };
+
+    const verify = (client: ServerClient, options: { audience?: string; origin?: 'login' | 'refresh' }) =>
+      client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456', audience: 'https://api-b', ...options });
+
+    test('origin "login" completes a login: its token set goes first and the identity comes from its ID token', async () => {
+      const { client, stateStore } = await setup(existingSession());
+
+      await verify(client, { origin: 'login' });
+
+      const state = (await stateStore.get('__a0_session'))!;
+      expect(state.tokenSets.map((set) => set.audience)).toEqual(['https://api-b', 'https://api-a']);
+      expect(state.user?.name).toBe('After');
+      expect(state.internal.sid).toBe('new-sid');
+      expect(state.internal.createdAt).toBeGreaterThan(1);
+    });
+
+    test('origin "login" followed by a bare getAccessToken() refreshes the new family under the audience it belongs to', async () => {
+      const { client, stateStore } = await setup(existingSession());
+      await verify(client, { origin: 'login' });
+      const state = (await stateStore.get('__a0_session'))!;
+      await stateStore.set('__a0_session', {
+        ...state,
+        tokenSets: state.tokenSets.map((set) => ({ ...set, expiresAt: now() - 10 })),
+      });
+      let sentRefreshToken: string | null = null;
+      server.use(
+        http.post(`https://${domain}/custom/token`, async ({ request }) => {
+          sentRefreshToken = (await request.formData()).get('refresh_token') as string;
+          return HttpResponse.json({
+            access_token: 'refreshed-for-b',
+            token_type: 'Bearer',
+            expires_in: 3600,
+            scope: 'openid profile email',
+          });
+        })
+      );
+
+      await client.getAccessToken();
+
+      // The refresh token of the new family is for B, so the token it returns belongs under B.
+      expect(sentRefreshToken).toBe('rt-of-the-new-family');
+      const after = (await stateStore.get('__a0_session'))!;
+      expect(after.tokenSets.find((set) => set.accessToken === 'refreshed-for-b')?.audience).toBe('https://api-b');
+      expect(after.tokenSets.find((set) => set.audience === 'https://api-a')?.accessToken).toBe('at-a');
+    });
+
+    test('origin "login" for another organization starts a fresh session', async () => {
+      const { client, stateStore } = await setup(existingSession(), { org_id: 'org_b' });
+
+      await verify(client, { origin: 'login' });
+
+      const state = (await stateStore.get('__a0_session'))!;
+      expect(state.tokenSets.map((set) => set.audience)).toEqual(['https://api-b']);
+      expect(state.user?.org_id).toBe('org_b');
+    });
+
+    test('origin "refresh" is a step-up: the session keeps its identity and the token set is added after the others', async () => {
+      const { client, stateStore } = await setup(existingSession());
+
+      await verify(client, { origin: 'refresh' });
+
+      const state = (await stateStore.get('__a0_session'))!;
+      expect(state.tokenSets.map((set) => set.audience)).toEqual(['https://api-a', 'https://api-b']);
+      expect(state.user?.name).toBe('Before');
+      expect(state.internal).toEqual({ sid: 'old-sid', createdAt: 1 });
+    });
+
+    test('without origin, verify behaves as "refresh"', async () => {
+      const { client, stateStore } = await setup(existingSession());
+
+      await verify(client, {});
+
+      const state = (await stateStore.get('__a0_session'))!;
+      expect(state.tokenSets.map((set) => set.audience)).toEqual(['https://api-a', 'https://api-b']);
+      expect(state.user?.name).toBe('Before');
+      expect(state.internal.sid).toBe('old-sid');
+    });
+
+    test('origin is not sent to Auth0', async () => {
+      const { client } = await setup(existingSession());
+      let body: URLSearchParams | undefined;
+      server.use(
+        http.post(`https://${domain}/custom/token`, async ({ request }) => {
+          body = new URLSearchParams(await request.text());
+          return HttpResponse.json({
+            access_token: 'at-b',
+            id_token: idToken,
+            token_type: 'Bearer',
+            expires_in: 86400,
+            scope: 'openid profile email',
+          });
+        })
+      );
+
+      await verify(client, { origin: 'login' });
+
+      expect(body?.has('origin')).toBe(false);
+    });
+  });
+  describe('verify with origin "login": the audience label is the one the logins store', () => {
+    const secret = 'test-secret-that-is-at-least-32-chars';
+
+    const labels = async (clientAudience: string | undefined, callOptions: Record<string, unknown>) => {
+      const stateStore = new DefaultStateStore({ secret });
+      const client = new ServerClient({
+        domain,
+        clientId,
+        clientSecret,
+        ...(clientAudience !== undefined && { authorizationParams: { audience: clientAudience } }),
+        transactionStore: new DefaultTransactionStore({ secret }),
+        stateStore,
+      });
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456', origin: 'login', ...callOptions });
+      return (await stateStore.get('__a0_session'))!.tokenSets.map((set) => set.audience);
+    };
+
+    test('a call with an explicit audience stores under it', async () => {
+      expect(await labels('https://api-a', { audience: 'https://api-b' })).toEqual(['https://api-b']);
+    });
+
+    test('a call without an audience stores under the audience of the client', async () => {
+      expect(await labels('https://api-a', {})).toEqual(['https://api-a']);
+    });
+
+    test("a call with audience '' means no audience, not the audience of the client, and stores under default", async () => {
+      expect(await labels('https://api-a', { audience: '' })).toEqual(['default']);
+    });
+
+    test('a call with audience: undefined means no audience too', async () => {
+      expect(await labels('https://api-a', { audience: undefined })).toEqual(['default']);
+    });
+
+    test("a client configured with audience '' stores under default", async () => {
+      expect(await labels('', {})).toEqual(['default']);
+    });
+
+    test('a client without an audience stores under default', async () => {
+      expect(await labels(undefined, {})).toEqual(['default']);
+    });
+  });
+  describe('verify with origin "refresh": the label follows the refresh, as in getAccessToken()', () => {
+    const secret = 'test-secret-that-is-at-least-32-chars';
+    const now = () => Math.floor(Date.now() / 1000);
+
+    // The client is configured for A, and the latest login was for B.
+    const run = async (callOptions: Record<string, unknown>, tokenSets = [
+      { audience: 'https://api-b', accessToken: 'at-b', scope: 'openid profile email', expiresAt: now() + 3600 },
+      { audience: 'https://api-a', accessToken: 'at-a', scope: 'openid profile email', expiresAt: now() + 3600 },
+    ]) => {
+      const stateStore = new DefaultStateStore({ secret });
+      await stateStore.set('__a0_session', {
+        user: { sub: 'user|123', iss: `https://${domain}/` },
+        idToken: 'old',
+        refreshToken: 'rt-of-the-b-login',
+        tokenSets,
+        internal: { sid: 'old-sid', createdAt: 1 },
+      } as StateData);
+      const client = new ServerClient({
+        domain,
+        clientId,
+        clientSecret,
+        authorizationParams: { audience: 'https://api-a' },
+        transactionStore: new DefaultTransactionStore({ secret }),
+        stateStore,
+      });
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456', origin: 'refresh', ...callOptions });
+      const state = (await stateStore.get('__a0_session'))!;
+      return state.tokenSets.map((set) => `${set.audience}:${set.accessToken}`);
+    };
+
+    test('a step-up of a bare getAccessToken() is stored under the latest login, which is what was refreshed', async () => {
+      expect(await run({})).toEqual(['https://api-b:mfa_access_token', 'https://api-a:at-a']);
+    });
+
+    test('an explicit audience still wins', async () => {
+      expect(await run({ audience: 'https://api-a' })).toEqual(['https://api-b:at-b', 'https://api-a:mfa_access_token']);
+    });
+
+    test("audience '' means no audience: the latest login too", async () => {
+      expect(await run({ audience: '' })).toEqual(['https://api-b:mfa_access_token', 'https://api-a:at-a']);
+    });
+
+    test('a session without token sets falls back to the audience of the client', async () => {
+      expect(await run({}, [])).toEqual(['https://api-a:mfa_access_token']);
+    });
+
+    test('origin "login" keeps the login rule: the audience of the client', async () => {
+      expect(await run({ origin: 'login' })).toEqual(['https://api-a:mfa_access_token', 'https://api-b:at-b']);
     });
   });
 });

@@ -18,7 +18,13 @@ import {
   MissingTransactionError,
   SessionExpiredError,
 } from '../errors.js';
-import type { ServerClientOptions, TransactionData, TransactionStore } from '../types.js';
+import type {
+  BeforeSessionSavedContext,
+  ServerClientOptions,
+  StateData,
+  TransactionData,
+  TransactionStore,
+} from '../types.js';
 import { generateToken, jwks } from '../test-utils/tokens.js';
 import { DefaultStateStore } from '../test-utils/default-state-store.js';
 import { DefaultAnonymousStore } from '../test-utils/default-anonymous-store.js';
@@ -1270,5 +1276,42 @@ describe('separation from redirect login', () => {
     expect([...browser.cookies.keys()].sort()).toEqual(['__a0_passkey_tx', '__a0_tx']);
     expect((await readCookie(browser, '__a0_tx'))!.data).toHaveProperty('codeVerifier');
     expect((await readCookie(browser, '__a0_tx'))!.data).not.toHaveProperty('authSession');
+  });
+});
+
+describe('passkey.complete - beforeSessionSaved', () => {
+  test('receives the built session, and the state it returns is saved', async () => {
+    tokenSuccess();
+    const stateStore = new DefaultStateStore({ secret });
+    const sc = makeClient({ stateStore });
+    const browser = await startLogin(sc);
+    const beforeSessionSaved = vi.fn<(stateData: StateData, context: BeforeSessionSavedContext) => StateData>(
+      (stateData) => ({ ...stateData, user: { sub: stateData.user!.sub, custom: true } })
+    );
+
+    await sc.passkey.complete({ credential: credentialFor(loginChallenge) }, browser, undefined, { beforeSessionSaved });
+
+    expect(beforeSessionSaved).toHaveBeenCalledOnce();
+    expect(beforeSessionSaved.mock.calls[0]![1]).toEqual(
+      expect.objectContaining({ idTokenClaims: expect.objectContaining({ sub: 'sub_123' }) })
+    );
+    expect((await sc.getUser(browser))?.custom).toBe(true);
+  });
+
+  test('when it throws, nothing is saved and the same error is rethrown', async () => {
+    tokenSuccess();
+    const sc = makeClient();
+    const browser = await startLogin(sc);
+    const error = new Error('rejected by app');
+
+    await expect(
+      sc.passkey.complete({ credential: credentialFor(loginChallenge) }, browser, undefined, {
+        beforeSessionSaved: () => {
+          throw error;
+        },
+      })
+    ).rejects.toBe(error);
+
+    expect(await sc.getSession(browser)).toBeUndefined();
   });
 });
