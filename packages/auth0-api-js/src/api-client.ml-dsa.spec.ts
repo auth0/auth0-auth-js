@@ -73,7 +73,10 @@ describe.skipIf(!mlDsaSupported)('verifyAccessToken - ML-DSA signed access token
     const accessToken = await givenAnAuthorizationServerSigningWith(domain, 'ML-DSA-65');
     const apiClient = new ApiClient({ domain, audience: '<audience>' });
 
-    await expect(apiClient.verifyAccessToken({ accessToken })).rejects.toThrow(VerifyAccessTokenError);
+    const result = apiClient.verifyAccessToken({ accessToken });
+
+    await expect(result).rejects.toThrow(VerifyAccessTokenError);
+    await expect(result).rejects.toMatchObject({ message: expect.stringContaining('not allowed') });
   });
 });
 
