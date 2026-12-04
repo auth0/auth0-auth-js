@@ -68,7 +68,15 @@ import {
 import type { BuildLogoutUrlOptions, RequestOptions } from '@auth0/auth0-auth-js';
 import { compareScopes, ensureOpenIdScope, isGeneratedState, normalizeNullParams, resolveAudience } from './utils.js';
 import { decodeJwt } from 'jose';
-import type { AuthClientOptions, GetUserInfoOptions, UserInfoResponse } from '@auth0/auth0-auth-js';
+import type {
+  AuthClientOptions,
+  GetUserInfoOptions,
+  UserInfoResponse,
+  ChallengeWithEmailOptions,
+  ChallengeWithPhoneNumberOptions,
+  PasswordlessChallenge,
+  TokenByPasswordlessDbConnectionOptions,
+} from '@auth0/auth0-auth-js';
 import { getTelemetryConfig } from './telemetry.js';
 import { ServerMfaClient } from './mfa/server-mfa-client.js';
 import { ServerPasskeyClient } from './passkey/server-passkey-client.js';
@@ -79,11 +87,22 @@ import { ServerDatabaseClient } from './database/server-database-client.js';
 import { NullStateStore, applyEnterpriseConnectRestrictions } from './enterprise-connect.js';
 import { ServerAnonymousClient } from './anonymous/server-anonymous-client.js';
 
-const normalizeDomain = (value: string) => {
+// The domain that identifies a session: the host. With `keepPath` (the `keepDomainPath` option), also the path
+// of an issuer that is not at the root of its host (an Okta custom authorization server, for example), which
+// keeps two issuers on one host apart. Without it the path is ignored, as before.
+const normalizeDomain = (value: string, keepPath = false) => {
   const trimmed = value.trim();
-  const parsed = trimmed.startsWith('http') ? new URL(trimmed) : new URL(`https://${trimmed}`);
-  return parsed.host.toLowerCase();
+  const parsed = /^https?:\/\//i.test(trimmed) ? new URL(trimmed) : new URL(`https://${trimmed}`);
+  const path = keepPath && parsed.pathname !== '/' ? parsed.pathname : '';
+  return `${parsed.host.toLowerCase()}${path}`;
 };
+
+// The `domain` to give the AuthClient for a normalized domain: the bare host as before, or an https issuer URL
+// when there is a path.
+const toAuthClientDomain = (domain: string) => (domain.includes('/') ? `https://${domain}` : domain);
+
+// The host of a normalized domain, for the lookups that only exist at the root of an Auth0 host.
+const hostOf = (domain: string) => domain.split('/')[0]!;
 
 const decodeIssuer = (token: string) => {
   try {
@@ -185,8 +204,9 @@ export class ServerClient<TStoreOptions = unknown> {
   readonly #enterpriseConnect: boolean;
   readonly #authClientOptions: Omit<AuthClientOptions, 'domain'>;
   readonly #staticDomain?: string;
+  readonly #keepDomainPath: boolean;
   readonly #authClient?: AuthClient;
-  readonly #mfaClient?: ServerMfaClient<TStoreOptions>;
+  readonly #mfaClient: ServerMfaClient<TStoreOptions>;
   readonly #passkeyClient: ServerPasskeyClient<TStoreOptions>;
   readonly #databaseClient: ServerDatabaseClient<TStoreOptions>;
   readonly #anonymousClient?: ServerAnonymousClient<TStoreOptions>;
@@ -239,15 +259,14 @@ export class ServerClient<TStoreOptions = unknown> {
    * The `verify` method integrates with the session state store, persisting tokens
    * and user data after successful MFA verification.
    *
-   * This property can only be used when `domain` is configured as a static string.
-   * In resolver mode (`domain` as a function), MFA is not supported.
+   * Like `passkey` and `database`, this property resolves the domain per call, so it
+   * is available in both static and resolver (multi-tenant) domain modes. In resolver
+   * mode, pass the same `storeOptions` to the MFA methods so each request resolves the
+   * intended tenant.
    *
    * @category MFA
    */
   public get mfa(): ServerMfaClient<TStoreOptions> {
-    if (!this.#mfaClient) {
-      throw new InvalidConfigurationError('mfa is only available when using a static domain configuration.');
-    }
     return this.#mfaClient;
   }
 
@@ -261,7 +280,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * leaving the `authSession` to the application; use them only when the application keeps the
    * flow itself.
    *
-   * Unlike `mfa`, this property is available in both static and resolver (multi-tenant)
+   * Like `mfa` and `database`, this property is available in both static and resolver (multi-tenant)
    * domain modes. `complete()` uses the tenant that started the flow. With `register()`/`challenge()`,
    * the `storeOptions` passed to `getToken()` must make the domain resolver return the tenant that
    * issued the `authSession`.
@@ -335,6 +354,7 @@ export class ServerClient<TStoreOptions = unknown> {
     this.#enterpriseConnect = !!options.enterpriseConnect;
     this.#stateStoreIdentifier = this.#options.stateIdentifier || '__a0_session';
     this.#transactionStoreIdentifier = this.#options.transactionIdentifier || '__a0_tx';
+    this.#keepDomainPath = !!this.#options.keepDomainPath;
     this.#enableParallelTransactions = !!this.#options.enableParallelTransactions;
     this.#anonymousSessionIdentifier = this.#options.anonymousSessionIdentifier || '__a0_anon';
     this.#transactionStore = options.transactionStore;
@@ -393,21 +413,16 @@ export class ServerClient<TStoreOptions = unknown> {
     };
 
     if (typeof this.#options.domain === 'string') {
-      const domain = normalizeDomain(this.#options.domain);
+      const domain = normalizeDomain(this.#options.domain, this.#keepDomainPath);
       this.#staticDomain = domain;
+      // `http` is used only when asked for, with `allowInsecureRequests`; otherwise an `http` URL keeps
+      // resolving to `https`, as before.
+      const useHttp = !!this.#options.allowInsecureRequests && /^http:\/\//i.test(this.#options.domain.trim());
       this.#authClient = new AuthClient({
-        domain,
+        domain: useHttp ? `http://${domain}` : toAuthClientDomain(domain),
         ...this.#authClientOptions,
+        allowInsecureRequests: this.#options.allowInsecureRequests,
         telemetry: getTelemetryConfig(this.#options.telemetry),
-      });
-
-      this.#mfaClient = new ServerMfaClient({
-        authClient: this.#authClient,
-        domain,
-        stateStore: this.#stateStore,
-        stateStoreIdentifier: this.#stateStoreIdentifier,
-        defaultAudience: this.#options.authorizationParams?.audience ?? 'default',
-        onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
       });
     }
 
@@ -423,6 +438,22 @@ export class ServerClient<TStoreOptions = unknown> {
         identifier: this.#anonymousSessionIdentifier,
       });
     }
+
+    // The MFA client resolves the domain per call, so it is available in both static and
+    // resolver (multi-tenant) modes. In static mode `#resolveDomain` returns the normalized
+    // static domain and `#getAuthClient` returns the same cached `#authClient`, so behavior is
+    // identical to the previous fixed-client construction.
+    this.#mfaClient = new ServerMfaClient({
+      resolveDomain: (storeOptions) => this.#resolveDomain(storeOptions),
+      getAuthClient: (domain) => this.#getAuthClient(domain),
+      stateStore: this.#stateStore,
+      stateStoreIdentifier: this.#stateStoreIdentifier,
+      defaultAudience: this.#options.authorizationParams?.audience ?? 'default',
+      // Static mode has one tenant, so only resolver mode compares the stored session's domain.
+      isSessionForDomain: (stateData, domain) =>
+        !this.#isResolverMode() || this.#getSessionDomain(stateData) === domain,
+      onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
+    });
 
     // The passkey client resolves the domain per call, so it is available in both
     // static and resolver (multi-tenant) modes.
@@ -478,22 +509,22 @@ export class ServerClient<TStoreOptions = unknown> {
       if (typeof resolved !== 'string' || resolved.trim().length === 0) {
         throw new InvalidConfigurationError('domainResolver returned no domain');
       }
-      return normalizeDomain(resolved);
+      return normalizeDomain(resolved, this.#keepDomainPath);
     }
 
-    return normalizeDomain(this.#options.domain);
+    return normalizeDomain(this.#options.domain, this.#keepDomainPath);
   }
 
   #createAuthClient(domain: string): AuthClient {
     return new AuthClient({
-      domain,
+      domain: toAuthClientDomain(domain),
       ...this.#authClientOptions,
       telemetry: getTelemetryConfig(this.#options.telemetry),
     });
   }
 
   #getAuthClient(domain: string): AuthClient {
-    const normalizedDomain = normalizeDomain(domain);
+    const normalizedDomain = normalizeDomain(domain, this.#keepDomainPath);
     if (this.#authClient && this.#staticDomain === normalizedDomain) {
       return this.#authClient;
     }
@@ -502,7 +533,7 @@ export class ServerClient<TStoreOptions = unknown> {
 
   #getSessionDomain(stateData: StateData): string | undefined {
     if (stateData.domain) {
-      return normalizeDomain(stateData.domain);
+      return normalizeDomain(stateData.domain, this.#keepDomainPath);
     }
 
     if (this.#staticDomain) {
@@ -512,14 +543,14 @@ export class ServerClient<TStoreOptions = unknown> {
     // Legacy sessions may not have `domain` persisted yet; infer it from ID token claims.
     const issuerFromClaims = stateData.user?.iss;
     if (typeof issuerFromClaims === 'string' && issuerFromClaims.trim().length > 0) {
-      return normalizeDomain(issuerFromClaims);
+      return normalizeDomain(issuerFromClaims, this.#keepDomainPath);
     }
 
     // Sessions written without `domain` or `user.iss` still carry the ID token they were created with.
     const issuerFromIdToken = stateData.idToken ? decodeIssuer(stateData.idToken) : undefined;
     if (issuerFromIdToken && issuerFromIdToken.trim().length > 0) {
       try {
-        return normalizeDomain(issuerFromIdToken);
+        return normalizeDomain(issuerFromIdToken, this.#keepDomainPath);
       } catch {
         // Malformed issuer: unknown domain, treated as a mismatch by the caller.
       }
@@ -609,7 +640,7 @@ export class ServerClient<TStoreOptions = unknown> {
     const emailDomain = parts[1].toLowerCase();
 
     const domain = await this.#resolveDomain(storeOptions);
-    const isFederated = await isFederatedDomain(domain, emailDomain, {
+    const isFederated = await isFederatedDomain(hostOf(domain), emailDomain, {
       customFetch: this.#options.customFetch,
       telemetry: getTelemetryConfig(this.#options.telemetry),
       httpTimeout: this.#options.httpTimeout,
@@ -1322,6 +1353,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {PasswordlessVerifyError} If the code is invalid, expired, or rate-limited. When the
    *   connection requires MFA, the server responds with `mfa_required`; narrow the thrown error
    *   with `isMfaRequiredError(error)` to read `cause.mfa_token`.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -1388,11 +1420,16 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
-    const stateData = updateStateData(
-      this.#options.authorizationParams?.audience ?? 'default',
-      existingStateData,
-      tokenEndpointResponse,
-      { domain }
+    // Stamp the session-expiry ceiling at login for parity with completeInteractiveLogin and
+    // mfa.verify (a fresh login). No-op unless the tenant configures a session-expiry policy.
+    const stateData = applySessionExpiryAtLogin(
+      updateStateData(
+        this.#options.authorizationParams?.audience ?? 'default',
+        existingStateData,
+        tokenEndpointResponse,
+        { domain }
+      ),
+      tokenEndpointResponse.claims
     );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
@@ -1430,6 +1467,8 @@ export class ServerClient<TStoreOptions = unknown> {
    *   `enableParallelTransactions` on, only when a transaction was found under the fixed identifier.
    * @throws {TokenByCodeError} If the token exchange fails. With `enableParallelTransactions`, the transaction is
    *   then deleted.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. The spent transaction is deleted
+   *   first.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -1486,21 +1525,164 @@ export class ServerClient<TStoreOptions = unknown> {
       throw e;
     }
 
+    // The transaction is single-use and spent once the code is exchanged. Delete it now, before the
+    // session-expiry check below can throw, so a born-expired login does not leave it behind until its
+    // TTL. Best effort, as in the passkey client: the tokens are already issued, so a failing store must
+    // not cost the user this login.
+    try {
+      await this.#transactionStore.delete(transactionIdentifier, storeOptions);
+    } catch {
+      // see above
+    }
+
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
-    const stateData = updateStateData(transactionData.audience ?? 'default', existingStateData, tokenEndpointResponse, {
-      domain,
-    });
+    // Stamp the session-expiry ceiling at login for parity with completeInteractiveLogin and
+    // mfa.verify (a fresh login). No-op unless the tenant configures a session-expiry policy.
+    const stateData = applySessionExpiryAtLogin(
+      updateStateData(transactionData.audience ?? 'default', existingStateData, tokenEndpointResponse, {
+        domain,
+      }),
+      tokenEndpointResponse.claims
+    );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
-    // Directly after the user session is written, as on every other login path, so a
-    // transaction store that fails to clean up cannot leave the anonymous session behind too.
+    // Directly after the user session is written, as on every other login path.
     await this.#clearAnonymousSessionAfterLogin(storeOptions);
-    await this.#transactionStore.delete(transactionIdentifier, storeOptions);
 
     return {
       authorizationDetails: tokenEndpointResponse.authorizationDetails,
     };
+  }
+
+  /**
+   * Requests a database-connection passwordless OTP challenge (email or phone).
+   *
+   * This is step 1 of the embedded database-connection passwordless flow: it sends an OTP to the
+   * user for a database connection configured with `email_otp` or `phone_otp`, and returns an opaque
+   * `authSession` to pass to {@link ServerClient#completePasswordlessDbConnection}. No session is
+   * written here — a challenge produces no tokens.
+   *
+   * The options are discriminated on the destination field: pass `phoneNumber` for a phone challenge,
+   * `email` for an email challenge.
+   *
+   * @param options Either {@link ChallengeWithEmailOptions} or {@link ChallengeWithPhoneNumberOptions}.
+   * @param storeOptions Optional options passed to the resolver / stores. Accepted so the domain
+   *   resolves correctly in resolver (multi-tenant) mode, even though nothing is written.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   *
+   * @throws {PasswordlessChallengeError} If the challenge request fails.
+   *
+   * @returns A promise resolving to a {@link PasswordlessChallenge} (`{ authSession }`).
+   *
+   * @category Passwordless
+   */
+  public async challengePasswordlessDbConnection(
+    options: ChallengeWithEmailOptions | ChallengeWithPhoneNumberOptions,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<PasswordlessChallenge> {
+    const domain = await this.#resolveDomain(storeOptions);
+    const authClient = this.#getAuthClient(domain);
+
+    // Narrow on the destination field; there is no shared discriminant. An explicit
+    // `phoneNumber: undefined` (e.g. from a spread) must not select the phone path.
+    if ('phoneNumber' in options && options.phoneNumber !== undefined) {
+      return authClient.passwordless.challengeWithPhoneNumber(options, requestOptions);
+    }
+    return authClient.passwordless.challengeWithEmail(options as ChallengeWithEmailOptions, requestOptions);
+  }
+
+  /**
+   * Completes a database-connection passwordless OTP login and persists the resulting session.
+   *
+   * This is step 2 of the embedded database-connection passwordless flow: it submits the
+   * `authSession` returned by {@link ServerClient#challengePasswordlessDbConnection} together with the
+   * user-entered `otp` to the token endpoint (grant type
+   * `http://auth0.com/oauth/grant-type/passwordless/otp`), writes the resulting tokens as a fresh
+   * session, and returns the `authorizationDetails` (when RAR was used).
+   *
+   * Like the other login methods, `openid` is always included in the requested scope (added to
+   * `options.scope`, or to the client's `authorizationParams.scope` when the call has none, when missing), so the response carries an ID token for the session's `user`.
+   *
+   * @param options {@link TokenByPasswordlessDbConnectionOptions} (`{ authSession, otp, scope?, audience? }`).
+   * @param storeOptions Optional options passed to the resolver / stores.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   *   Applied to the token request.
+   *
+   * @throws {PasswordlessDbGetTokenError} If the OTP is invalid, expired, or rate-limited. When the
+   *   connection requires a further factor, the server responds with `mfa_required`; narrow the thrown
+   *   error with `isMfaRequiredError(error)` to read `cause.mfa_token` and continue via `serverClient.mfa`.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   *
+   * @returns A promise resolving to the authorizationDetails (when RAR was used).
+   *
+   * @category Passwordless
+   */
+  public async completePasswordlessDbConnection(
+    options: TokenByPasswordlessDbConnectionOptions & { fullResponse: true },
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<CompletePasswordlessResult>>;
+  public async completePasswordlessDbConnection(
+    options: TokenByPasswordlessDbConnectionOptions,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<CompletePasswordlessResult>;
+  public async completePasswordlessDbConnection(
+    options: TokenByPasswordlessDbConnectionOptions & FullResponseOption,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<CompletePasswordlessResult | ApiResponse<CompletePasswordlessResult>> {
+    const domain = await this.#resolveDomain(storeOptions);
+    const authClient = this.#getAuthClient(domain);
+
+    // The core exchange does not inject `openid`; ensure it here so an ID token (and its claims) always
+    // comes back, otherwise a login could be merged into another user's existing session.
+    const scope = ensureOpenIdScope(options.scope ?? this.#options.authorizationParams?.scope);
+    // Request and store the same audience, like the passkey client does: the one given on the call, else the
+    // client's. The request must carry it, because the token endpoint only adds it when it is set.
+    const audience = options.audience ?? this.#options.authorizationParams?.audience;
+    let response: Response | undefined;
+    let tokenEndpointResponse: TokenResponse;
+
+    if (options.fullResponse) {
+      const res = await authClient.passwordless.getTokenByPasswordlessDbConnection(
+        { ...options, scope, audience, fullResponse: true as const },
+        requestOptions
+      );
+      tokenEndpointResponse = res.data;
+      response = res.response;
+    } else {
+      tokenEndpointResponse = await authClient.passwordless.getTokenByPasswordlessDbConnection(
+        { ...options, scope, audience },
+        requestOptions
+      );
+    }
+
+    const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
+
+    // Stamp the session-expiry ceiling at login, like completeInteractiveLogin and mfa.verify do
+    // (this is a fresh login). `'default'` only labels the stored token set; it is never sent.
+    const stateData = applySessionExpiryAtLogin(
+      updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, { domain }),
+      tokenEndpointResponse.claims
+    );
+
+    await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
+    await this.#clearAnonymousSessionAfterLogin(storeOptions);
+
+    const result: CompletePasswordlessResult = {
+      authorizationDetails: tokenEndpointResponse.authorizationDetails,
+    };
+
+    if (options.fullResponse) {
+      if (!response) {
+        throw new MissingCapturedResponseError();
+      }
+      return { data: result, response };
+    }
+    return result;
   }
 
   /**
@@ -2538,7 +2720,7 @@ export class ServerClient<TStoreOptions = unknown> {
     }
 
     const resolvedDomain = await this.#resolveDomain(storeOptions);
-    const domain = normalizeDomain(issuer);
+    const domain = normalizeDomain(issuer, this.#keepDomainPath);
     if (domain !== resolvedDomain) {
       throw new BackchannelLogoutError('Logout token issuer does not match the resolved domain');
     }

@@ -14,7 +14,7 @@ import * as Auth0AuthJs from '@auth0/auth0-auth-js';
 
 import { setupServer } from 'msw/node';
 import { http, HttpResponse, delay } from 'msw';
-import { generateToken } from './test-utils/tokens.js';
+import { generateToken, jwks } from './test-utils/tokens.js';
 import {
   AnonymousStore,
   AuthorizationParameters,
@@ -7250,6 +7250,122 @@ describe('passwordless (session layer)', () => {
     expect(result).toBeDefined();
   });
 
+  describe('session-expiry ceiling at login', () => {
+    const idTokenWithSessionExpiry = async (offsetSeconds: number) => {
+      const iat = Math.floor(Date.now() / 1000);
+      return {
+        iat,
+        sessionExpiry: iat + offsetSeconds,
+        idToken: await generateToken(domain, 'user_123', '<client_id>', undefined, {
+          iat,
+          session_expiry: iat + offsetSeconds,
+        }),
+      };
+    };
+
+    const tokenResponse = (idToken: string) =>
+      HttpResponse.json({
+        access_token: accessToken,
+        id_token: idToken,
+        expires_in: 86400,
+        token_type: 'Bearer',
+        scope: 'openid',
+      });
+
+    test('completePasswordless stamps sessionExpiresAt when the tenant configures a policy', async () => {
+      const { sessionExpiry, idToken } = await idTokenWithSessionExpiry(3600);
+      captureOtp(() => tokenResponse(idToken));
+      const { transactionStore, stateStore } = mockStores();
+
+      await newServerClient({ transactionStore, stateStore }).completePasswordless({
+        connection: 'email',
+        email: 'user@example.com',
+        verificationCode: '123456',
+      });
+
+      const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+      expect(persisted.sessionExpiresAt).toBe(sessionExpiry);
+    });
+
+    test('completePasswordless throws SessionExpiredError and persists nothing when already past at login', async () => {
+      const { idToken } = await idTokenWithSessionExpiry(0);
+      captureOtp(() => tokenResponse(idToken));
+      const { transactionStore, stateStore } = mockStores();
+
+      await expect(
+        newServerClient({ transactionStore, stateStore }).completePasswordless({
+          connection: 'email',
+          email: 'user@example.com',
+          verificationCode: '123456',
+        })
+      ).rejects.toBeInstanceOf(SessionExpiredError);
+
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('completePasswordlessMagicLink stamps sessionExpiresAt when the tenant configures a policy', async () => {
+      const { sessionExpiry, idToken } = await idTokenWithSessionExpiry(3600);
+      captureCodeGrant(() => tokenResponse(idToken));
+      const { transactionStore, stateStore } = mockStores();
+      transactionStore.get.mockResolvedValue({ state: 's1', domain });
+
+      await newServerClient({ transactionStore, stateStore }).completePasswordlessMagicLink(
+        new URL(`https://${domain}/cb?code=123&state=s1`)
+      );
+
+      const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+      expect(persisted.sessionExpiresAt).toBe(sessionExpiry);
+    });
+
+    test('completePasswordlessMagicLink throws SessionExpiredError and persists nothing when already past at login', async () => {
+      const { idToken } = await idTokenWithSessionExpiry(0);
+      captureCodeGrant(() => tokenResponse(idToken));
+      const { transactionStore, stateStore } = mockStores();
+      transactionStore.get.mockResolvedValue({ state: 's1', domain });
+
+      await expect(
+        newServerClient({ transactionStore, stateStore }).completePasswordlessMagicLink(
+          new URL(`https://${domain}/cb?code=123&state=s1`)
+        )
+      ).rejects.toBeInstanceOf(SessionExpiredError);
+
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('completePasswordlessMagicLink deletes the spent transaction even when the session is already past at login', async () => {
+      const { idToken } = await idTokenWithSessionExpiry(0);
+      captureCodeGrant(() => tokenResponse(idToken));
+      const { transactionStore, stateStore } = mockStores();
+      transactionStore.get.mockResolvedValue({ state: 's1', domain });
+
+      await expect(
+        newServerClient({ transactionStore, stateStore }).completePasswordlessMagicLink(
+          new URL(`https://${domain}/cb?code=123&state=s1`)
+        )
+      ).rejects.toBeInstanceOf(SessionExpiredError);
+
+      expect(transactionStore.delete).toHaveBeenCalledTimes(1);
+    });
+
+    test('completePasswordlessMagicLink still completes the login when the transaction store fails to delete', async () => {
+      const { sessionExpiry, idToken } = await idTokenWithSessionExpiry(3600);
+      captureCodeGrant(() => tokenResponse(idToken));
+      const { transactionStore, stateStore } = mockStores();
+      transactionStore.get.mockResolvedValue({ state: 's1', domain });
+      transactionStore.delete.mockRejectedValue(new Error('transaction store is down'));
+
+      await expect(
+        newServerClient({ transactionStore, stateStore }).completePasswordlessMagicLink(
+          new URL(`https://${domain}/cb?code=123&state=s1`)
+        )
+      ).resolves.toBeDefined();
+
+      expect(transactionStore.delete).toHaveBeenCalledTimes(1);
+      const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+      expect(persisted.sessionExpiresAt).toBe(sessionExpiry);
+    });
+  });
+
   test('FT-13: completePasswordlessMagicLink throws MissingTransactionError when no transaction', async () => {
     const { transactionStore, stateStore } = mockStores();
     transactionStore.get.mockResolvedValue(undefined);
@@ -12574,6 +12690,445 @@ describe('requestOptions parameter forwarding', () => {
   });
 });
 
+describe('database-connection passwordless (session layer)', () => {
+  const PASSWORDLESS_GRANT = 'http://auth0.com/oauth/grant-type/passwordless/otp';
+  const challengeUrl = `https://${domain}/otp/challenge`;
+
+  let lastChallengeBody: Record<string, unknown> | null;
+  let lastOtpForm: URLSearchParams | null;
+  let challengeCount: number;
+
+  const newServerClient = (extra?: Record<string, unknown>) =>
+    new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      stateStore: new DefaultStateStore({ secret: '<secret>' }),
+      transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+      ...extra,
+    });
+
+  const mockStores = () => {
+    const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const stateStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() };
+    stateStore.get.mockResolvedValue(undefined);
+    return { transactionStore, stateStore };
+  };
+
+  // Capture the /otp/challenge request body; returns an opaque auth_session.
+  const captureChallenge = (authSession = '<auth_session>') =>
+    server.use(
+      http.post(challengeUrl, async ({ request }) => {
+        challengeCount += 1;
+        lastChallengeBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ auth_session: authSession });
+      })
+    );
+
+  // Capture the OTP grant form posted to the token endpoint.
+  const captureOtp = (
+    respond?: (form: URLSearchParams) => Response | Promise<Response>,
+    idTokenClaims?: Record<string, unknown>
+  ) =>
+    server.use(
+      http.post(mockOpenIdConfiguration.token_endpoint, async ({ request }) => {
+        const form = new URLSearchParams(await request.text());
+        if (form.get('grant_type') === PASSWORDLESS_GRANT) {
+          lastOtpForm = form;
+          if (respond) {
+            return respond(form);
+          }
+          return HttpResponse.json({
+            access_token: accessToken,
+            id_token: await generateToken(domain, 'user_123', '<client_id>', undefined, idTokenClaims),
+            expires_in: 86400,
+            token_type: 'Bearer',
+            scope: form.get('scope') ?? '<scope>',
+          });
+        }
+        return HttpResponse.json({ access_token: accessToken, expires_in: 60, token_type: 'Bearer' });
+      })
+    );
+
+  beforeEach(() => {
+    lastChallengeBody = null;
+    lastOtpForm = null;
+    challengeCount = 0;
+  });
+
+  test('challenge dispatches to email challenge and returns authSession (no session write)', async () => {
+    captureChallenge('sess-email');
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ stateStore });
+
+    const result = await serverClient.challengePasswordlessDbConnection({
+      email: 'user@example.com',
+      connection: 'my-db',
+    });
+
+    expect(challengeCount).toBe(1);
+    expect(lastChallengeBody).toMatchObject({ email: 'user@example.com', connection: 'my-db' });
+    expect(lastChallengeBody!).not.toHaveProperty('phone_number');
+    expect(result).toEqual({ authSession: 'sess-email' });
+    expect(stateStore.set).not.toHaveBeenCalled();
+  });
+
+  test('challenge dispatches to phone challenge when phoneNumber present', async () => {
+    captureChallenge('sess-phone');
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ stateStore });
+
+    const result = await serverClient.challengePasswordlessDbConnection({
+      phoneNumber: '+14155550100',
+      connection: 'my-db',
+    });
+
+    expect(lastChallengeBody).toMatchObject({ phone_number: '+14155550100', connection: 'my-db' });
+    expect(result).toEqual({ authSession: 'sess-phone' });
+    expect(stateStore.set).not.toHaveBeenCalled();
+  });
+
+  test('challenge uses the email path when phoneNumber is explicitly undefined', async () => {
+    captureChallenge('sess-email-undef');
+
+    const result = await newServerClient().challengePasswordlessDbConnection({
+      email: 'user@example.com',
+      connection: 'my-db',
+      phoneNumber: undefined,
+    } as never);
+
+    expect(lastChallengeBody).toMatchObject({ email: 'user@example.com', connection: 'my-db' });
+    expect(lastChallengeBody!).not.toHaveProperty('phone_number');
+    expect(result).toEqual({ authSession: 'sess-email-undef' });
+  });
+
+  test('exchange posts auth_session + otp and persists a fresh session', async () => {
+    const idToken = await generateToken(domain, 'user_123', '<client_id>');
+    captureOtp(() =>
+      HttpResponse.json({
+        access_token: accessToken,
+        id_token: idToken,
+        expires_in: 86400,
+        token_type: 'Bearer',
+        scope: 'openid profile email offline_access',
+      })
+    );
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ stateStore });
+
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(lastOtpForm!.get('grant_type')).toBe(PASSWORDLESS_GRANT);
+    expect(lastOtpForm!.get('auth_session')).toBe('<auth_session>');
+    expect(lastOtpForm!.get('otp')).toBe('123456');
+    // Fresh login regenerates the session (removeIfExists = true).
+    expect(stateStore.set).toHaveBeenCalledTimes(1);
+    expect(stateStore.set.mock.calls[0]![2]).toBe(true);
+
+    // The persisted session carries the user and the tokens the token endpoint returned.
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.user?.sub).toBe('user_123');
+    expect(persisted.idToken).toBe(idToken);
+    expect(persisted.domain).toBe(domain);
+    expect(persisted.tokenSets).toHaveLength(1);
+    expect(persisted.tokenSets[0]).toMatchObject({ accessToken, scope: 'openid profile email offline_access' });
+  });
+
+  test('exchange adds openid to a caller scope that lacks it', async () => {
+    captureOtp();
+    await newServerClient().completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      scope: 'profile email',
+    });
+
+    expect(lastOtpForm!.get('scope')).toBe('openid profile email');
+  });
+
+  test('exchange keeps openid as given and does not duplicate it', async () => {
+    captureOtp();
+    await newServerClient().completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      scope: 'profile openid',
+    });
+
+    expect(lastOtpForm!.get('scope')).toBe('profile openid');
+  });
+
+  test('exchange without a scope requests the default scopes including openid', async () => {
+    captureOtp();
+    await newServerClient().completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(lastOtpForm!.get('scope')).toBe('openid profile email offline_access');
+  });
+
+  test('fullResponse exchange also adds openid', async () => {
+    captureOtp();
+    await newServerClient().completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      scope: 'profile',
+      fullResponse: true,
+    });
+
+    expect(lastOtpForm!.get('scope')).toBe('openid profile');
+  });
+
+  test('session-expiry ceiling is stamped when the tenant configures a policy', async () => {
+    const iat = Math.floor(Date.now() / 1000);
+    const sessionExpiry = iat + 3600;
+    captureOtp(undefined, { sub: 'user_123', session_expiry: sessionExpiry });
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ stateStore });
+
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.sessionExpiresAt).toBe(sessionExpiry);
+  });
+
+  test('session is stored under options.audience when given', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ stateStore });
+
+    await serverClient.completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      audience: 'https://api.b',
+    });
+
+    expect(lastOtpForm!.get('audience')).toBe('https://api.b');
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.tokenSets.map((t) => t.audience)).toEqual(['https://api.b']);
+  });
+
+  test('the client-level audience is sent and stored when options.audience is absent', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({
+      stateStore,
+      authorizationParams: { audience: 'https://api.default' },
+    });
+
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(lastOtpForm!.get('audience')).toBe('https://api.default');
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.tokenSets.map((t) => t.audience)).toEqual(['https://api.default']);
+  });
+
+  test('options.audience wins over the client-level audience, for the request and the stored session', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({
+      stateStore,
+      authorizationParams: { audience: 'https://api.default' },
+    });
+
+    await serverClient.completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      audience: 'https://api.b',
+    });
+
+    expect(lastOtpForm!.get('audience')).toBe('https://api.b');
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.tokenSets.map((t) => t.audience)).toEqual(['https://api.b']);
+  });
+
+  test('with no audience anywhere, none is sent and the session is labelled default', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({ stateStore });
+
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(lastOtpForm!.has('audience')).toBe(false);
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.tokenSets.map((t) => t.audience)).toEqual(['default']);
+  });
+
+  test('fullResponse sends the client-level audience too', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const serverClient = newServerClient({
+      stateStore,
+      authorizationParams: { audience: 'https://api.default' },
+    });
+
+    await serverClient.completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      fullResponse: true,
+    });
+
+    expect(lastOtpForm!.get('audience')).toBe('https://api.default');
+  });
+
+  test('mfa_required propagates as PasswordlessDbGetTokenError with cause.mfa_token', async () => {
+    captureOtp(() =>
+      HttpResponse.json({ error: 'mfa_required', error_description: 'MFA required', mfa_token: 'mt-db' }, { status: 403 })
+    );
+
+    const error = await newServerClient()
+      .completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' })
+      .catch((e) => e);
+
+    expect(error).toBeInstanceOf(Auth0AuthJs.PasswordlessDbGetTokenError);
+    expect(Auth0AuthJs.isMfaRequiredError(error)).toBe(true);
+    if (Auth0AuthJs.isMfaRequiredError(error)) {
+      expect(error.cause.mfa_token).toBe('mt-db');
+    }
+  });
+
+  test('fullResponse returns the raw Response alongside the result', async () => {
+    captureOtp();
+    const result = await newServerClient().completePasswordlessDbConnection({
+      authSession: '<auth_session>',
+      otp: '123456',
+      fullResponse: true,
+    });
+
+    expect(result).toHaveProperty('data');
+    expect(result).toHaveProperty('response');
+    expect((result as { response: Response }).response).toBeInstanceOf(Response);
+  });
+
+  test('resolver mode — both methods resolve the domain via storeOptions', async () => {
+    captureChallenge('sess-mcd');
+    captureOtp();
+    const domainResolver = vi.fn().mockResolvedValue(domain);
+    const serverClient = newServerClient({ domain: domainResolver });
+
+    const challenge = await serverClient.challengePasswordlessDbConnection(
+      { email: 'user@example.com', connection: 'my-db' },
+      { ctx: 1 } as never
+    );
+    expect(challenge).toEqual({ authSession: 'sess-mcd' });
+
+    await serverClient.completePasswordlessDbConnection(
+      { authSession: 'sess-mcd', otp: '123456' },
+      { ctx: 1 } as never
+    );
+
+    // Each method must hand the caller's storeOptions to the resolver, not `undefined`.
+    expect(domainResolver).toHaveBeenCalledTimes(2);
+    expect(domainResolver).toHaveBeenNthCalledWith(1, { ctx: 1 });
+    expect(domainResolver).toHaveBeenNthCalledWith(2, { ctx: 1 });
+    expect(lastOtpForm!.get('auth_session')).toBe('sess-mcd');
+  });
+
+  test('exchange without a scope uses the client authorizationParams.scope, with openid ensured', async () => {
+    captureOtp();
+    await newServerClient({
+      authorizationParams: { scope: 'profile read:messages' },
+    }).completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(lastOtpForm!.get('scope')).toBe('openid profile read:messages');
+  });
+
+  test('exchange prefers options.scope over the client authorizationParams.scope', async () => {
+    captureOtp();
+    await newServerClient({
+      authorizationParams: { scope: 'profile read:messages' },
+    }).completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456', scope: 'openid email' });
+
+    expect(lastOtpForm!.get('scope')).toBe('openid email');
+  });
+
+  test('exchange stores the token with the scope it was requested with', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    await newServerClient({
+      stateStore,
+      authorizationParams: { scope: 'openid read:messages' },
+    }).completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    const persisted = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(persisted.tokenSets[0]!.scope).toBe('openid read:messages');
+  });
+
+  test('challengePasswordlessDbConnection - should forward requestOptions to challengeWithEmail', async () => {
+    captureChallenge();
+    const serverClient = newServerClient();
+    const requestOptions = { headers: { 'X-Custom': 'value' } };
+    const spy = vi.spyOn(serverClient.authClient.passwordless, 'challengeWithEmail');
+
+    await serverClient.challengePasswordlessDbConnection(
+      { email: 'user@example.com', connection: 'my-db' },
+      undefined,
+      requestOptions
+    );
+
+    expect(spy).toHaveBeenCalledWith(expect.any(Object), requestOptions);
+    spy.mockRestore();
+  });
+
+  test('challengePasswordlessDbConnection - should forward requestOptions to challengeWithPhoneNumber', async () => {
+    captureChallenge();
+    const serverClient = newServerClient();
+    const requestOptions = { signal: new AbortController().signal };
+    const spy = vi.spyOn(serverClient.authClient.passwordless, 'challengeWithPhoneNumber');
+
+    await serverClient.challengePasswordlessDbConnection(
+      { phoneNumber: '+14155550100', connection: 'my-db' },
+      undefined,
+      requestOptions
+    );
+
+    expect(spy).toHaveBeenCalledWith(expect.any(Object), requestOptions);
+    spy.mockRestore();
+  });
+
+  test('completePasswordlessDbConnection - should forward requestOptions to getTokenByPasswordlessDbConnection', async () => {
+    captureOtp();
+    const serverClient = newServerClient();
+    const requestOptions = { headers: { 'X-Custom': 'value' } };
+    const spy = vi.spyOn(serverClient.authClient.passwordless, 'getTokenByPasswordlessDbConnection');
+
+    await serverClient.completePasswordlessDbConnection(
+      { authSession: '<auth_session>', otp: '123456' },
+      undefined,
+      requestOptions
+    );
+
+    expect(spy).toHaveBeenCalledWith(expect.any(Object), requestOptions);
+    spy.mockRestore();
+  });
+
+  test('completePasswordlessDbConnection - should forward requestOptions on the fullResponse path', async () => {
+    captureOtp();
+    const serverClient = newServerClient();
+    const requestOptions = { signal: new AbortController().signal };
+    const spy = vi.spyOn(serverClient.authClient.passwordless, 'getTokenByPasswordlessDbConnection');
+
+    await serverClient.completePasswordlessDbConnection(
+      { authSession: '<auth_session>', otp: '123456', fullResponse: true },
+      undefined,
+      requestOptions
+    );
+
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ fullResponse: true }), requestOptions);
+    spy.mockRestore();
+  });
+
+  test('completePasswordlessDbConnection - passes storeOptions to the state store', async () => {
+    captureOtp();
+    const { stateStore } = mockStores();
+    const storeOptions = { ctx: 1 } as never;
+
+    await newServerClient({ stateStore }).completePasswordlessDbConnection(
+      { authSession: '<auth_session>', otp: '123456' },
+      storeOptions
+    );
+
+    expect(stateStore.get).toHaveBeenCalledWith(expect.any(String), storeOptions);
+    expect(stateStore.set).toHaveBeenCalledWith(expect.any(String), expect.any(Object), true, storeOptions);
+  });
+});
+
 describe('anonymous session clearing', () => {
   const anonymousSessionIdentifier = '__a0_anon';
 
@@ -12704,6 +13259,40 @@ describe('anonymous session clearing', () => {
     });
 
     expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('completePasswordlessDbConnection - clears the anonymous session', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore });
+
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(await serverClient.getUser()).toBeDefined();
+    expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('completePasswordlessDbConnection - keeps the anonymous session when clearAnonymousSessionOnLogin is false', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const serverClient = newServerClient({ anonymousStore, clearAnonymousSessionOnLogin: false });
+
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' });
+
+    expect(await serverClient.getUser()).toBeDefined();
+    expect((await serverClient.anonymous.getSession())?.sub).toBe('anon@2f1c1b7e');
+  });
+
+  test('completePasswordlessDbConnection - a failing anonymous store does not fail the login', async () => {
+    const anonymousStore = brokenAnonymousStore();
+    const serverClient = newServerClient({ anonymousStore });
+
+    await expect(
+      serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456' })
+    ).resolves.toBeDefined();
+
+    expect(anonymousStore.delete).toHaveBeenCalled();
+    expect(await serverClient.getUser()).toBeDefined();
   });
 
   test('completePasswordlessMagicLink - clears the anonymous session', async () => {
@@ -12960,6 +13549,405 @@ describe('anonymous session clearing', () => {
     expect(capturedBody.audience).toBe('urn:auth0:anon_transfer');
   });
 });
+describe('allowInsecureRequests and keepDomainPath', () => {
+  const secret = '<secret>';
+
+  /** Mocks an authorization server; returns the URLs it was called on. */
+  const useAuthorizationServer = (origin: string, issuer: string, discoveryUrl: string) => {
+    const calls: string[] = [];
+    server.use(
+      http.get(discoveryUrl, ({ request }) => {
+        calls.push(`GET ${request.url}`);
+        return HttpResponse.json({
+          issuer,
+          authorization_endpoint: `${origin}/authorize`,
+          token_endpoint: `${origin}/oauth/token`,
+          jwks_uri: `${origin}/.well-known/jwks.json`,
+        });
+      }),
+      http.post(`${origin}/oauth/token`, ({ request }) => {
+        calls.push(`POST ${request.url}`);
+        return HttpResponse.json({ access_token: '<access_token_new>', token_type: 'Bearer', expires_in: 3600 });
+      })
+    );
+    return calls;
+  };
+
+  const session = (sessionDomain: string): StateData => ({
+    user: { sub: 'user_123' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets: [],
+    domain: sessionDomain,
+    internal: { sid: '<sid>', createdAt: Math.floor(Date.now() / 1000) },
+  });
+
+  const stateStoreWith = (stored?: StateData) => ({
+    get: vi.fn().mockResolvedValue(stored),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  });
+
+  const newClient = (options: Partial<ConstructorParameters<typeof ServerClient>[0]>) =>
+    new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      stateStore: new DefaultStateStore({ secret }),
+      transactionStore: new DefaultTransactionStore({ secret }),
+      authorizationParams: { redirect_uri: 'http://localhost:4000/callback' },
+      ...options,
+    });
+
+  test('an http domain with allowInsecureRequests uses http for discovery, the token endpoint and logout', async () => {
+    const origin = 'http://localhost:3999';
+    const calls = useAuthorizationServer(origin, `${origin}/`, `${origin}/.well-known/openid-configuration`);
+    const serverClient = newClient({
+      domain: origin,
+      allowInsecureRequests: true,
+      stateStore: stateStoreWith(session('localhost:3999')),
+    });
+
+    const loginUrl = await serverClient.startInteractiveLogin();
+    const tokenSet = await serverClient.getAccessToken();
+    const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:4000' });
+
+    expect(loginUrl.origin).toBe(origin);
+    expect(tokenSet.accessToken).toBe('<access_token_new>');
+    expect(logoutUrl.origin + logoutUrl.pathname).toBe(`${origin}/v2/logout`);
+    expect(calls).toEqual([`GET ${origin}/.well-known/openid-configuration`, `POST ${origin}/oauth/token`]);
+  });
+
+  test('an http domain without allowInsecureRequests still uses https, as before', async () => {
+    const calls = useAuthorizationServer(
+      'https://localhost:3999',
+      'https://localhost:3999/',
+      'https://localhost:3999/.well-known/openid-configuration'
+    );
+
+    const loginUrl = await newClient({ domain: 'http://localhost:3999' }).startInteractiveLogin();
+
+    expect(loginUrl.origin).toBe('https://localhost:3999');
+    expect(calls).toEqual(['GET https://localhost:3999/.well-known/openid-configuration']);
+  });
+
+  /** Mocks discovery over https that lists `http` endpoints; returns the URLs it was called on. */
+  const useMixedServer = (host: string) => {
+    const calls: string[] = [];
+    server.use(
+      http.get(`https://${host}/.well-known/openid-configuration`, ({ request }) => {
+        calls.push(`GET ${request.url}`);
+        return HttpResponse.json({
+          issuer: `https://${host}/`,
+          authorization_endpoint: `http://${host}/authorize`,
+          token_endpoint: `http://${host}/oauth/token`,
+          jwks_uri: `https://${host}/.well-known/jwks.json`,
+        });
+      }),
+      http.post(`http://${host}/oauth/token`, ({ request }) => {
+        calls.push(`POST ${request.url}`);
+        return HttpResponse.json({ access_token: '<access_token_new>', token_type: 'Bearer', expires_in: 3600 });
+      })
+    );
+    return calls;
+  };
+
+  /** The URL of the first request a login makes (the discovery request), answered with a 404. */
+  const firstRequestOfLogin = async (options: Partial<ConstructorParameters<typeof ServerClient>[0]>) => {
+    const urls: string[] = [];
+    server.use(
+      http.get(/.*/, ({ request }) => {
+        urls.push(request.url);
+        return new HttpResponse(null, { status: 404 });
+      })
+    );
+    await newClient({ discoveryCache: { ttl: 0 }, ...options })
+      .startInteractiveLogin()
+      .catch(() => undefined);
+    return urls[0];
+  };
+
+  test('a domain resolver never allows http endpoints from the discovery document, even with allowInsecureRequests', async () => {
+    const calls = useMixedServer('mixed-resolver.test');
+    const serverClient = newClient({
+      domain: () => 'mixed-resolver.test',
+      allowInsecureRequests: true,
+      stateStore: stateStoreWith(session('mixed-resolver.test')),
+    });
+
+    await expect(serverClient.getAccessToken()).rejects.toBeInstanceOf(Auth0AuthJs.TokenByRefreshTokenError);
+    expect(calls).toEqual(['GET https://mixed-resolver.test/.well-known/openid-configuration']);
+  });
+
+  test('a domain resolver uses https even for an http URL, with allowInsecureRequests', async () => {
+    const calls = useAuthorizationServer(
+      'https://localhost:3998',
+      'https://localhost:3998/',
+      'https://localhost:3998/.well-known/openid-configuration'
+    );
+
+    const loginUrl = await newClient({
+      domain: () => 'http://localhost:3998',
+      allowInsecureRequests: true,
+    }).startInteractiveLogin();
+
+    expect(loginUrl.origin).toBe('https://localhost:3998');
+    expect(calls).toEqual(['GET https://localhost:3998/.well-known/openid-configuration']);
+  });
+
+  test('a static https domain with allowInsecureRequests uses http endpoints from the discovery document', async () => {
+    const calls = useMixedServer('mixed-static-on.test');
+    const serverClient = newClient({
+      domain: 'mixed-static-on.test',
+      allowInsecureRequests: true,
+      stateStore: stateStoreWith(session('mixed-static-on.test')),
+    });
+
+    const loginUrl = await serverClient.startInteractiveLogin();
+    const tokenSet = await serverClient.getAccessToken();
+
+    expect(loginUrl.origin).toBe('http://mixed-static-on.test');
+    expect(tokenSet.accessToken).toBe('<access_token_new>');
+    expect(calls).toEqual([
+      'GET https://mixed-static-on.test/.well-known/openid-configuration',
+      'POST http://mixed-static-on.test/oauth/token',
+    ]);
+  });
+
+  test('a static https domain without allowInsecureRequests refuses http endpoints from the discovery document', async () => {
+    const calls = useMixedServer('mixed-static-off.test');
+    const serverClient = newClient({
+      domain: 'mixed-static-off.test',
+      stateStore: stateStoreWith(session('mixed-static-off.test')),
+    });
+
+    await expect(serverClient.getAccessToken()).rejects.toBeInstanceOf(Auth0AuthJs.TokenByRefreshTokenError);
+    expect(calls).toEqual(['GET https://mixed-static-off.test/.well-known/openid-configuration']);
+  });
+
+  test('a domain resolver refuses backchannel logout when jwks_uri uses http, without fetching it', async () => {
+    const host = 'jwks-http.test';
+    const jwksFetches: string[] = [];
+    server.use(
+      http.get(`https://${host}/.well-known/openid-configuration`, () =>
+        HttpResponse.json({
+          issuer: `https://${host}/`,
+          authorization_endpoint: `https://${host}/authorize`,
+          token_endpoint: `https://${host}/oauth/token`,
+          jwks_uri: `http://${host}/.well-known/jwks.json`,
+        })
+      ),
+      http.get(`http://${host}/.well-known/jwks.json`, ({ request }) => {
+        jwksFetches.push(request.url);
+        return HttpResponse.json({ keys: jwks });
+      })
+    );
+    const stateStore = stateStoreWith();
+    const logoutToken = await generateToken(host, 'user_123', '<client_id>', undefined, {
+      sid: '<sid>',
+      events: { 'http://schemas.openid.net/event/backchannel-logout': {} },
+    });
+
+    await expect(
+      newClient({ domain: () => host, allowInsecureRequests: true, stateStore }).handleBackchannelLogout(logoutToken)
+    ).rejects.toBeInstanceOf(Auth0AuthJs.VerifyLogoutTokenError);
+    expect(jwksFetches).toEqual([]);
+    expect(stateStore.deleteByLogoutToken).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['static', (value: string) => value],
+    ['resolver', (value: string) => () => value],
+  ] as const)('a %s host that starts with "http" is a host, not a URL', async (_mode, toDomain) => {
+    for (const host of ['httpbin.example.com', 'https-login.example.com']) {
+      expect(await firstRequestOfLogin({ domain: toDomain(host) })).toBe(
+        `https://${host}/.well-known/openid-configuration`
+      );
+    }
+  });
+
+  test('an upper-case scheme is recognised, and the host is lower-cased', async () => {
+    expect(await firstRequestOfLogin({ domain: 'HTTPS://Tenant.example.com' })).toBe(
+      'https://tenant.example.com/.well-known/openid-configuration'
+    );
+    expect(await firstRequestOfLogin({ domain: 'HTTP://localhost:3997', allowInsecureRequests: true })).toBe(
+      'http://localhost:3997/.well-known/openid-configuration'
+    );
+  });
+
+  test('a bare host with a port and a path keeps both with keepDomainPath', async () => {
+    expect(await firstRequestOfLogin({ domain: 'host.example.com:8443/oauth2/a', keepDomainPath: true })).toBe(
+      'https://host.example.com:8443/oauth2/a/.well-known/openid-configuration'
+    );
+  });
+
+  test('the query, fragment and credentials of a domain URL are dropped, as before', async () => {
+    const value = 'https://user:pass@strip.example.com/?x=1#frag';
+    const expected = 'https://strip.example.com/.well-known/openid-configuration';
+
+    expect(await firstRequestOfLogin({ domain: value })).toBe(expected);
+    expect(await firstRequestOfLogin({ domain: () => value })).toBe(expected);
+  });
+
+  test('with keepDomainPath, a static /.well-known/ metadata URL is refused by the constructor', () => {
+    const metadataUrl = 'https://myorg.okta.test/oauth2/default/.well-known/openid-configuration';
+
+    expect(() => newClient({ domain: metadataUrl, keepDomainPath: true })).toThrow(Auth0AuthJs.DomainValidationError);
+  });
+
+  test('keepDomainPath discovers a path issuer under its path and stores the path in the domain', async () => {
+    const issuer = 'https://myorg.okta.test/oauth2/default';
+    const calls = useAuthorizationServer('https://myorg.okta.test', issuer, `${issuer}/.well-known/openid-configuration`);
+    const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+
+    const loginUrl = await newClient({ domain: issuer, keepDomainPath: true, transactionStore }).startInteractiveLogin();
+
+    expect(loginUrl.origin + loginUrl.pathname).toBe('https://myorg.okta.test/authorize');
+    expect(calls).toEqual([`GET ${issuer}/.well-known/openid-configuration`]);
+    expect(transactionStore.set.mock.calls[0]![1].domain).toBe('myorg.okta.test/oauth2/default');
+  });
+
+  test('with keepDomainPath, a session of another issuer on the same host is not served', async () => {
+    const stored = session('myorg.okta.test/oauth2/a');
+
+    const sameIssuer = newClient({
+      domain: () => 'https://myorg.okta.test/oauth2/a',
+      keepDomainPath: true,
+      stateStore: stateStoreWith(stored),
+    });
+    const otherIssuer = newClient({
+      domain: () => 'https://myorg.okta.test/oauth2/b',
+      keepDomainPath: true,
+      stateStore: stateStoreWith(stored),
+    });
+
+    expect(await sameIssuer.getUser()).toEqual({ sub: 'user_123' });
+    expect(await otherIssuer.getUser()).toBeUndefined();
+  });
+
+  test('with keepDomainPath, a legacy session with only an ID token is matched on the issuer path', async () => {
+    const legacy: StateData = {
+      user: { sub: 'user_123' },
+      // A path issuer's ID token carries the issuer exactly as configured, without a trailing slash.
+      idToken: await generateToken('myorg.okta.test', 'user_123', '<client_id>', 'https://myorg.okta.test/oauth2/a'),
+      refreshToken: '<refresh_token>',
+      tokenSets: [],
+      internal: { sid: '<sid>', createdAt: Math.floor(Date.now() / 1000) },
+    };
+    const clientFor = (issuer: string) =>
+      newClient({ domain: () => issuer, keepDomainPath: true, stateStore: stateStoreWith(legacy) });
+
+    expect(await clientFor('https://myorg.okta.test/oauth2/a').getUser()).toEqual({ sub: 'user_123' });
+    expect(await clientFor('https://myorg.okta.test/oauth2/b').getUser()).toBeUndefined();
+  });
+
+  test('with keepDomainPath, a legacy session with only user.iss is matched on the issuer path', async () => {
+    const legacy: StateData = {
+      user: { sub: 'user_123', iss: 'https://myorg.okta.test/oauth2/a' },
+      idToken: '<id_token>',
+      refreshToken: '<refresh_token>',
+      tokenSets: [],
+      internal: { sid: '<sid>', createdAt: Math.floor(Date.now() / 1000) },
+    };
+    const clientFor = (issuer: string) =>
+      newClient({ domain: () => issuer, keepDomainPath: true, stateStore: stateStoreWith(legacy) });
+
+    expect(await clientFor('https://myorg.okta.test/oauth2/a').getUser()).toEqual(legacy.user);
+    expect(await clientFor('https://myorg.okta.test/oauth2/b').getUser()).toBeUndefined();
+  });
+
+  describe('with keepDomainPath, backchannel logout in resolver mode', () => {
+    const issuerA = 'https://bcl.okta.test/oauth2/a';
+    const logoutTokenFrom = (issuer: string) =>
+      generateToken('bcl.okta.test', 'user_123', '<client_id>', issuer, {
+        sid: '<sid>',
+        events: { 'http://schemas.openid.net/event/backchannel-logout': {} },
+      });
+
+    test('deletes the session of a path issuer, with the verified iss', async () => {
+      server.use(
+        http.get(`${issuerA}/.well-known/openid-configuration`, () =>
+          HttpResponse.json({
+            issuer: issuerA,
+            authorization_endpoint: `${issuerA}/v1/authorize`,
+            token_endpoint: `${issuerA}/v1/token`,
+            jwks_uri: `${issuerA}/v1/keys`,
+          })
+        ),
+        http.get(`${issuerA}/v1/keys`, () => HttpResponse.json({ keys: jwks }))
+      );
+      const stateStore = stateStoreWith();
+
+      await newClient({ domain: () => issuerA, keepDomainPath: true, stateStore }).handleBackchannelLogout(
+        await logoutTokenFrom(issuerA)
+      );
+
+      expect(stateStore.deleteByLogoutToken).toHaveBeenCalledWith(
+        { sid: '<sid>', sub: 'user_123', iss: issuerA },
+        undefined
+      );
+    });
+
+    test('refuses a logout token of another issuer on the same host', async () => {
+      const stateStore = stateStoreWith();
+
+      await expect(
+        newClient({ domain: () => issuerA, keepDomainPath: true, stateStore }).handleBackchannelLogout(
+          await logoutTokenFrom('https://bcl.okta.test/oauth2/b')
+        )
+      ).rejects.toThrow('Logout token issuer does not match the resolved domain');
+      expect(stateStore.deleteByLogoutToken).not.toHaveBeenCalled();
+    });
+  });
+
+  test('with keepDomainPath, the Enterprise Connect lookup stays at the root of the host', async () => {
+    const lookups: string[] = [];
+    server.use(
+      http.get('https://myorg.okta.test/.well-known/webfinger', ({ request }) => {
+        lookups.push(new URL(request.url).pathname);
+        return new HttpResponse(null, { status: 404 });
+      })
+    );
+
+    const result = await newClient({
+      domain: 'https://myorg.okta.test/oauth2/default',
+      keepDomainPath: true,
+    }).startEnterpriseLogin({ email: 'user@keep-domain-path.example' });
+
+    expect(result).toBeNull();
+    expect(lookups).toEqual(['/.well-known/webfinger']);
+  });
+
+  test('looks up the Enterprise Connect domain over https even when allowInsecureRequests is on', async () => {
+    const origin = 'http://localhost:3997';
+    useAuthorizationServer(origin, `${origin}/`, `${origin}/.well-known/openid-configuration`);
+    const lookups: string[] = [];
+    server.use(
+      http.get('https://localhost:3997/.well-known/webfinger', ({ request }) => {
+        const url = new URL(request.url);
+        lookups.push(url.origin + url.pathname);
+        return HttpResponse.json({
+          subject: url.searchParams.get('resource'),
+          links: [{ rel: 'http://openid.net/specs/connect/1.0/issuer', href: `${origin}/` }],
+        });
+      })
+    );
+
+    const url = await newClient({
+      domain: origin,
+      allowInsecureRequests: true,
+      enterpriseConnect: true,
+      stateStore: undefined,
+    }).startEnterpriseLogin({ email: 'user@insecure-webfinger.example' });
+
+    expect(lookups).toEqual(['https://localhost:3997/.well-known/webfinger']);
+    expect(url).not.toBeNull();
+    expect(url!.origin + url!.pathname).toBe(`${origin}/authorize`);
+  });
+});
+
+
 
 describe('httpTimeout', () => {
   // Each test uses its own domain, so discovery is not served from the shared cache.
