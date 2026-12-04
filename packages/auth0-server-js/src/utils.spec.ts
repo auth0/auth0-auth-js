@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import type { AuthorizationParameters } from './types.js';
 import {
   compareScopes,
@@ -6,6 +6,8 @@ import {
   normalizeNullParams,
   resolveAudience,
   resolveAudienceOption,
+  audienceLabel,
+  DEFAULT_AUDIENCE_LABEL,
 } from './utils.js';
 
 test('should match scopes when more scopes are available', () => {
@@ -206,4 +208,19 @@ test('normalizeNullParams - keeps empty values, including an empty audience, so 
   const normalized = normalizeNullParams({ audience: '', scope: '', prompt: '' } as AuthorizationParameters);
 
   expect(normalized).toStrictEqual({ audience: '', scope: '', prompt: '' });
+});
+
+describe('audienceLabel', () => {
+  test.each([
+    ['an audience', 'https://api.example.com', 'https://api.example.com'],
+    ['undefined', undefined, DEFAULT_AUDIENCE_LABEL],
+    ['null', null, DEFAULT_AUDIENCE_LABEL],
+    ["''", '', DEFAULT_AUDIENCE_LABEL],
+  ])('%s', (_, audience, expected) => {
+    expect(audienceLabel(audience)).toBe(expected);
+  });
+
+  test('the label of no audience is "default"', () => {
+    expect(DEFAULT_AUDIENCE_LABEL).toBe('default');
+  });
 });

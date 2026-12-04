@@ -70,13 +70,23 @@ import {
   compareScopes,
   ensureOpenIdScope,
   isGeneratedState,
+  audienceLabel,
+  DEFAULT_AUDIENCE_LABEL,
   normalizeAudience,
   normalizeNullParams,
   resolveAudience,
   resolveAudienceOption,
 } from './utils.js';
 import { decodeJwt } from 'jose';
-import type { AuthClientOptions, GetUserInfoOptions, UserInfoResponse } from '@auth0/auth0-auth-js';
+import type {
+  AuthClientOptions,
+  GetUserInfoOptions,
+  UserInfoResponse,
+  ChallengeWithEmailOptions,
+  ChallengeWithPhoneNumberOptions,
+  PasswordlessChallenge,
+  TokenByPasswordlessDbConnectionOptions,
+} from '@auth0/auth0-auth-js';
 import { getTelemetryConfig } from './telemetry.js';
 import { ServerMfaClient } from './mfa/server-mfa-client.js';
 import { ServerPasskeyClient } from './passkey/server-passkey-client.js';
@@ -87,11 +97,30 @@ import { ServerDatabaseClient } from './database/server-database-client.js';
 import { NullStateStore, applyEnterpriseConnectRestrictions } from './enterprise-connect.js';
 import { ServerAnonymousClient } from './anonymous/server-anonymous-client.js';
 
-const normalizeDomain = (value: string) => {
+// The domain that identifies a session: the host. With `keepPath` (the `keepDomainPath` option), also the path
+// of an issuer that is not at the root of its host (an Okta custom authorization server, for example), which
+// keeps two issuers on one host apart. Without it the path is ignored, as before.
+const normalizeDomain = (value: string, keepPath = false) => {
   const trimmed = value.trim();
-  const parsed = trimmed.startsWith('http') ? new URL(trimmed) : new URL(`https://${trimmed}`);
-  return parsed.host.toLowerCase();
+  const parsed = /^https?:\/\//i.test(trimmed) ? new URL(trimmed) : new URL(`https://${trimmed}`);
+  const path = keepPath && parsed.pathname !== '/' ? parsed.pathname : '';
+  return `${parsed.host.toLowerCase()}${path}`;
 };
+
+// The `max_age` to enforce at the callback: a non-negative whole number, or a string of digits (surrounding
+// whitespace allowed). Anything else (blank, fractional, negative, hex, exponent, unsafe integer) is not a usable
+// `max_age`, so nothing is enforced for it; it is still sent as given.
+const parseMaxAge = (value: unknown): number | undefined => {
+  const parsed = typeof value === 'string' && /^\s*\d+\s*$/.test(value) ? Number(value) : value;
+  return typeof parsed === 'number' && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+};
+
+// The `domain` to give the AuthClient for a normalized domain: the bare host as before, or an https issuer URL
+// when there is a path.
+const toAuthClientDomain = (domain: string) => (domain.includes('/') ? `https://${domain}` : domain);
+
+// The host of a normalized domain, for the lookups that only exist at the root of an Auth0 host.
+const hostOf = (domain: string) => domain.split('/')[0]!;
 
 const decodeIssuer = (token: string) => {
   try {
@@ -104,6 +133,7 @@ const decodeIssuer = (token: string) => {
 
 // RFC 8693 token-type URI for an ID token, used as the actor token type default.
 const ID_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:id_token';
+const SESSION_TRANSFER_TOKEN_TYPE = 'urn:auth0:params:oauth:token-type:session_transfer_token';
 
 // How long a login or magic-link transaction can be completed, in seconds. Same as the transaction cookie lifetime.
 const TRANSACTION_LIFETIME = 60 * 60;
@@ -115,8 +145,8 @@ const ID_TOKEN_EXPIRY_SKEW_SECONDS = 30;
 // Builds the client-side `actor_unavailable` failure for the Session Transfer Token flow. Reuses
 // the core `TokenExchangeError` (the same error the exchange surfaces) and stamps the STT-specific
 // code, so callers get a consistent error surface without a bespoke error class.
-const actorUnavailableError = (message: string): TokenExchangeError => {
-  const error = new TokenExchangeError(message);
+const actorUnavailableError = (message: string, cause?: TokenExchangeError['cause']): TokenExchangeError => {
+  const error = new TokenExchangeError(message, cause);
   error.code = TokenExchangeErrorCode.ACTOR_UNAVAILABLE;
   return error;
 };
@@ -192,8 +222,9 @@ export class ServerClient<TStoreOptions = unknown> {
   readonly #enterpriseConnect: boolean;
   readonly #authClientOptions: Omit<AuthClientOptions, 'domain'>;
   readonly #staticDomain?: string;
+  readonly #keepDomainPath: boolean;
   readonly #authClient?: AuthClient;
-  readonly #mfaClient?: ServerMfaClient<TStoreOptions>;
+  readonly #mfaClient: ServerMfaClient<TStoreOptions>;
   readonly #passkeyClient: ServerPasskeyClient<TStoreOptions>;
   readonly #databaseClient: ServerDatabaseClient<TStoreOptions>;
   readonly #anonymousClient?: ServerAnonymousClient<TStoreOptions>;
@@ -246,15 +277,14 @@ export class ServerClient<TStoreOptions = unknown> {
    * The `verify` method integrates with the session state store, persisting tokens
    * and user data after successful MFA verification.
    *
-   * This property can only be used when `domain` is configured as a static string.
-   * In resolver mode (`domain` as a function), MFA is not supported.
+   * Like `passkey` and `database`, this property resolves the domain per call, so it
+   * is available in both static and resolver (multi-tenant) domain modes. In resolver
+   * mode, pass the same `storeOptions` to the MFA methods so each request resolves the
+   * intended tenant.
    *
    * @category MFA
    */
   public get mfa(): ServerMfaClient<TStoreOptions> {
-    if (!this.#mfaClient) {
-      throw new InvalidConfigurationError('mfa is only available when using a static domain configuration.');
-    }
     return this.#mfaClient;
   }
 
@@ -268,7 +298,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * leaving the `authSession` to the application; use them only when the application keeps the
    * flow itself.
    *
-   * Unlike `mfa`, this property is available in both static and resolver (multi-tenant)
+   * Like `mfa` and `database`, this property is available in both static and resolver (multi-tenant)
    * domain modes. `complete()` uses the tenant that started the flow. With `register()`/`challenge()`,
    * the `storeOptions` passed to `getToken()` must make the domain resolver return the tenant that
    * issued the `authSession`.
@@ -342,6 +372,7 @@ export class ServerClient<TStoreOptions = unknown> {
     this.#enterpriseConnect = !!options.enterpriseConnect;
     this.#stateStoreIdentifier = this.#options.stateIdentifier || '__a0_session';
     this.#transactionStoreIdentifier = this.#options.transactionIdentifier || '__a0_tx';
+    this.#keepDomainPath = !!this.#options.keepDomainPath;
     this.#enableParallelTransactions = !!this.#options.enableParallelTransactions;
     this.#anonymousSessionIdentifier = this.#options.anonymousSessionIdentifier || '__a0_anon';
     this.#transactionStore = options.transactionStore;
@@ -400,21 +431,16 @@ export class ServerClient<TStoreOptions = unknown> {
     };
 
     if (typeof this.#options.domain === 'string') {
-      const domain = normalizeDomain(this.#options.domain);
+      const domain = normalizeDomain(this.#options.domain, this.#keepDomainPath);
       this.#staticDomain = domain;
+      // `http` is used only when asked for, with `allowInsecureRequests`; otherwise an `http` URL keeps
+      // resolving to `https`, as before.
+      const useHttp = !!this.#options.allowInsecureRequests && /^http:\/\//i.test(this.#options.domain.trim());
       this.#authClient = new AuthClient({
-        domain,
+        domain: useHttp ? `http://${domain}` : toAuthClientDomain(domain),
         ...this.#authClientOptions,
+        allowInsecureRequests: this.#options.allowInsecureRequests,
         telemetry: getTelemetryConfig(this.#options.telemetry),
-      });
-
-      this.#mfaClient = new ServerMfaClient({
-        authClient: this.#authClient,
-        domain,
-        stateStore: this.#stateStore,
-        stateStoreIdentifier: this.#stateStoreIdentifier,
-        defaultAudience: this.#options.authorizationParams?.audience ?? 'default',
-        onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
       });
     }
 
@@ -430,6 +456,22 @@ export class ServerClient<TStoreOptions = unknown> {
         identifier: this.#anonymousSessionIdentifier,
       });
     }
+
+    // The MFA client resolves the domain per call, so it is available in both static and
+    // resolver (multi-tenant) modes. In static mode `#resolveDomain` returns the normalized
+    // static domain and `#getAuthClient` returns the same cached `#authClient`, so behavior is
+    // identical to the previous fixed-client construction.
+    this.#mfaClient = new ServerMfaClient({
+      resolveDomain: (storeOptions) => this.#resolveDomain(storeOptions),
+      getAuthClient: (domain) => this.#getAuthClient(domain),
+      stateStore: this.#stateStore,
+      stateStoreIdentifier: this.#stateStoreIdentifier,
+      defaultAudience: audienceLabel(this.#options.authorizationParams?.audience),
+      // Static mode has one tenant, so only resolver mode compares the stored session's domain.
+      isSessionForDomain: (stateData, domain) =>
+        !this.#isResolverMode() || this.#getSessionDomain(stateData) === domain,
+      onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
+    });
 
     // The passkey client resolves the domain per call, so it is available in both
     // static and resolver (multi-tenant) modes.
@@ -485,22 +527,22 @@ export class ServerClient<TStoreOptions = unknown> {
       if (typeof resolved !== 'string' || resolved.trim().length === 0) {
         throw new InvalidConfigurationError('domainResolver returned no domain');
       }
-      return normalizeDomain(resolved);
+      return normalizeDomain(resolved, this.#keepDomainPath);
     }
 
-    return normalizeDomain(this.#options.domain);
+    return normalizeDomain(this.#options.domain, this.#keepDomainPath);
   }
 
   #createAuthClient(domain: string): AuthClient {
     return new AuthClient({
-      domain,
+      domain: toAuthClientDomain(domain),
       ...this.#authClientOptions,
       telemetry: getTelemetryConfig(this.#options.telemetry),
     });
   }
 
   #getAuthClient(domain: string): AuthClient {
-    const normalizedDomain = normalizeDomain(domain);
+    const normalizedDomain = normalizeDomain(domain, this.#keepDomainPath);
     if (this.#authClient && this.#staticDomain === normalizedDomain) {
       return this.#authClient;
     }
@@ -509,7 +551,7 @@ export class ServerClient<TStoreOptions = unknown> {
 
   #getSessionDomain(stateData: StateData): string | undefined {
     if (stateData.domain) {
-      return normalizeDomain(stateData.domain);
+      return normalizeDomain(stateData.domain, this.#keepDomainPath);
     }
 
     if (this.#staticDomain) {
@@ -519,14 +561,14 @@ export class ServerClient<TStoreOptions = unknown> {
     // Legacy sessions may not have `domain` persisted yet; infer it from ID token claims.
     const issuerFromClaims = stateData.user?.iss;
     if (typeof issuerFromClaims === 'string' && issuerFromClaims.trim().length > 0) {
-      return normalizeDomain(issuerFromClaims);
+      return normalizeDomain(issuerFromClaims, this.#keepDomainPath);
     }
 
     // Sessions written without `domain` or `user.iss` still carry the ID token they were created with.
     const issuerFromIdToken = stateData.idToken ? decodeIssuer(stateData.idToken) : undefined;
     if (issuerFromIdToken && issuerFromIdToken.trim().length > 0) {
       try {
-        return normalizeDomain(issuerFromIdToken);
+        return normalizeDomain(issuerFromIdToken, this.#keepDomainPath);
       } catch {
         // Malformed issuer: unknown domain, treated as a mismatch by the caller.
       }
@@ -616,7 +658,7 @@ export class ServerClient<TStoreOptions = unknown> {
     const emailDomain = parts[1].toLowerCase();
 
     const domain = await this.#resolveDomain(storeOptions);
-    const isFederated = await isFederatedDomain(domain, emailDomain, {
+    const isFederated = await isFederatedDomain(hostOf(domain), emailDomain, {
       customFetch: this.#options.customFetch,
       telemetry: getTelemetryConfig(this.#options.telemetry),
       httpTimeout: this.#options.httpTimeout,
@@ -806,6 +848,14 @@ export class ServerClient<TStoreOptions = unknown> {
       transactionState.organization = resolvedOrganization;
     }
 
+    // Same precedence as the /authorize request: the per-login value overrides the client-level one. It reads the
+    // same normalized params the request was built from, so the stored value matches the one sent.
+    // It is checked against `auth_time` at callback, when it is a usable `max_age`.
+    const maxAge = parseMaxAge({ ...this.#options.authorizationParams, ...authorizationParams }.max_age);
+    if (maxAge !== undefined) {
+      transactionState.maxAge = maxAge;
+    }
+
     if (options?.appState) {
       transactionState.appState = options.appState;
     }
@@ -830,9 +880,10 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @throws {MissingTransactionError} When no transaction was found. With `enableParallelTransactions`, that
    *   includes a callback whose `state` is missing, malformed or belongs to no stored transaction.
-   * @throws {TokenByCodeError} If there was an issue requesting the access token. With `enableParallelTransactions`,
-   *   that includes a callback whose `state` is missing or doesn't match the one the login sent, and the
-   *   transaction is then deleted.
+   * @throws {TokenByCodeError} If there was an issue requesting the access token, or the ID token's `auth_time` does not satisfy
+   *   the `max_age` sent at login (plus 30 seconds of clock tolerance). With `enableParallelTransactions`, that also
+   *   includes a callback whose `state` is missing or doesn't match the one the login sent, and the transaction is then
+   *   deleted.
    * @throws {OrganizationValidationError} When an organization was requested at login and the returned ID token's organization claim is missing or does not match; nothing is persisted.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. Also in Enterprise Connect mode.
    *
@@ -880,6 +931,7 @@ export class ServerClient<TStoreOptions = unknown> {
         // TransactionData.codeVerifier is optional only to accommodate magic-link transactions.
         codeVerifier: transactionData.codeVerifier!,
         organization: transactionData.organization,
+        maxAge: transactionData.maxAge,
         expectedState,
       }, requestOptions);
     } catch (e) {
@@ -927,14 +979,14 @@ export class ServerClient<TStoreOptions = unknown> {
         user,
         // Nothing is stored in this mode, so the issued tokens are returned to the application.
         idToken: tokenEndpointResponse.idToken,
-        tokenSet: createUpdatedTokenSet(transactionData.audience ?? 'default', tokenEndpointResponse),
+        tokenSet: createUpdatedTokenSet(audienceLabel(transactionData.audience), tokenEndpointResponse),
         sessionExpiresAt,
       };
     }
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
     const stateData = applySessionExpiryAtLogin(
-      updateStateData(transactionData.audience ?? 'default', existingStateData, tokenEndpointResponse, {
+      updateStateData(audienceLabel(transactionData.audience), existingStateData, tokenEndpointResponse, {
         domain,
         login: true,
       }),
@@ -1184,7 +1236,7 @@ export class ServerClient<TStoreOptions = unknown> {
     // An empty audience is still sent, but stored under 'default'.
     const audience = resolveAudience(this.#options.authorizationParams, authorizationParams);
     const stateData = applySessionExpiryAtLogin(
-      updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, {
+      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
         domain,
         login: true,
       }),
@@ -1337,6 +1389,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {PasswordlessVerifyError} If the code is invalid, expired, or rate-limited. When the
    *   connection requires MFA, the server responds with `mfa_required`; narrow the thrown error
    *   with `isMfaRequiredError(error)` to read `cause.mfa_token`.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -1404,10 +1457,13 @@ export class ServerClient<TStoreOptions = unknown> {
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
     // Stored under the audience that was sent.
-    const stateData = updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, {
-      domain,
-      login: true,
-    });
+    const stateData = applySessionExpiryAtLogin(
+      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
+        domain,
+        login: true,
+      }),
+      tokenEndpointResponse.claims
+    );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
     await this.#clearAnonymousSessionAfterLogin(storeOptions);
@@ -1444,6 +1500,8 @@ export class ServerClient<TStoreOptions = unknown> {
    *   `enableParallelTransactions` on, only when a transaction was found under the fixed identifier.
    * @throws {TokenByCodeError} If the token exchange fails. With `enableParallelTransactions`, the transaction is
    *   then deleted.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. The spent transaction is deleted
+   *   first.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -1500,22 +1558,167 @@ export class ServerClient<TStoreOptions = unknown> {
       throw e;
     }
 
+    // The transaction is single-use and spent once the code is exchanged. Delete it now, before the
+    // session-expiry check below can throw, so a born-expired login does not leave it behind until its
+    // TTL. Best effort, as in the passkey client: the tokens are already issued, so a failing store must
+    // not cost the user this login.
+    try {
+      await this.#transactionStore.delete(transactionIdentifier, storeOptions);
+    } catch {
+      // see above
+    }
+
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
-    const stateData = updateStateData(transactionData.audience ?? 'default', existingStateData, tokenEndpointResponse, {
-      domain,
-      login: true,
-    });
+    const stateData = applySessionExpiryAtLogin(
+      updateStateData(audienceLabel(transactionData.audience), existingStateData, tokenEndpointResponse, {
+        domain,
+        login: true,
+      }),
+      tokenEndpointResponse.claims
+    );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
-    // Directly after the user session is written, as on every other login path, so a
-    // transaction store that fails to clean up cannot leave the anonymous session behind too.
+    // Directly after the user session is written, as on every other login path.
     await this.#clearAnonymousSessionAfterLogin(storeOptions);
-    await this.#transactionStore.delete(transactionIdentifier, storeOptions);
 
     return {
       authorizationDetails: tokenEndpointResponse.authorizationDetails,
     };
+  }
+
+  /**
+   * Requests a database-connection passwordless OTP challenge (email or phone).
+   *
+   * This is step 1 of the embedded database-connection passwordless flow: it sends an OTP to the
+   * user for a database connection configured with `email_otp` or `phone_otp`, and returns an opaque
+   * `authSession` to pass to {@link ServerClient#completePasswordlessDbConnection}. No session is
+   * written here — a challenge produces no tokens.
+   *
+   * The options are discriminated on the destination field: pass `phoneNumber` for a phone challenge,
+   * `email` for an email challenge.
+   *
+   * @param options Either {@link ChallengeWithEmailOptions} or {@link ChallengeWithPhoneNumberOptions}.
+   * @param storeOptions Optional options passed to the resolver / stores. Accepted so the domain
+   *   resolves correctly in resolver (multi-tenant) mode, even though nothing is written.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   *
+   * @throws {PasswordlessChallengeError} If the challenge request fails.
+   *
+   * @returns A promise resolving to a {@link PasswordlessChallenge} (`{ authSession }`).
+   *
+   * @category Passwordless
+   */
+  public async challengePasswordlessDbConnection(
+    options: ChallengeWithEmailOptions | ChallengeWithPhoneNumberOptions,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<PasswordlessChallenge> {
+    const domain = await this.#resolveDomain(storeOptions);
+    const authClient = this.#getAuthClient(domain);
+
+    // Narrow on the destination field; there is no shared discriminant. An explicit
+    // `phoneNumber: undefined` (e.g. from a spread) must not select the phone path.
+    if ('phoneNumber' in options && options.phoneNumber !== undefined) {
+      return authClient.passwordless.challengeWithPhoneNumber(options, requestOptions);
+    }
+    return authClient.passwordless.challengeWithEmail(options as ChallengeWithEmailOptions, requestOptions);
+  }
+
+  /**
+   * Completes a database-connection passwordless OTP login and persists the resulting session.
+   *
+   * This is step 2 of the embedded database-connection passwordless flow: it submits the
+   * `authSession` returned by {@link ServerClient#challengePasswordlessDbConnection} together with the
+   * user-entered `otp` to the token endpoint (grant type
+   * `http://auth0.com/oauth/grant-type/passwordless/otp`), writes the resulting tokens as a fresh
+   * session, and returns the `authorizationDetails` (when RAR was used).
+   *
+   * Like the other login methods, `openid` is always included in the requested scope (added to
+   * `options.scope`, or to the client's `authorizationParams.scope` when the call has none, when missing), so the response carries an ID token for the session's `user`.
+   *
+   * @param options {@link TokenByPasswordlessDbConnectionOptions} (`{ authSession, otp, scope?, audience? }`).
+   * @param storeOptions Optional options passed to the resolver / stores.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   *   Applied to the token request.
+   *
+   * @throws {PasswordlessDbGetTokenError} If the OTP is invalid, expired, or rate-limited. When the
+   *   connection requires a further factor, the server responds with `mfa_required`; narrow the thrown
+   *   error with `isMfaRequiredError(error)` to read `cause.mfa_token` and continue via `serverClient.mfa`.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   *
+   * @returns A promise resolving to the authorizationDetails (when RAR was used).
+   *
+   * @category Passwordless
+   */
+  public async completePasswordlessDbConnection(
+    options: TokenByPasswordlessDbConnectionOptions & { fullResponse: true },
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<CompletePasswordlessResult>>;
+  public async completePasswordlessDbConnection(
+    options: TokenByPasswordlessDbConnectionOptions,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<CompletePasswordlessResult>;
+  public async completePasswordlessDbConnection(
+    options: TokenByPasswordlessDbConnectionOptions & FullResponseOption,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<CompletePasswordlessResult | ApiResponse<CompletePasswordlessResult>> {
+    const domain = await this.#resolveDomain(storeOptions);
+    const authClient = this.#getAuthClient(domain);
+
+    // The core exchange does not inject `openid`; ensure it here so an ID token (and its claims) always
+    // comes back, otherwise a login could be merged into another user's existing session.
+    const scope = ensureOpenIdScope(options.scope ?? this.#options.authorizationParams?.scope);
+    // Request and store the same audience, like the passkey client does: an `audience` key on the call wins, also when it
+    // is empty (no audience), else the client's. The request must carry it, because the token endpoint only adds it when
+    // it is set.
+    const audience = resolveAudienceOption(options, this.#options.authorizationParams?.audience);
+    let response: Response | undefined;
+    let tokenEndpointResponse: TokenResponse;
+
+    if (options.fullResponse) {
+      const res = await authClient.passwordless.getTokenByPasswordlessDbConnection(
+        { ...options, scope, audience, fullResponse: true as const },
+        requestOptions
+      );
+      tokenEndpointResponse = res.data;
+      response = res.response;
+    } else {
+      tokenEndpointResponse = await authClient.passwordless.getTokenByPasswordlessDbConnection(
+        { ...options, scope, audience },
+        requestOptions
+      );
+    }
+
+    const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
+
+    // A login like the others: its token set goes first, and the session-expiry ceiling is stamped. The label
+    // `'default'` is never sent.
+    const stateData = applySessionExpiryAtLogin(
+      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
+        domain,
+        login: true,
+      }),
+      tokenEndpointResponse.claims
+    );
+
+    await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
+    await this.#clearAnonymousSessionAfterLogin(storeOptions);
+
+    const result: CompletePasswordlessResult = {
+      authorizationDetails: tokenEndpointResponse.authorizationDetails,
+    };
+
+    if (options.fullResponse) {
+      if (!response) {
+        throw new MissingCapturedResponseError();
+      }
+      return { data: result, response };
+    }
+    return result;
   }
 
   /**
@@ -1692,7 +1895,7 @@ export class ServerClient<TStoreOptions = unknown> {
       requestedAudience ??
       stateData?.tokenSets[0]?.audience ??
       normalizeAudience(this.#options.authorizationParams?.audience) ??
-      'default';
+      DEFAULT_AUDIENCE_LABEL;
     const scope = resolvedOptions?.scope ?? this.#options.authorizationParams?.scope;
 
     const sessionDomain = stateData ? this.#getSessionDomain(stateData) : this.#staticDomain;
@@ -1757,6 +1960,7 @@ export class ServerClient<TStoreOptions = unknown> {
       tokenEndpointResponse =
         await this.#getAuthClient(domainForSession).getTokenByRefreshToken(tokenByRefreshTokenOptions, requestOptions);
     }
+
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, resolvedStoreOptions);
     // No session now means a logout deleted it during the refresh: return the tokens, but do not save
@@ -2191,7 +2395,7 @@ export class ServerClient<TStoreOptions = unknown> {
     // Stored under the audience that was sent: the exchange sends only `options.audience`, with no fallback to the
     // client's audience.
     const audience = resolveAudienceOption(options, undefined);
-    const stateData = updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, {
+    const stateData = updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
       domain,
       login: true,
     });
@@ -2281,18 +2485,15 @@ export class ServerClient<TStoreOptions = unknown> {
    * `/authorize` on the redirect.
    *
    * @remarks
-   * If the actor's ID token has expired, an internal refresh is performed before the
-   * session transfer token exchange. This refresh call is NOT guarded by the caller's
-   * requestOptions.signal — if the signal fires during this step, the abort is ignored.
-   * Only the final exchangeToken call respects the signal.
-   * Thread requestOptions into #resolveSessionTransferActor in a future minor if
-   * callers need full-request abort coverage.
+   * If the actor's ID token has expired, it is refreshed before the session transfer token
+   * exchange. The refresh gets the same `requestOptions` as the exchange, so `signal` aborts it
+   * and `headers`/`customFetch` apply to it. The refreshed tokens are stored.
    *
    * @param options Options including the developer-supplied `subjectToken`/`subjectTokenType` and an optional explicit `actor`.
    * @param storeOptions Optional options used to read the agent session (for the actor) and resolve the request domain.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the STT exchange only. Resolving the actor may refresh an expired agent session ID token, and that refresh is an internal call outside the caller's per-request scope, so it does not receive these options.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the STT exchange, and to the refresh of an expired agent session ID token when one is needed to resolve the actor.
    *
-   * @throws {TokenExchangeError} With code `actor_unavailable` when no explicit actor is given and no usable session ID token can be resolved — no logged-in agent, a session that belongs to a different domain in resolver mode, or an expired ID token that cannot be refreshed (raised client-side, before any network call). With the default code when the exchange itself fails; a server-side `setactor_required` or `session_transfer_disabled` condition is surfaced via `cause.error` / `cause.error_description`. An organization the tenant rejects also surfaces here.
+   * @throws {TokenExchangeError} With code `actor_unavailable` when no explicit actor is given and no usable session ID token can be resolved — no logged-in agent, a session that belongs to a different domain in resolver mode, or an expired ID token that cannot be refreshed (raised before the exchange). When the refresh itself failed, `cause` carries the server's error; for `mfa_required`, `isMfaRequiredError(error)` narrows it and `cause.mfa_token` is set. With code `unexpected_issued_token_type` when the server answers with a token that is not a session transfer token (`issued_token_type` missing or not the session-transfer URN). With the default code when the exchange itself fails; a server-side `setactor_required` or `session_transfer_disabled` condition is surfaced via `cause.error` / `cause.error_description`. An organization the tenant rejects also surfaces here.
    * @throws {MissingClientAuthError} When client credentials are not configured (STT requires a confidential client).
    * @throws {MissingRequiredArgumentError} When `subjectToken` or `subjectTokenType` is missing or blank (raised before any session read or network call).
    * @throws {OrganizationValidationError} When `organization` is provided but blank (raised before any session read or network call).
@@ -2327,7 +2528,7 @@ export class ServerClient<TStoreOptions = unknown> {
 
     // Resolve the actor before anything else — an STT is only issued when an actor is set, and a
     // missing actor is a client-side failure that must not reach the network.
-    const actor = await this.#resolveSessionTransferActor(options.actor, domain, storeOptions);
+    const actor = await this.#resolveSessionTransferActor(options.actor, domain, storeOptions, requestOptions);
 
     const authClient = this.#getAuthClient(domain);
     const response = await authClient.exchangeToken({
@@ -2342,19 +2543,28 @@ export class ServerClient<TStoreOptions = unknown> {
       // `organization` on `buildSessionTransferRedirect`, which goes to the target's
       // `/authorize`; neither implies the other.
       organization: options.organization,
-      extra: options.extra,
+      // An explicit `reason` wins over one passed in `extra`.
+      extra: options.reason ? { ...options.extra, reason: options.reason } : options.extra,
     }, requestOptions);
+
+    // Only a session transfer token may be returned as one: anything else (another token type, or
+    // no `issued_token_type` at all) would be handed to `buildSessionTransferRedirect` and put in a URL.
+    if (response.issuedTokenType !== SESSION_TRANSFER_TOKEN_TYPE) {
+      const error = new TokenExchangeError(
+        `Unexpected issued_token_type: "${response.issuedTokenType ?? '(missing)'}". Expected "${SESSION_TRANSFER_TOKEN_TYPE}".`
+      );
+      error.code = TokenExchangeErrorCode.UNEXPECTED_ISSUED_TOKEN_TYPE;
+      throw error;
+    }
 
     return {
       sessionTransferToken: response.accessToken,
-      // Surface exactly what the server returned — never fabricate the URN, so a non-STT
-      // response is not mislabelled as an STT.
-      issuedTokenType: response.issuedTokenType ?? '',
-      // `expiresAt` is NaN when the server omitted `expires_in`; fall back to 0 rather than
-      // surfacing NaN to callers.
-      expiresIn: Number.isFinite(response.expiresAt)
-        ? Math.max(0, Math.floor(response.expiresAt - Date.now() / 1000))
-        : 0,
+      issuedTokenType: response.issuedTokenType,
+      // The raw `expires_in`. Older cores only have `expiresAt` (NaN when `expires_in` was omitted),
+      // so fall back to it, and to 0 rather than surfacing NaN.
+      expiresIn:
+        response.expiresIn ??
+        (Number.isFinite(response.expiresAt) ? Math.max(0, Math.floor(response.expiresAt - Date.now() / 1000)) : 0),
       tokenType: response.tokenType,
       scope: response.scope,
     };
@@ -2433,7 +2643,8 @@ export class ServerClient<TStoreOptions = unknown> {
   async #resolveSessionTransferActor(
     actor: SessionTransferActor | undefined,
     domain: string,
-    storeOptions?: TStoreOptions
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
   ): Promise<{ token: string; type: string }> {
     // An explicit actor takes precedence. If one is supplied, it must be usable — a blank/whitespace
     // token is a caller mistake, so fail loudly rather than silently falling back to the session.
@@ -2478,12 +2689,21 @@ export class ServerClient<TStoreOptions = unknown> {
     const sessionDomain = this.#getSessionDomain(stateData) ?? domain;
     let tokenEndpointResponse: TokenResponse;
     try {
-      tokenEndpointResponse = await this.#getAuthClient(sessionDomain).getTokenByRefreshToken({
-        refreshToken: stateData.refreshToken,
-      });
-    } catch {
+      tokenEndpointResponse = await this.#getAuthClient(sessionDomain).getTokenByRefreshToken(
+        { refreshToken: stateData.refreshToken },
+        requestOptions
+      );
+    } catch (e) {
+      // Keep the server's error as `cause`, so an `mfa_required` refresh can be narrowed with
+      // `isMfaRequiredError` and continued with its `mfa_token`, as with `getAccessToken`.
       throw actorUnavailableError(
-        'Unable to resolve an actor for the session transfer token: refreshing the agent session ID token failed. Pass an explicit actor or re-authenticate the agent.'
+        'Unable to resolve an actor for the session transfer token: refreshing the agent session ID token failed. Pass an explicit actor or re-authenticate the agent.',
+        // Only a refresh error carries an OAuth2 cause; its statusCode/headers (set-cookie already
+        // removed by auth-js) are not on `e.cause`, so carry them over. Anything else (e.g. a
+        // discovery failure whose cause is a raw `Response`) is not exposed.
+        e instanceof TokenByRefreshTokenError && e.cause
+          ? { ...e.cause, statusCode: e.statusCode, headers: e.headers }
+          : undefined
       );
     }
 
@@ -2498,7 +2718,9 @@ export class ServerClient<TStoreOptions = unknown> {
     // agent session — it does not persist anything about the STT. It requests no audience, so it
     // is stored under the latest login's audience, as a `getAccessToken()` refresh is.
     const audience =
-      stateData.tokenSets[0]?.audience ?? normalizeAudience(this.#options.authorizationParams?.audience) ?? 'default';
+      stateData.tokenSets[0]?.audience ??
+      normalizeAudience(this.#options.authorizationParams?.audience) ??
+      DEFAULT_AUDIENCE_LABEL;
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
     // No session now means a logout deleted it during the refresh: do not save a new session, which
     // would undo the logout.
@@ -2544,7 +2766,7 @@ export class ServerClient<TStoreOptions = unknown> {
     }
 
     const resolvedDomain = await this.#resolveDomain(storeOptions);
-    const domain = normalizeDomain(issuer);
+    const domain = normalizeDomain(issuer, this.#keepDomainPath);
     if (domain !== resolvedDomain) {
       throw new BackchannelLogoutError('Logout token issuer does not match the resolved domain');
     }

@@ -9,6 +9,11 @@ import type {
   GetAnonymousAccessTokenOptions,
 } from './types.js';
 
+/**
+ * Upper bound (seconds) for `expires_in` in an anonymous token response: 30 days, the maximum
+ * access token lifetime Auth0 allows for an API.
+ */
+const MAX_EXPIRES_IN = 2592000;
 
 /**
  * Parses an Auth0 token API response into an {@link AnonymousTokens} object.
@@ -21,6 +26,12 @@ function parseTokenResponse(apiResponse: AnonymousTokenApiResponse): AnonymousTo
   const expiresIn = apiResponse.expires_in;
   if (typeof expiresIn !== 'number' || !Number.isFinite(expiresIn)) {
     throw new AnonymousSessionError('server_error', 'expires_in missing or invalid in anonymous token response');
+  }
+  // A zero or negative lifetime would hand out a token that is already expired (and make every
+  // cached read renew it); an oversized one (e.g. milliseconds sent as seconds) would keep serving
+  // the token long after the JWT itself has expired.
+  if (expiresIn <= 0 || expiresIn > MAX_EXPIRES_IN) {
+    throw new AnonymousSessionError('server_error', `expires_in out of bounds in anonymous token response: ${expiresIn}`);
   }
   return {
     accessToken: apiResponse.access_token,
@@ -91,7 +102,6 @@ async function parseErrorResponse(response: Response): Promise<AnonymousSessionA
  * @category Sub-clients
  */
 export class AnonymousSessionClient {
-  readonly #domain: string;
   readonly #baseUrl: string;
   readonly #resolveBaseUrl?: () => Promise<string>;
   readonly #clientId: string;
@@ -105,8 +115,7 @@ export class AnonymousSessionClient {
    * @internal
    */
   constructor(options: AnonymousSessionClientOptions) {
-    this.#domain = options.domain;
-    this.#baseUrl = `https://${options.domain}`;
+    this.#baseUrl = options.baseUrl ?? `https://${options.domain}`;
     this.#resolveBaseUrl = options.resolveBaseUrl;
     this.#clientId = options.clientId;
     this.#clientSecret = options.clientSecret;
@@ -346,7 +355,7 @@ export class AnonymousSessionClient {
           useMtls: this.#useMtls,
         },
         this.#clientId,
-        this.#domain
+        this.#baseUrl
       );
       Object.assign(body, authFields);
 
@@ -388,7 +397,7 @@ export class AnonymousSessionClient {
         useMtls: this.#useMtls,
       },
       this.#clientId,
-      this.#domain
+      this.#baseUrl
     );
     Object.assign(body, authFields);
 
