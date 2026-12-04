@@ -10,8 +10,11 @@ import {
   LoginBackchannelResult,
   LoginWithCustomTokenExchangeOptions,
   LoginWithCustomTokenExchangeResult,
+  CompleteInteractiveLoginOptions,
+  CompleteLoginOptions,
   CompletePasswordlessOptions,
   CompletePasswordlessResult,
+  GetAccessTokenHooks,
   GetAccessTokenOptions,
   LogoutOptions,
   RevokeRefreshTokenOptions,
@@ -50,6 +53,7 @@ import {
   checkSessionExpiryAtLogin,
   createUpdatedTokenSet,
   findTokenSetIndex,
+  runBeforeSessionSaved,
 } from './state/utils.js';
 import {
   TokenForConnectionError,
@@ -68,6 +72,7 @@ import {
 } from '@auth0/auth0-auth-js';
 import type { BuildLogoutUrlOptions, RequestOptions } from '@auth0/auth0-auth-js';
 import {
+  digestAnonymousSessionToken,
   ensureOpenIdScope,
   isGeneratedState,
   mergeScopes,
@@ -733,6 +738,43 @@ export class ServerClient<TStoreOptions = unknown> {
   }
 
   /**
+   * Returns whether the anonymous session that `startInteractiveLogin` sent a transfer ticket for is
+   * still the anonymous session at the callback, by comparing the digest stored in the transaction
+   * with the digest of the session token in the anonymous store.
+   *
+   * `undefined` when no `anonymousStore` is configured. `false` when no ticket was sent, or when the
+   * anonymous session is missing, unreadable or a different one, so an application does not attribute an
+   * anonymous identity to a login it does not belong to.
+   *
+   * Never throws: the result is informational, and a failing anonymous store must not fail a login.
+   */
+  async #isAnonymousSessionLinked(
+    transactionData: TransactionData,
+    storeOptions?: TStoreOptions
+  ): Promise<boolean | undefined> {
+    if (!this.#options.anonymousStore) {
+      return undefined;
+    }
+
+    if (!transactionData.anonymousSessionRef) {
+      return false;
+    }
+
+    try {
+      const identifier = this.#options.anonymousSessionIdentifier || '__a0_anon';
+      const stateData = await this.#options.anonymousStore.get(identifier, storeOptions);
+      if (!stateData?.sessionToken) {
+        return false;
+      }
+
+      return (await digestAnonymousSessionToken(stateData.sessionToken)) === transactionData.anonymousSessionRef;
+    } catch {
+      // An unreadable anonymous session cannot be shown to match, so no link is reported.
+      return false;
+    }
+  }
+
+  /**
    * Starts the interactive login process, and returns a URL to redirect the user-agent to to request authorization at Auth0.
    *
    * When `organization` is provided (per-login option, client-level default, or via
@@ -813,12 +855,20 @@ export class ServerClient<TStoreOptions = unknown> {
     // anonymous identity to the authenticated user at /authorize. The cookie path is not
     // viable for RWA — the auth0_anon cookie goes to Node.js, never the browser.
     // mintTransferToken is fail-open: a null result means login proceeds without linking.
+    // The transaction keeps a digest of the session token the ticket was minted for, so the
+    // callback can tell whether the anonymous session it sees is still that one.
     let anonTransferToken: string | undefined;
+    let anonymousSessionRef: string | undefined;
     if (this.#options.anonymousStore) {
       try {
         const stateData = await this.#options.anonymousStore.get(this.#anonymousSessionIdentifier, storeOptions);
         if (stateData?.sessionToken) {
-          anonTransferToken = (await authClient.anonymous.mintTransferToken(stateData.sessionToken)) ?? undefined;
+          const ticket = await authClient.anonymous.mintTransferToken(stateData.sessionToken);
+          if (ticket) {
+            // Digest first: if it throws, neither is set, and the login goes on without a ticket.
+            anonymousSessionRef = await digestAnonymousSessionToken(stateData.sessionToken);
+            anonTransferToken = ticket;
+          }
         }
       } catch {
         // fail-open — a store error must not block login
@@ -863,6 +913,10 @@ export class ServerClient<TStoreOptions = unknown> {
       transactionState.appState = options.appState;
     }
 
+    if (anonymousSessionRef) {
+      transactionState.anonymousSessionRef = anonymousSessionRef;
+    }
+
     if (state) {
       transactionState.state = state;
       // Each login keeps its own entry, so a custom store needs to know when it can drop an abandoned one.
@@ -880,6 +934,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param url The URl from which the query params should be extracted to exchange for a token.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code-for-token exchange.
+   * @param options Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteInteractiveLoginOptions}.
    *
    * @throws {MissingTransactionError} When no transaction was found. With `enableParallelTransactions`, that
    *   includes a callback whose `state` is missing, malformed or belongs to no stored transaction.
@@ -889,21 +944,28 @@ export class ServerClient<TStoreOptions = unknown> {
    *   deleted.
    * @throws {OrganizationValidationError} When an organization was requested at login and the returned ID token's organization claim is missing or does not match; nothing is persisted.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. Also in Enterprise Connect mode.
+   * Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object, containing the original appState (if present) and the authorizationDetails (when RAR was used).
    * In Enterprise Connect mode, also includes `idTokenClaims` and `user`, and, as nothing is stored in that mode, the issued
    * `idToken`, the access token as `tokenSet`, and the `session_expiry` ceiling as `sessionExpiresAt` (if any).
+   * When an `anonymousStore` is configured, also includes `anonymousSessionLinked` (also given to `beforeSessionSaved`):
+   * `true` when `startInteractiveLogin` sent a transfer ticket for the anonymous session and the anonymous session is
+   * still that one; see `BeforeSessionSavedContext.anonymousSessionLinked`.
    *
    * @remarks
-   * This method does not support the `fullResponse` opt-in in v1. It accepts
-   * `url` and `storeOptions` with no intermediate options object; adding
-   * `fullResponse` would require a new options parameter and is deferred to
-   * a later revision.
+   * This method does not support the `fullResponse` opt-in in v1. It would be added to the
+   * `options` object in a later revision.
    * TODO(#<issue-number>): add fullResponse overload to completeInteractiveLogin in a future minor.
    *
    * @category Login & Logout
    */
-  public async completeInteractiveLogin<TAppState = unknown>(url: URL, storeOptions?: TStoreOptions, requestOptions?: RequestOptions): Promise<{
+  public async completeInteractiveLogin<TAppState = unknown>(
+    url: URL,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions,
+    options?: CompleteInteractiveLoginOptions<TAppState>
+  ): Promise<{
     appState?: TAppState;
     authorizationDetails?: AuthorizationDetails[];
     idTokenClaims?: Record<string, unknown>;
@@ -911,6 +973,7 @@ export class ServerClient<TStoreOptions = unknown> {
     idToken?: string;
     tokenSet?: TokenSet;
     sessionExpiresAt?: number;
+    anonymousSessionLinked?: boolean;
   }> {
     // With `enableParallelTransactions` the transaction is kept under its `state`, so the callback's `state`
     // finds it. Without it, or for the link/unlink callbacks, which carry no `state`, it is the fixed identifier.
@@ -957,6 +1020,9 @@ export class ServerClient<TStoreOptions = unknown> {
     // — so a born-expired login does not leave the spent transaction lingering until its TTL.
     await this.#transactionStore.delete(transactionIdentifier, storeOptions);
 
+    // Read before the hook runs and before the anonymous session is cleared below.
+    const anonymousSessionLinked = await this.#isAnonymousSessionLinked(transactionData, storeOptions);
+
     if (this.#enterpriseConnect) {
       // No session is saved in this mode, but the application builds its own from the result,
       // so an already-expired session_expiry is rejected here as on the other path.
@@ -984,11 +1050,12 @@ export class ServerClient<TStoreOptions = unknown> {
         idToken: tokenEndpointResponse.idToken,
         tokenSet: createUpdatedTokenSet(audienceLabel(transactionData.audience), tokenEndpointResponse),
         sessionExpiresAt,
+        anonymousSessionLinked,
       };
     }
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
-    const stateData = applySessionExpiryAtLogin(
+    let stateData = applySessionExpiryAtLogin(
       updateStateData(audienceLabel(transactionData.audience), existingStateData, tokenEndpointResponse, {
         domain,
         login: true,
@@ -997,12 +1064,23 @@ export class ServerClient<TStoreOptions = unknown> {
       tokenEndpointResponse.claims
     );
 
+    // Not wrapped: an error thrown by the hook reaches the caller unchanged, and nothing is saved.
+    if (options?.beforeSessionSaved) {
+      stateData = await options.beforeSessionSaved(stateData, {
+        appState: transactionData.appState as TAppState | undefined,
+        idTokenClaims: tokenEndpointResponse.claims as Record<string, unknown> | undefined,
+        authorizationDetails: tokenEndpointResponse.authorizationDetails,
+        anonymousSessionLinked,
+      });
+    }
+
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
     await this.#clearAnonymousSessionAfterLogin(storeOptions);
 
     return {
       appState: transactionData.appState as TAppState | undefined,
       authorizationDetails: tokenEndpointResponse.authorizationDetails,
+      anonymousSessionLinked,
     };
   }
 
@@ -1071,18 +1149,25 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param url The URl from which the query params should be extracted to exchange for a token.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code-for-token exchange.
+   * @param options Optional options. `beforeSessionSaved` runs once the session is built, before it is saved, as in {@link completeInteractiveLogin}; see {@link CompleteInteractiveLoginOptions}.
    *
    * @throws {MissingTransactionError} When no transaction was found.
    * @throws {TokenByCodeError} If there was an issue requesting the access token.
+   * Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object, containing the original appState (if present).
    *
    * @category Account Linking
    */
-  public async completeLinkUser<TAppState = unknown>(url: URL, storeOptions?: TStoreOptions, requestOptions?: RequestOptions) {
+  public async completeLinkUser<TAppState = unknown>(
+    url: URL,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions,
+    options?: CompleteInteractiveLoginOptions<TAppState>
+  ) {
     // In order to complete the link user flow, we need to exchange the code for a token in the same
     // way as we do for the interactive login flow.
-    const result = await this.completeInteractiveLogin<TAppState>(url, storeOptions, requestOptions);
+    const result = await this.completeInteractiveLogin<TAppState>(url, storeOptions, requestOptions, options);
 
     // As we currently do not support RAR when starting the user linking flow, we will ommit it from being returned as optional altogether.
     return {
@@ -1154,18 +1239,25 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param url The URl from which the query params should be extracted to exchange for a token.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code-for-token exchange.
+   * @param options Optional options. `beforeSessionSaved` runs once the session is built, before it is saved, as in {@link completeInteractiveLogin}; see {@link CompleteInteractiveLoginOptions}.
    *
    * @throws {MissingTransactionError} When no transaction was found.
    * @throws {TokenByCodeError} If there was an issue requesting the access token.
+   * Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object, containing the original appState (if present).
    *
    * @category Account Linking
    */
-  public async completeUnlinkUser<TAppState = unknown>(url: URL, storeOptions?: TStoreOptions, requestOptions?: RequestOptions) {
+  public async completeUnlinkUser<TAppState = unknown>(
+    url: URL,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions,
+    options?: CompleteInteractiveLoginOptions<TAppState>
+  ) {
     // In order to complete the link user flow, we need to exchange the code for a token in the same
     // way as we do for the interactive login flow.
-    const result = await this.completeInteractiveLogin<TAppState>(url, storeOptions, requestOptions);
+    const result = await this.completeInteractiveLogin<TAppState>(url, storeOptions, requestOptions, options);
 
     // As we currently do not support RAR when starting the user unlinking flow, we will ommit it from being returned as optional altogether.
     return {
@@ -1181,9 +1273,11 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param options Options used to configure the backchannel login process.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the backchannel authorize request and the token polling that follows it.
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
    * @throws {BackchannelAuthenticationError} If there was an issue when doing backchannel authentication.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object, containing the authorizationDetails (when RAR was used).
    *
@@ -1192,17 +1286,20 @@ export class ServerClient<TStoreOptions = unknown> {
   public async loginBackchannel(
     options: LoginBackchannelOptions & { fullResponse: true },
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<ApiResponse<LoginBackchannelResult>>;
   public async loginBackchannel(
     options: LoginBackchannelOptions,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<LoginBackchannelResult>;
   public async loginBackchannel(
     options: LoginBackchannelOptions & FullResponseOption,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<LoginBackchannelResult | ApiResponse<LoginBackchannelResult>> {
     const scope = ensureOpenIdScope(options.authorizationParams?.scope ?? this.#options.authorizationParams?.scope);
     // The same object is sent and used to resolve the stored audience, so the two always agree.
@@ -1239,13 +1336,17 @@ export class ServerClient<TStoreOptions = unknown> {
     // nullish values, so an `audience` key in the call wins even when it means no audience, as in `resolveAudience`.
     // An empty audience is still sent, but stored under 'default'.
     const audience = resolveAudience(this.#options.authorizationParams, authorizationParams);
-    const stateData = applySessionExpiryAtLogin(
-      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
-        domain,
-        login: true,
-        requestedScope: scope,
-      }),
-      tokenEndpointResponse.claims
+    const stateData = await runBeforeSessionSaved(
+      applySessionExpiryAtLogin(
+        updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
+          domain,
+          login: true,
+          requestedScope: scope,
+        }),
+        tokenEndpointResponse.claims
+      ),
+      tokenEndpointResponse,
+      loginOptions
     );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
@@ -1391,11 +1492,13 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param options Discriminated completion options (`connection`, identifier, `verificationCode`).
    * @param storeOptions Optional options passed to the resolver / stores.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the token request.
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
    * @throws {PasswordlessVerifyError} If the code is invalid, expired, or rate-limited. When the
    *   connection requires MFA, the server responds with `mfa_required`; narrow the thrown error
    *   with `isMfaRequiredError(error)` to read `cause.mfa_token`.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -1404,17 +1507,20 @@ export class ServerClient<TStoreOptions = unknown> {
   public async completePasswordless(
     options: CompletePasswordlessOptions & { fullResponse: true },
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<ApiResponse<CompletePasswordlessResult>>;
   public async completePasswordless(
     options: CompletePasswordlessOptions,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<CompletePasswordlessResult>;
   public async completePasswordless(
     options: CompletePasswordlessOptions & FullResponseOption,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<CompletePasswordlessResult | ApiResponse<CompletePasswordlessResult>> {
     const scope = ensureOpenIdScope(options.authorizationParams?.scope ?? this.#options.authorizationParams?.scope);
     const audience = resolveAudience(this.#options.authorizationParams, options.authorizationParams);
@@ -1463,13 +1569,17 @@ export class ServerClient<TStoreOptions = unknown> {
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
     // Stored under the audience that was sent.
-    const stateData = applySessionExpiryAtLogin(
-      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
-        domain,
-        login: true,
-        requestedScope: scope,
-      }),
-      tokenEndpointResponse.claims
+    const stateData = await runBeforeSessionSaved(
+      applySessionExpiryAtLogin(
+        updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
+          domain,
+          login: true,
+          requestedScope: scope,
+        }),
+        tokenEndpointResponse.claims
+      ),
+      tokenEndpointResponse,
+      loginOptions
     );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
@@ -1499,6 +1609,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param url The callback URL containing the authorization `code` and `state`.
    * @param storeOptions Optional options passed to the resolver / stores.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code exchange.
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
    * @throws {MissingTransactionError} If no magic-link transaction was found. With `enableParallelTransactions`
    *   on, the transaction is looked up by the callback's `state`, so a callback whose `state` is missing,
@@ -1509,6 +1620,8 @@ export class ServerClient<TStoreOptions = unknown> {
    *   then deleted.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. The spent transaction is deleted
    *   first.
+   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted. The spent
+   * transaction is already deleted at that point.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -1520,7 +1633,8 @@ export class ServerClient<TStoreOptions = unknown> {
   public async completePasswordlessMagicLink(
     url: URL,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<CompletePasswordlessResult> {
     // With `enableParallelTransactions` the transaction is kept under its `state`, as for completeInteractiveLogin.
     // Without it (or with no `state` on the callback) it is the fixed identifier, and the check below rejects it.
@@ -1577,13 +1691,17 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
-    const stateData = applySessionExpiryAtLogin(
-      updateStateData(audienceLabel(transactionData.audience), existingStateData, tokenEndpointResponse, {
-        domain,
-        login: true,
-        requestedScope: transactionData.scope,
-      }),
-      tokenEndpointResponse.claims
+    const stateData = await runBeforeSessionSaved(
+      applySessionExpiryAtLogin(
+        updateStateData(audienceLabel(transactionData.audience), existingStateData, tokenEndpointResponse, {
+          domain,
+          login: true,
+          requestedScope: transactionData.scope,
+        }),
+        tokenEndpointResponse.claims
+      ),
+      tokenEndpointResponse,
+      loginOptions
     );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
@@ -1648,12 +1766,14 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param options {@link TokenByPasswordlessDbConnectionOptions} (`{ authSession, otp, scope?, audience? }`).
    * @param storeOptions Optional options passed to the resolver / stores.
    * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *   Applied to the token request.
    *
    * @throws {PasswordlessDbGetTokenError} If the OTP is invalid, expired, or rate-limited. When the
    *   connection requires a further factor, the server responds with `mfa_required`; narrow the thrown
    *   error with `isMfaRequiredError(error)` to read `cause.mfa_token` and continue via `serverClient.mfa`.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -1662,17 +1782,20 @@ export class ServerClient<TStoreOptions = unknown> {
   public async completePasswordlessDbConnection(
     options: TokenByPasswordlessDbConnectionOptions & { fullResponse: true },
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<ApiResponse<CompletePasswordlessResult>>;
   public async completePasswordlessDbConnection(
     options: TokenByPasswordlessDbConnectionOptions,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<CompletePasswordlessResult>;
   public async completePasswordlessDbConnection(
     options: TokenByPasswordlessDbConnectionOptions & FullResponseOption,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<CompletePasswordlessResult | ApiResponse<CompletePasswordlessResult>> {
     const domain = await this.#resolveDomain(storeOptions);
     const authClient = this.#getAuthClient(domain);
@@ -1703,15 +1826,19 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
-    // A login like the others: its token set goes first with the scope it asked for as the key, and the session-expiry
-    // ceiling is stamped. The label `'default'` is never sent.
-    const stateData = applySessionExpiryAtLogin(
-      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
-        domain,
-        login: true,
-        requestedScope: scope,
-      }),
-      tokenEndpointResponse.claims
+    // A login like the others: its token set goes first with the scope it asked for as the key, the session-expiry
+    // ceiling is stamped, and `beforeSessionSaved` runs last. The label `'default'` is never sent.
+    const stateData = await runBeforeSessionSaved(
+      applySessionExpiryAtLogin(
+        updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
+          domain,
+          login: true,
+          requestedScope: scope,
+        }),
+        tokenEndpointResponse.claims
+      ),
+      tokenEndpointResponse,
+      loginOptions
     );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
@@ -1839,13 +1966,20 @@ export class ServerClient<TStoreOptions = unknown> {
   // Callers wanting per-request options use the options form:
   // `getAccessToken({ audience }, storeOptions, requestOptions)`. A cache hit returns before any
   // network call, so `requestOptions` (including `signal`) is a documented no-op on that path.
+  // `hooks` follows the same rule: options form only.
   public async getAccessToken(
     options: GetAccessTokenOptions & { fullResponse: true },
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    hooks?: GetAccessTokenHooks
   ): Promise<ApiResponse<TokenSet>>;
   public async getAccessToken(storeOptions?: TStoreOptions): Promise<TokenSet>;
-  public async getAccessToken(options: GetAccessTokenOptions, storeOptions?: TStoreOptions, requestOptions?: RequestOptions): Promise<TokenSet>;
+  public async getAccessToken(
+    options: GetAccessTokenOptions,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions,
+    hooks?: GetAccessTokenHooks
+  ): Promise<TokenSet>;
   /**
    * Retrieves the access token from the store, or calls Auth0 when the access token is expired and a refresh token is available in the store.
    * Also updates the store when a new token was retrieved from Auth0.
@@ -1867,6 +2001,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param options Optional options for requesting a specific audience/scope or enabling full response.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Only supported with the options form (second overload). A cache hit returns before any network call, so `requestOptions` (including `signal`) is a no-op on that path; it applies only to the refresh-token exchange on a cache miss.
+   * @param hooks Optional hooks. `beforeSessionSaved` runs after a refresh, before the new state is saved; see {@link GetAccessTokenHooks}. Only supported with the options form.
    *
    * @remarks
    * Legacy single-argument form: `getAccessToken(storeOptions?)`. If your `TStoreOptions` type
@@ -1875,6 +2010,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @throws {TokenByRefreshTokenError} If the refresh token was not found or there was an issue requesting the access token. When the cause is `mfa_required`, use `isMfaRequiredError(error)` to narrow the error and read `cause.mfa_token`.
    * @throws {SessionExpiredError} When the session's `session_expiry` ceiling has been reached; the session is cleared and no refresh is attempted — the user must re-authenticate.
+   * Any error thrown by `hooks.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns The Token Set when `fullResponse` is omitted, or an {@link ApiResponse} envelope when `fullResponse: true`.
    *
@@ -1883,7 +2019,8 @@ export class ServerClient<TStoreOptions = unknown> {
   public async getAccessToken(
     tokenOptionsOrStoreOptions?: (GetAccessTokenOptions & FullResponseOption) | TStoreOptions,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    hooks?: GetAccessTokenHooks
   ): Promise<TokenSet | ApiResponse<TokenSet>> {
     // TEMPORARY: Detect if first arg is GetAccessTokenOptions (has audience/scope)
     // or storeOptions (old behavior). Remove in next major version.
@@ -1994,10 +2131,17 @@ export class ServerClient<TStoreOptions = unknown> {
     // No session now means a logout deleted it during the refresh: return the tokens, but do not save
     // a new session, which would undo the logout.
     if (existingStateData) {
-      const updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
+      let updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
         domain: domainForSession,
         requestedScope: scope,
       });
+
+      // Not wrapped: an error thrown by the hook reaches the caller unchanged, and nothing is saved.
+      if (hooks?.beforeSessionSaved) {
+        updatedStateData = await hooks.beforeSessionSaved(updatedStateData, {
+          idTokenClaims: tokenEndpointResponse.claims as Record<string, unknown> | undefined,
+        });
+      }
 
       await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, resolvedStoreOptions);
     }
@@ -2374,9 +2518,11 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param options Options for the custom token exchange, including the subject token and its type.
    * @param storeOptions Optional options passed to the StateStore.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the token exchange.
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
    * @throws {TokenExchangeError} If the exchange fails or the subject token is invalid.
    * @throws {MissingClientAuthError} If client credentials are not configured.
+   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object containing `authorizationDetails` when RAR was used.
    *
@@ -2385,17 +2531,20 @@ export class ServerClient<TStoreOptions = unknown> {
   public async loginWithCustomTokenExchange(
     options: LoginWithCustomTokenExchangeOptions & { fullResponse: true },
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<ApiResponse<LoginWithCustomTokenExchangeResult>>;
   public async loginWithCustomTokenExchange(
     options: LoginWithCustomTokenExchangeOptions,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<LoginWithCustomTokenExchangeResult>;
   public async loginWithCustomTokenExchange(
     options: LoginWithCustomTokenExchangeOptions & FullResponseOption,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<LoginWithCustomTokenExchangeResult | ApiResponse<LoginWithCustomTokenExchangeResult>> {
     const domain = await this.#resolveDomain(storeOptions);
     const authClient = this.#getAuthClient(domain);
@@ -2425,11 +2574,15 @@ export class ServerClient<TStoreOptions = unknown> {
     // Stored under the audience that was sent: the exchange sends only `options.audience`, with no fallback to the
     // client's audience.
     const audience = resolveAudienceOption(options, undefined);
-    const stateData = updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
-      domain,
-      login: true,
-      requestedScope: scope,
-    });
+    const stateData = await runBeforeSessionSaved(
+      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
+        domain,
+        login: true,
+        requestedScope: scope,
+      }),
+      tokenEndpointResponse,
+      loginOptions
+    );
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
     await this.#clearAnonymousSessionAfterLogin(storeOptions);
@@ -2518,7 +2671,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @remarks
    * If the actor's ID token has expired, it is refreshed before the session transfer token
    * exchange. The refresh gets the same `requestOptions` as the exchange, so `signal` aborts it
-   * and `headers`/`customFetch` apply to it. The refreshed tokens are stored.
+   * and `headers`/`customFetch` apply to it. The refreshed tokens are stored, after the refreshed
+   * session runs through `options.beforeSessionSaved`.
    *
    * @param options Options including the developer-supplied `subjectToken`/`subjectTokenType` and an optional explicit `actor`.
    * @param storeOptions Optional options used to read the agent session (for the actor) and resolve the request domain.
@@ -2559,7 +2713,13 @@ export class ServerClient<TStoreOptions = unknown> {
 
     // Resolve the actor before anything else — an STT is only issued when an actor is set, and a
     // missing actor is a client-side failure that must not reach the network.
-    const actor = await this.#resolveSessionTransferActor(options.actor, domain, storeOptions, requestOptions);
+    const actor = await this.#resolveSessionTransferActor(
+      options.actor,
+      domain,
+      storeOptions,
+      requestOptions,
+      options.beforeSessionSaved
+    );
 
     const authClient = this.#getAuthClient(domain);
     const response = await authClient.exchangeToken({
@@ -2675,7 +2835,8 @@ export class ServerClient<TStoreOptions = unknown> {
     actor: SessionTransferActor | undefined,
     domain: string,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    beforeSessionSaved?: RequestSessionTransferTokenOptions['beforeSessionSaved']
   ): Promise<{ token: string; type: string }> {
     // An explicit actor takes precedence. If one is supplied, it must be usable — a blank/whitespace
     // token is a caller mistake, so fail loudly rather than silently falling back to the session.
@@ -2758,10 +2919,18 @@ export class ServerClient<TStoreOptions = unknown> {
     if (existingStateData) {
       // Nothing scope-wise is sent, so Auth0 returns the login token's grant: keep it keyed on the
       // configured scope, as `getAccessToken()` asks for, rather than on what was granted.
-      const updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
+      let updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
         domain: sessionDomain,
         requestedScope: this.#options.authorizationParams?.scope,
       });
+
+      // Not wrapped: an error thrown by the hook reaches the caller unchanged, and nothing is saved.
+      if (beforeSessionSaved) {
+        updatedStateData = await beforeSessionSaved(updatedStateData, {
+          idTokenClaims: tokenEndpointResponse.claims as Record<string, unknown> | undefined,
+        });
+      }
+
       await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, storeOptions);
     }
 
