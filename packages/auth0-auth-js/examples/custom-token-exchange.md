@@ -34,7 +34,11 @@ const tokens = await authClient.exchangeToken({
 console.log(tokens.accessToken);
 ```
 
-When `organization` is provided and the exchange returns an ID token, its organization claim is validated against the requested value (an `org_` prefix is matched exactly against `org_id`, otherwise the value is matched case-insensitively against `org_name`). A missing or mismatched claim throws an `OrganizationValidationError`.
+Token types must be URIs (RFC 8693), such as `urn:acme:legacy-token` or `https://acme.com/legacy-token`; a fragment (`urn:acme:legacy-token#v1`) is allowed. A `subjectTokenType` throws a `TokenExchangeError` before any request, discovery included, when it is blank or not an absolute URI (a scheme, a colon, no whitespace, and parseable as a URL). So does such an `actorTokenType` when you pass a non-empty `actorToken`; without one (or with an empty one), `actorTokenType` is neither checked nor sent. This is a format check only; Auth0 applies its own rules.
+
+`tokens.expiresIn` is the raw `expires_in` the server sent, in seconds. Prefer it over `expiresAt` when you need the token lifetime.
+
+When `organization` is provided, it is sent with the exchange. The SDK does not check it against the ID token, whose organization claim may be absent or differ from the requested value. A blank `organization` throws an `OrganizationValidationError` before the token request is sent; an organization the tenant rejects surfaces as a `TokenExchangeError`.
 
 ```ts
 const tokens = await authClient.exchangeToken({
@@ -112,7 +116,7 @@ try {
   });
 } catch (error) {
   if (error instanceof OrganizationValidationError) {
-    // The ID token's organization claim did not match the requested organization.
+    // `organization` was blank (thrown before the token request is sent).
     console.error(error.message);
     console.error(error.code);          // 'organization_validation_error'
   } else if (error instanceof TokenExchangeError) {
