@@ -2811,6 +2811,8 @@ await serverClient.handleBackchannelLogout(logoutToken);
 
 Read more on [backchannel logout on Auth0 docs](https://auth0.com/docs/authenticate/login/logout/back-channel-logout).
 
+The logout token must be signed with one of the asymmetric algorithms that the authorization server advertises in `id_token_signing_alg_values_supported` of its discovery document, the list ID tokens are checked against as well. When it advertises none, only `RS256` is accepted. `none` and the symmetric (`HS*`) algorithms are never accepted. ML-DSA (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`, [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)) is verified when the authorization server advertises it, on a runtime that supports it (Node.js 24.7 or later).
+
 ### Passing `StoreOptions`
 
 Just like most methods, `handleBackchannelLogout()` accept a second argument that is used to pass to the configured Transaction and State Store:

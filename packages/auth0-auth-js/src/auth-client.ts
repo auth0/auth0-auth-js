@@ -180,6 +180,22 @@ function normalizeClientCredentialsScope(scope: unknown): string | undefined {
 }
 
 /**
+ * The algorithms a logout token may be signed with: the asymmetric ones the authorization server advertises
+ * for ID tokens (`id_token_signing_alg_values_supported`), or `RS256` when it advertises none.
+ * `none` and the symmetric `HS*` algorithms are never accepted, and entries that are not strings are ignored.
+ */
+function logoutTokenAlgorithms(advertised: unknown): string[] {
+  const algorithms = Array.isArray(advertised)
+    ? advertised.filter((alg): alg is string => typeof alg === 'string' && alg !== '')
+    : [];
+  const asymmetric = [
+    ...new Set(algorithms.filter((alg) => !alg.toUpperCase().startsWith('HS') && alg.toUpperCase() !== 'NONE')),
+  ];
+
+  return asymmetric.length > 0 ? asymmetric : ['RS256'];
+}
+
+/**
  * Validates subject token input to fail fast with clear error messages.
  * Detects common footguns like whitespace, Bearer prefix, and empty values.
  */
@@ -2462,6 +2478,9 @@ export class AuthClient {
    * The keys are fetched from the `jwks_uri` in the discovery document, which must use `https`
    * (`http` is accepted only with `allowInsecureRequests`).
    *
+   * The logout token must be signed with one of the asymmetric algorithms the discovery document advertises in
+   * `id_token_signing_alg_values_supported`, or with `RS256` when it advertises none.
+   *
    * @throws {VerifyLogoutTokenError} If there was an issue verifying the logout token, or if the `jwks_uri`
    *   does not use `https` and `allowInsecureRequests` is not set.
    *
@@ -2490,7 +2509,7 @@ export class AuthClient {
     const { payload } = await jwtVerify(options.logoutToken, this.#jwks, {
       issuer: serverMetadata!.issuer,
       audience: this.#options.clientId,
-      algorithms: ['RS256'],
+      algorithms: logoutTokenAlgorithms(serverMetadata!.id_token_signing_alg_values_supported),
       requiredClaims: ['iat'],
     });
 
