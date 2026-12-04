@@ -97,6 +97,14 @@ const normalizeDomain = (value: string, keepPath = false) => {
   return `${parsed.host.toLowerCase()}${path}`;
 };
 
+// The `max_age` to enforce at the callback: a non-negative whole number, or a string of digits (surrounding
+// whitespace allowed). Anything else (blank, fractional, negative, hex, exponent, unsafe integer) is not a usable
+// `max_age`, so nothing is enforced for it; it is still sent as given.
+const parseMaxAge = (value: unknown): number | undefined => {
+  const parsed = typeof value === 'string' && /^\s*\d+\s*$/.test(value) ? Number(value) : value;
+  return typeof parsed === 'number' && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+};
+
 // The `domain` to give the AuthClient for a normalized domain: the bare host as before, or an https issuer URL
 // when there is a path.
 const toAuthClientDomain = (domain: string) => (domain.includes('/') ? `https://${domain}` : domain);
@@ -829,6 +837,14 @@ export class ServerClient<TStoreOptions = unknown> {
       transactionState.organization = resolvedOrganization;
     }
 
+    // Same precedence as the /authorize request: the per-login value overrides the client-level one. It reads the
+    // same normalized params the request was built from, so the stored value matches the one sent.
+    // It is checked against `auth_time` at callback, when it is a usable `max_age`.
+    const maxAge = parseMaxAge({ ...this.#options.authorizationParams, ...authorizationParams }.max_age);
+    if (maxAge !== undefined) {
+      transactionState.maxAge = maxAge;
+    }
+
     if (options?.appState) {
       transactionState.appState = options.appState;
     }
@@ -853,9 +869,10 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @throws {MissingTransactionError} When no transaction was found. With `enableParallelTransactions`, that
    *   includes a callback whose `state` is missing, malformed or belongs to no stored transaction.
-   * @throws {TokenByCodeError} If there was an issue requesting the access token. With `enableParallelTransactions`,
-   *   that includes a callback whose `state` is missing or doesn't match the one the login sent, and the
-   *   transaction is then deleted.
+   * @throws {TokenByCodeError} If there was an issue requesting the access token, or the ID token's `auth_time` does not satisfy
+   *   the `max_age` sent at login (plus 30 seconds of clock tolerance). With `enableParallelTransactions`, that also
+   *   includes a callback whose `state` is missing or doesn't match the one the login sent, and the transaction is then
+   *   deleted.
    * @throws {OrganizationValidationError} When an organization was requested at login and the returned ID token's organization claim is missing or does not match; nothing is persisted.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. Also in Enterprise Connect mode.
    *
@@ -903,6 +920,7 @@ export class ServerClient<TStoreOptions = unknown> {
         // TransactionData.codeVerifier is optional only to accommodate magic-link transactions.
         codeVerifier: transactionData.codeVerifier!,
         organization: transactionData.organization,
+        maxAge: transactionData.maxAge,
         expectedState,
       }, requestOptions);
     } catch (e) {
