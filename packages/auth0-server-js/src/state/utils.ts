@@ -1,7 +1,7 @@
-import type { AccessTokenForConnectionOptions, CompleteLoginOptions, ConnectionTokenSet, StateData, TokenSet } from '../types.js';
+import type { AccessTokenForConnectionOptions, CompleteLoginOptions, ConnectionTokenSet, StateData, TokenSet, UserClaims } from '../types.js';
 import { TokenResponse } from '@auth0/auth0-auth-js';
 import { SessionExpiredError } from '../errors.js';
-import { cacheKeyScope, compareScopes, mergeScopes, splitScopes } from '../utils.js';
+import { cacheKeyScope, compareScopes, ensureOpenIdScope, mergeScopes, splitScopes } from '../utils.js';
 
 /**
  * Negative leeway (in seconds) applied to the `session_expiry` ceiling to absorb
@@ -274,6 +274,73 @@ export async function runBeforeSessionSaved(
 }
 
 /**
+ * The claims that describe the login that started the session, rather than who the user is: how the user
+ * authenticated (`sid`, `auth_time`, `amr`, `acr`, `nonce` and `session_expiry`) and on whose behalf the session runs
+ * (`act`).
+ *
+ * A refresh-token grant is not a new login, so the session keeps the values it has from the login. Auth0 does not
+ * repeat `amr`, `acr` and `nonce` in the ID token of a refresh, and a Post-Login Action can set `session_expiry` on it.
+ * Neither must change what the session says about its login.
+ *
+ * A claim that starts describing the login, rather than the user, has to be added to this list, or a refresh will
+ * overwrite it. `session_expiry` is the same claim that {@link applySessionExpiryAtLogin} reads at login.
+ */
+const LOGIN_CLAIMS: readonly string[] = ['sid', 'auth_time', 'amr', 'acr', 'nonce', 'session_expiry', 'act'];
+
+/**
+ * Builds the session user after a refresh-token grant: the claims of the refreshed ID token, so profile changes in
+ * Auth0 show up, except for the login claims. Those only come from the user that is already in the session, so a
+ * refresh keeps them as they are and never adds one that the session does not have.
+ *
+ * @param existingUser The user stored in the session.
+ * @param claims The claims of the ID token returned by the refresh-token grant.
+ * @returns The user to store in the session.
+ */
+function userAfterRefresh(existingUser: UserClaims, claims: UserClaims): UserClaims {
+  const user: UserClaims = { ...claims };
+
+  for (const claim of LOGIN_CLAIMS) {
+    if (claim in existingUser) {
+      user[claim] = existingUser[claim];
+    } else {
+      delete user[claim];
+    }
+  }
+
+  return user;
+}
+
+/**
+ * Whether a refresh is the refresh of the token set that the login created, so the user of the session may follow it.
+ *
+ * The claims of an ID token depend on the scope that was asked for, so a refresh for another audience, or for less
+ * scope than the login had, can come back with fewer claims (no `email`, say). It must not change the user.
+ *
+ * The login is what the session saved, not the client configuration: the latest login's token set is the first one,
+ * stored under the audience it was issued for and keyed on the scope that login asked for. That scope can be wider
+ * than the client's, when `startInteractiveLogin()` was given its own.
+ *
+ * @param tokenSets The token sets of the session. The first is the latest login's.
+ * @param audience The audience of the refresh.
+ * @param sentScope The scope the refresh sends to Auth0, or `undefined` when it sends none.
+ * @returns `true` when the refresh is for the audience of the login and covers the scope the login asked for.
+ */
+export function isRefreshOfLogin(tokenSets: TokenSet[], audience: string, sentScope: string | undefined): boolean {
+  const login = tokenSets[0];
+
+  if (!login || login.audience !== audience) {
+    return false;
+  }
+
+  // No scope sent: Auth0 answers with the grant of the refresh token, which is the login's.
+  if (!sentScope) {
+    return true;
+  }
+
+  return compareScopes(ensureOpenIdScope(sentScope), ensureOpenIdScope(cacheKeyScope(login)));
+}
+
+/**
  * Utility function to update the state with a new response from the token endpoint
  *
  * A login (`context.login`) puts its token set first, so `tokenSets[0]` is always the latest login. A refresh
@@ -284,13 +351,16 @@ export async function runBeforeSessionSaved(
  * @param tokenEndpointResponse The response from the token endpoint.
  * @param context `domain`: the domain of the request. `login`: the response completes a login, not a refresh.
  * @param context.requestedScope The scope asked for, saved with the token (see {@link upsertTokenSet}).
+ * @param context.syncUser `true` when the response comes from a refresh-token grant for the token set of the login: the user
+ *                of the session then follows the claims of the refreshed ID token, so it does not go stale. Other
+ *                responses leave the user of an existing session as it is.
  * @returns Updated state data.
  */
 export function updateStateData(
   audience: string,
   stateData: StateData | undefined,
   tokenEndpointResponse: TokenResponse,
-  context?: { domain?: string; login?: boolean; requestedScope?: string }
+  context?: { domain?: string; login?: boolean; requestedScope?: string; syncUser?: boolean }
 ): StateData {
   // If we already have a session and the new token belongs to a different user (iss or sub mismatch),
   // wipe the existing state to start a fresh session. This handles the case where a user logs in
@@ -320,6 +390,14 @@ export function updateStateData(
       }
     }
 
+    // A refresh brings a new ID token with the current profile of the user, so the user follows it, like `idToken`
+    // does. Without an ID token (no `openid` scope) there are no claims, and without a user there is nothing to keep
+    // in sync. In both cases the user stays as it is, so a refresh never gives a session without a user a user.
+    const user =
+      context?.syncUser && stateData.user && tokenEndpointResponse.claims
+        ? userAfterRefresh(stateData.user, tokenEndpointResponse.claims)
+        : stateData.user;
+
     // The `session_expiry` ceiling is intentionally NOT derived here. It is stamped once at the
     // login sites (interactive login, backchannel login, MFA verify, passkey login) and preserved across every
     // refresh via the `...stateData` spread below. A refresh-token grant must never overwrite the
@@ -327,6 +405,7 @@ export function updateStateData(
     // because that would let the session outlive the bound asserted at the original login.
     return {
       ...stateData,
+      user,
       idToken: tokenEndpointResponse.idToken ?? stateData.idToken,
       refreshToken: tokenEndpointResponse.refreshToken ?? stateData.refreshToken,
       tokenSets,
