@@ -1,5 +1,5 @@
 import { updateStateData, applySessionExpiryAtLogin } from '../state/utils.js';
-import { mergeScopes } from '../utils.js';
+import { audienceLabel, mergeScopes, resolveAudienceOption } from '../utils.js';
 import type { ServerMfaClientOptions, MfaVerifyResponse, ServerMfaVerifyOptions } from './types.js';
 import type {
   ListAuthenticatorsOptions,
@@ -26,33 +26,66 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * Lists all MFA authenticators enrolled by the user.
    *
    * @param options - Options for listing authenticators
+   * @param requestOptions - Optional per-request options (signal, headers, customFetch).
+   * @param storeOptions - Optional options used to resolve the domain in resolver (multi-tenant) mode.
+   *   It comes after `requestOptions`, so a resolver-mode call that sets no per-request options passes
+   *   `undefined` before it. Unlike `verify` and the other sub-clients, this method has always taken
+   *   `requestOptions` second, and that order is kept so existing callers do not break.
    * @returns Promise resolving to an array of enrolled authenticators
    * @throws {MfaListAuthenticatorsError} When the request fails
    */
-  async listAuthenticators(options: ListAuthenticatorsOptions, requestOptions?: RequestOptions): Promise<AuthenticatorResponse[]> {
-    return this.#options.authClient.mfa.listAuthenticators(options, requestOptions);
+  async listAuthenticators(
+    options: ListAuthenticatorsOptions,
+    requestOptions?: RequestOptions,
+    storeOptions?: TStoreOptions
+  ): Promise<AuthenticatorResponse[]> {
+    const domain = await this.#options.resolveDomain(storeOptions);
+    const authClient = this.#options.getAuthClient(domain);
+    return authClient.mfa.listAuthenticators(options, requestOptions);
   }
 
   /**
    * Enrolls a new MFA authenticator for the user.
    *
    * @param options - Enrollment options
+   * @param requestOptions - Optional per-request options (signal, headers, customFetch).
+   * @param storeOptions - Optional options used to resolve the domain in resolver (multi-tenant) mode.
+   *   It comes after `requestOptions`, so a resolver-mode call that sets no per-request options passes
+   *   `undefined` before it. Unlike `verify` and the other sub-clients, this method has always taken
+   *   `requestOptions` second, and that order is kept so existing callers do not break.
    * @returns Promise resolving to enrollment response with authenticator details
    * @throws {MfaEnrollmentError} When enrollment fails
    */
-  async enrollAuthenticator(options: EnrollAuthenticatorOptions, requestOptions?: RequestOptions): Promise<EnrollmentResponse> {
-    return this.#options.authClient.mfa.enrollAuthenticator(options, requestOptions);
+  async enrollAuthenticator(
+    options: EnrollAuthenticatorOptions,
+    requestOptions?: RequestOptions,
+    storeOptions?: TStoreOptions
+  ): Promise<EnrollmentResponse> {
+    const domain = await this.#options.resolveDomain(storeOptions);
+    const authClient = this.#options.getAuthClient(domain);
+    return authClient.mfa.enrollAuthenticator(options, requestOptions);
   }
 
   /**
    * Initiates an MFA challenge for user verification.
    *
    * @param options - Challenge options
+   * @param requestOptions - Optional per-request options (signal, headers, customFetch).
+   * @param storeOptions - Optional options used to resolve the domain in resolver (multi-tenant) mode.
+   *   It comes after `requestOptions`, so a resolver-mode call that sets no per-request options passes
+   *   `undefined` before it. Unlike `verify` and the other sub-clients, this method has always taken
+   *   `requestOptions` second, and that order is kept so existing callers do not break.
    * @returns Promise resolving to challenge response with challenge details
    * @throws {MfaChallengeError} When the challenge fails
    */
-  async challengeAuthenticator(options: ChallengeOptions, requestOptions?: RequestOptions): Promise<ChallengeResponse> {
-    return this.#options.authClient.mfa.challengeAuthenticator(options, requestOptions);
+  async challengeAuthenticator(
+    options: ChallengeOptions,
+    requestOptions?: RequestOptions,
+    storeOptions?: TStoreOptions
+  ): Promise<ChallengeResponse> {
+    const domain = await this.#options.resolveDomain(storeOptions);
+    const authClient = this.#options.getAuthClient(domain);
+    return authClient.mfa.challengeAuthenticator(options, requestOptions);
   }
 
   /**
@@ -64,8 +97,10 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify. Pass the
    *   `scope` of the `getAccessToken()` call that Auth0 answered with `mfa_required`, so the new token is found
    *   again for it.
-   * @param storeOptions - Optional options forwarded to the session store. Can be omitted when
-   *   using the built-in stores; required if your custom store needs extra context (e.g. a request object).
+   * @param storeOptions - Optional options forwarded to the session store (and used to resolve the
+   *   domain in resolver mode). Can be omitted when using the built-in stores in static mode; required
+   *   if your custom store needs extra context (e.g. a request object) or you are in resolver mode.
+   * @param requestOptions - Optional per-request options (signal, headers, customFetch).
    * @returns The tokens returned by Auth0 after successful verification
    * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code)
    */
@@ -74,17 +109,24 @@ export class ServerMfaClient<TStoreOptions = unknown> {
     storeOptions?: TStoreOptions,
     requestOptions?: RequestOptions
   ): Promise<MfaVerifyResponse> {
-    const tokenResponse = await this.#options.authClient.mfa.verify(options, requestOptions);
+    const domain = await this.#options.resolveDomain(storeOptions);
+    const authClient = this.#options.getAuthClient(domain);
 
-    const audience = options.audience ?? this.#options.defaultAudience;
-    const existingStateData = await this.#options.stateStore.get(
-      this.#options.stateStoreIdentifier,
-      storeOptions
-    );
+    const tokenResponse = await authClient.mfa.verify(options, requestOptions);
+
+    const storedStateData = await this.#options.stateStore.get(this.#options.stateStoreIdentifier, storeOptions);
+    // A response without an ID token gives `updateStateData` no `iss`/`sub` to compare, so it would
+    // keep the stored user. If that session belongs to another tenant, start a fresh one instead of
+    // stamping this tenant's domain on the other tenant's user and tokens.
+    const existingStateData =
+      storedStateData && this.#options.isSessionForDomain(storedStateData, domain) ? storedStateData : undefined;
+
+    // Aligned with the logins: an `audience` key in the call wins, also when it is `''` or `undefined` (no audience).
+    const audience = audienceLabel(resolveAudienceOption(options, this.#options.defaultAudience));
 
     const updatedStateData = applySessionExpiryAtLogin(
       updateStateData(audience, existingStateData, tokenResponse, {
-        domain: this.#options.domain,
+        domain,
         requestedScope: options.scope ? mergeScopes(this.#options.defaultScope, options.scope) : undefined,
       }),
       tokenResponse.claims

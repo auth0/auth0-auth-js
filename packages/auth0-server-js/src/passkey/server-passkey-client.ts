@@ -1,7 +1,7 @@
 import { OrganizationValidationError, PasskeyGetTokenError } from '@auth0/auth0-auth-js';
 import { MissingRequiredArgumentError, MissingTransactionError } from '../errors.js';
 import { applySessionExpiryAtLogin, updateStateData } from '../state/utils.js';
-import { ensureOpenIdScope } from '../utils.js';
+import { audienceLabel, ensureOpenIdScope, resolveAudienceOption } from '../utils.js';
 import {
   assertVerificationCodes,
   createPasskeyTransaction,
@@ -151,7 +151,7 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
    */
   async getToken(options: PasskeyGetTokenOptions, storeOptions?: TStoreOptions, requestOptions?: RequestOptions): Promise<PasskeyGetTokenResult> {
     const scope = ensureOpenIdScope(options.scope ?? this.#options.defaultScope);
-    const audience = options.audience ?? this.#options.defaultAudience;
+    const audience = resolveAudienceOption(options, this.#options.defaultAudience);
 
     const domain = await this.#options.resolveDomain(storeOptions);
     const authClient = this.#options.getAuthClient(domain);
@@ -336,7 +336,7 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
     assertVerificationCodes(options.verification, transaction.verificationRequired ?? []);
 
     const scope = ensureOpenIdScope(options.scope ?? this.#options.defaultScope);
-    const audience = options.audience ?? this.#options.defaultAudience;
+    const audience = resolveAudienceOption(options, this.#options.defaultAudience);
     const authClient = this.#options.getAuthClient(transaction.domain);
 
     let tokenEndpointResponse: TokenResponse;
@@ -443,8 +443,9 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
     const existingStateData = await this.#options.stateStore.get(this.#options.stateStoreIdentifier, storeOptions);
 
     const stateData = applySessionExpiryAtLogin(
-      updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, {
+      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
         domain,
+        login: true,
         requestedScope: scope,
       }),
       tokenEndpointResponse.claims

@@ -1,4 +1,4 @@
-import type { AccessTokenForConnectionOptions, StateData, TokenSet } from '../types.js';
+import type { AccessTokenForConnectionOptions, ConnectionTokenSet, StateData, TokenSet } from '../types.js';
 import { TokenResponse } from '@auth0/auth0-auth-js';
 import { SessionExpiredError } from '../errors.js';
 import { cacheKeyScope, compareScopes, mergeScopes, splitScopes } from '../utils.js';
@@ -249,9 +249,14 @@ export function applySessionExpiryAtLogin(stateData: StateData, claims: TokenRes
 
 /**
  * Utility function to update the state with a new response from the token endpoint
- * @param audience The audience of the token endpoint response
+ *
+ * A login (`context.login`) puts its token set first, so `tokenSets[0]` is always the latest login. A refresh
+ * updates its token set in place, or appends it when it is new.
+ *
+ * @param audience The audience the token endpoint response is stored under
  * @param stateData The existing state data to update, or undefined if no state data available.
  * @param tokenEndpointResponse The response from the token endpoint.
+ * @param context `domain`: the domain of the request. `login`: the response completes a login, not a refresh.
  * @param context.requestedScope The scope asked for, saved with the token (see {@link upsertTokenSet}).
  * @returns Updated state data.
  */
@@ -259,7 +264,7 @@ export function updateStateData(
   audience: string,
   stateData: StateData | undefined,
   tokenEndpointResponse: TokenResponse,
-  context?: { domain?: string; requestedScope?: string }
+  context?: { domain?: string; login?: boolean; requestedScope?: string }
 ): StateData {
   // If we already have a session and the new token belongs to a different user (iss or sub mismatch),
   // wipe the existing state to start a fresh session. This handles the case where a user logs in
@@ -279,7 +284,15 @@ export function updateStateData(
   }
 
   if (stateData) {
-    const tokenSets = upsertTokenSet(stateData.tokenSets, audience, tokenEndpointResponse, context?.requestedScope);
+    let tokenSets = upsertTokenSet(stateData.tokenSets, audience, tokenEndpointResponse, context?.requestedScope);
+
+    if (context?.login) {
+      // The latest login goes first. The upsert creates exactly one new token set object, the one of this response.
+      const loginTokenSet = tokenSets.find((tokenSet) => !stateData.tokenSets.includes(tokenSet));
+      if (loginTokenSet) {
+        tokenSets = [loginTokenSet, ...tokenSets.filter((tokenSet) => tokenSet !== loginTokenSet)];
+      }
+    }
 
     // The `session_expiry` ceiling is intentionally NOT derived here. It is stamped once at the
     // login sites (interactive login, backchannel login, MFA verify, passkey login) and preserved across every
@@ -309,33 +322,41 @@ export function updateStateData(
   }
 }
 
+/**
+ * Whether a cached connection token set belongs to the requested connection account. "No hint" is
+ * its own key, not a wildcard: a call without `loginHint` matches only entries without one, so it
+ * never returns, or overwrites, the token of an account selected by a hint. Sessions written before
+ * hints existed have none, so unhinted calls still match them.
+ */
+export function matchesConnectionTokenSet(tokenSet: ConnectionTokenSet, options: AccessTokenForConnectionOptions) {
+  return (
+    tokenSet.connection === options.connection &&
+    (options.loginHint ? tokenSet.loginHint === options.loginHint : !tokenSet.loginHint)
+  );
+}
+
 export function updateStateDataForConnectionTokenSet(
   options: AccessTokenForConnectionOptions,
   stateData: StateData,
   tokenEndpointResponse: TokenResponse
 ) {
-  stateData.connectionTokenSets = stateData.connectionTokenSets || [];
+  const existing = stateData.connectionTokenSets ?? [];
+  const index = existing.findIndex((tokenSet) => matchesConnectionTokenSet(tokenSet, options));
 
-  const isNewTokenSet = !stateData.connectionTokenSets.some(
-    (tokenSet) =>
-      tokenSet.connection === options.connection && (!options.loginHint || tokenSet.loginHint === options.loginHint)
-  );
-
-  const connectionTokenSet = {
+  const connectionTokenSet: ConnectionTokenSet = {
     connection: options.connection,
-    loginHint: options.loginHint,
+    ...(options.loginHint && { loginHint: options.loginHint }),
     accessToken: tokenEndpointResponse.accessToken,
     scope: tokenEndpointResponse.scope,
     expiresAt: tokenEndpointResponse.expiresAt,
   };
 
-  const connectionTokenSets = isNewTokenSet
-    ? [...stateData.connectionTokenSets, connectionTokenSet]
-    : stateData.connectionTokenSets.map((tokenSet) =>
-        tokenSet.connection === options.connection && (!options.loginHint || tokenSet.loginHint === options.loginHint)
-          ? connectionTokenSet
-          : tokenSet
-      );
+  // Only the matched entry is replaced; replacing every entry of the connection would collapse
+  // distinct accounts into one.
+  const connectionTokenSets =
+    index === -1
+      ? [...existing, connectionTokenSet]
+      : existing.map((tokenSet, i) => (i === index ? connectionTokenSet : tokenSet));
 
   return {
     ...stateData,

@@ -1,6 +1,16 @@
-import { expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import type { AuthorizationParameters } from './types.js';
-import { cacheKeyScope, compareScopes, mergeScopes, normalizeNullParams, resolveAudience } from './utils.js';
+import {
+  cacheKeyScope,
+  compareScopes,
+  mergeScopes,
+  normalizeAudience,
+  normalizeNullParams,
+  resolveAudience,
+  resolveAudienceOption,
+  audienceLabel,
+  DEFAULT_AUDIENCE_LABEL,
+} from './utils.js';
 
 test('should match scopes when more scopes are available', () => {
   const scopes = 'a b';
@@ -57,7 +67,6 @@ test('should match exact scopes when additional whitespaces in requiredScopes', 
 
   expect(compareScopes(scopes, requiredScopes)).toBe(true);
 });
-
 
 test('should match exact scopes in reverse order', () => {
   const scopes = 'a b';
@@ -157,6 +166,52 @@ test('resolveAudience - an inherited audience key, dropped by normalizeNullParam
   expect(resolveAudience({ audience: '<client_audience>' }, normalizeNullParams(params))).toBe('<client_audience>');
 });
 
+test.each([
+  ['no options', undefined, '<default_audience>'],
+  ['options without an audience key', { scope: '<scope>' }, '<default_audience>'],
+  ['an audience', { audience: '<call_audience>' }, '<call_audience>'],
+  ['audience: undefined', { audience: undefined }, undefined],
+  ['audience: null', { audience: null }, undefined],
+])('resolveAudienceOption - %s', (_, options, expected) => {
+  expect(resolveAudienceOption(options as { audience?: string | null } | undefined, '<default_audience>')).toBe(
+    expected
+  );
+});
+
+test('resolveAudienceOption - returns undefined when neither the call nor the default has an audience', () => {
+  expect(resolveAudienceOption(undefined, undefined)).toBeUndefined();
+  expect(resolveAudienceOption({}, undefined)).toBeUndefined();
+});
+
+test.each([
+  ['a value', '<audience>', '<audience>'],
+  ['an empty string', '', undefined],
+  ['null', null, undefined],
+  ['undefined', undefined, undefined],
+])('normalizeAudience - %s', (_, audience, expected) => {
+  expect(normalizeAudience(audience)).toBe(expected);
+});
+
+test('resolveAudienceOption - an empty audience in the call means no audience, not the default', () => {
+  expect(resolveAudienceOption({ audience: '' }, '<default_audience>')).toBeUndefined();
+});
+
+test('resolveAudienceOption - an empty default means no audience', () => {
+  expect(resolveAudienceOption(undefined, '')).toBeUndefined();
+  expect(resolveAudienceOption({}, '')).toBeUndefined();
+});
+
+test('resolveAudience - an empty audience in the call or on the client means no audience', () => {
+  expect(resolveAudience({ audience: '<client_audience>' }, { audience: '' })).toBeUndefined();
+  expect(resolveAudience({ audience: '' }, undefined)).toBeUndefined();
+});
+
+test('normalizeNullParams - keeps empty values, including an empty audience, so they are still sent', () => {
+  const normalized = normalizeNullParams({ audience: '', scope: '', prompt: '' } as AuthorizationParameters);
+
+  expect(normalized).toStrictEqual({ audience: '', scope: '', prompt: '' });
+});
+
 test('compareScopes - splits on any whitespace and ignores duplicates', () => {
   expect(compareScopes('a\tb  c', 'c\nb')).toBe(true);
   expect(compareScopes('a b', 'a a b')).toBe(true);
@@ -187,4 +242,19 @@ test('cacheKeyScope - is the requested scope, else the granted scope', () => {
   expect(cacheKeyScope({ scope: 'a', requestedScope: 'a b' })).toBe('a b');
   expect(cacheKeyScope({ scope: 'a' })).toBe('a');
   expect(cacheKeyScope({ scope: undefined })).toBeUndefined();
+});
+
+describe('audienceLabel', () => {
+  test.each([
+    ['an audience', 'https://api.example.com', 'https://api.example.com'],
+    ['undefined', undefined, DEFAULT_AUDIENCE_LABEL],
+    ['null', null, DEFAULT_AUDIENCE_LABEL],
+    ["''", '', DEFAULT_AUDIENCE_LABEL],
+  ])('%s', (_, audience, expected) => {
+    expect(audienceLabel(audience)).toBe(expected);
+  });
+
+  test('the label of no audience is "default"', () => {
+    expect(DEFAULT_AUDIENCE_LABEL).toBe('default');
+  });
 });

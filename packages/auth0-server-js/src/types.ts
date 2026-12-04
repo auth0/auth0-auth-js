@@ -85,6 +85,13 @@ export type { TelemetryConfig } from '@auth0/auth0-auth-js';
 
 /** @category Configuration */
 export interface ServerClientOptions<TStoreOptions = unknown> {
+  /**
+   * The Auth0 domain, or a {@link DomainResolver}.
+   *
+   * Either a host, or a URL. The path of a URL is ignored, unless `keepDomainPath` is set. Discovery uses
+   * `https`, except for an `http` URL in static mode with `allowInsecureRequests`; see `allowInsecureRequests`
+   * for the endpoints listed in the discovery document.
+   */
   domain: string | DomainResolver<TStoreOptions>;
   clientId: string;
   clientSecret?: string;
@@ -137,6 +144,40 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * Optional, custom Fetch implementation to use.
    */
   customFetch?: typeof fetch;
+  /**
+   * Allows `http` for the authorization server, for local development and tests against a mock server (for
+   * example `domain: 'http://localhost:3000'`). Every request to the authorization server is then allowed over
+   * `http`. This includes `http` endpoints listed in the discovery document, even when `domain` uses `https`.
+   * Static mode only: a value returned by a {@link DomainResolver} always uses `https`. The Enterprise Connect
+   * domain lookup (WebFinger) always uses `https`. Do not enable it in production.
+   *
+   * @default false
+   */
+  allowInsecureRequests?: boolean;
+  /**
+   * Keeps the path of a `domain` URL (static or returned by a {@link DomainResolver}), for an issuer that is
+   * not at the root of its host, such as `https://myorg.okta.com/oauth2/default`. Discovery then uses
+   * `<issuer>/.well-known/openid-configuration`, and the path is part of the session's domain, so two issuers
+   * on one host keep separate sessions.
+   *
+   * When not set, the path is ignored and the host is used, as before.
+   *
+   * @default false
+   */
+  keepDomainPath?: boolean;
+  /**
+   * Optional time limit, in milliseconds, for each HTTP request the client makes to Auth0: discovery, token
+   * endpoint and other API requests, the JWKS fetch used to verify logout tokens, and the Enterprise Connect
+   * domain lookup.
+   *
+   * When not set, this library adds no limit and the underlying libraries keep their own behavior.
+   * The limit applies to every individual request, not to a whole operation, so a retried request (for
+   * example a DPoP nonce retry) gets a new limit. A per-request `customFetch` gets it only on token endpoint and
+   * other openid-client requests, as `init.signal`, so it applies only if that fetch passes the signal on; other
+   * API requests (MFA list/enroll/challenge, passkey register/challenge, passwordless start, database sign-up and
+   * change-password) made with a per-request `customFetch` get no limit. Must be a positive integer.
+   */
+  httpTimeout?: number;
   transactionStore: TransactionStore<TStoreOptions>;
   /**
    * The state store for persisting session state. Required for non-Enterprise Connect mode.
@@ -184,9 +225,12 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
   clearAnonymousSessionOnLogin?: boolean;
 
   /**
-   * Indicates whether the SDK should use the mTLS endpoints if they are available.
+   * Indicates whether the SDK should use the mTLS endpoints.
    *
-   * When set to `true`, using a `customFetch` is required.
+   * When set to `true`, using a `customFetch` is required, and the discovery document must advertise
+   * `mtls_endpoint_aliases.token_endpoint`. Otherwise the underlying `AuthClient` throws a `NotSupportedError`
+   * with the code `mtls_endpoint_aliases_missing` and sends nothing to the token endpoint; for example,
+   * `completeInteractiveLogin()` rejects with that error and saves no session.
    */
   useMtls?: boolean;
 
@@ -235,6 +279,10 @@ export interface UserClaims {
 
 export interface AuthorizationParameters {
   scope?: string;
+  /**
+   * The API audience of the access token. A call that passes the `audience` key with no value (`undefined` or
+   * `null`) requests no audience, and the audience set on the client is not used.
+   */
   audience?: string;
   redirect_uri?: string;
   /**
@@ -443,6 +491,14 @@ export interface TransactionData {
    * Otherwise absent on redirect-login transactions.
    */
   expiresAt?: number;
+  /**
+   * The effective `max_age` (in seconds) sent on the authorization request, if any. Carried across
+   * the redirect so the ID token's `auth_time` can be checked against it (plus 30 seconds of clock
+   * tolerance) at callback. Set only for a usable `max_age`: a non-negative whole number, or a string
+   * of digits. Any other value (blank, fractional, negative, non-numeric) is still sent but not enforced
+   * at callback.
+   */
+  maxAge?: number;
   [key: string]: unknown;
 }
 
@@ -458,8 +514,13 @@ export interface AbstractDataStore<TData, TStoreOptions = unknown> {
 /**
  * Claims used to identify sessions for Backchannel Logout.
  *
- * `iss` is optional for backward compatibility, but is included by resolver-mode
- * implementations to disambiguate sessions across multiple issuers/domains.
+ * `iss` is the verified issuer of the logout token, passed in both static and resolver mode
+ * so a store can delete only the sessions of the issuer that sent the logout. It is the full
+ * issuer URL, `https://<domain>/` (the same form as `user.iss`), not the bare host kept in a
+ * session's `domain`: a store that compares `iss` with `domain` must normalise one of them,
+ * otherwise nothing matches and no session is deleted. It is optional for backward
+ * compatibility: static mode only gets it from an `@auth0/auth0-auth-js` whose
+ * `verifyLogoutToken` returns it.
  */
 export type LogoutTokenClaims = { sub?: string; sid?: string; iss?: string };
 
@@ -532,8 +593,11 @@ export interface StartInteractiveLoginOptions<TAppState = unknown> {
   organization?: string;
   /**
    * The organization invitation ticket, when handling an invitation-acceptance flow.
-   * Requires `organization` to be set (per-login, client-level default, or via
-   * `authorizationParams`); providing `invitation` without an organization throws.
+   * Forward it together with `organization`, as the invitation link carries both. When only
+   * `invitation` is given, it is sent as is. An organization that resolves from another source
+   * (the per-login `authorizationParams.organization`, or the client-wide `organization` or
+   * `authorizationParams.organization`) is still sent and validated in `completeInteractiveLogin`;
+   * when none resolves, no organization claim is validated.
    */
   invitation?: string;
 }
@@ -645,7 +709,8 @@ export interface StartPasswordlessEmailLinkOptions {
    */
   scope?: string;
   /**
-   * Audience for the resulting access token.
+   * Audience for the resulting access token. Defaults to `authorizationParams.audience` on the `ServerClient`.
+   * Passing the `audience` key with no value (`undefined` or `null`) requests no audience instead.
    */
   audience?: string;
   /**
@@ -736,8 +801,11 @@ export interface AccessTokenForConnectionOptions {
  */
 export interface GetAccessTokenOptions {
   /**
-   * Optional audience for the requested access token.
-   * If not provided, falls back to configuration audience or 'default'.
+   * Optional audience for the requested access token. It is sent to Auth0 when a refresh is needed.
+   *
+   * If not provided, the access token of the latest login is returned, and refreshed when it has expired. That
+   * refresh requests no audience, so Auth0 issues the token for the audience of the session's refresh token,
+   * which is the latest login's unless that login returned no refresh token.
    * @example 'https://api.example.com'
    */
   audience?: string;
@@ -1014,6 +1082,17 @@ export interface RequestSessionTransferTokenOptions {
    */
   organization?: string;
   /**
+   * Why the session transfer is requested, sent as `reason` and readable by your Action at
+   * `event.request.body.reason`. To have it appear as `act.reason` on the target session's
+   * tokens, your Action must include it in `setActor(...)`. When set, it wins over a `reason`
+   * passed in `extra`.
+   *
+   * Keep it short: at most 64 characters if your Action puts it in `setActor(...)`. Auth0
+   * allows at most 64 characters for each custom property value there, so a longer `reason`
+   * makes the exchange fail with `invalid_request`.
+   */
+  reason?: string;
+  /**
    * Additional custom parameters forwarded to the token endpoint (and thus to your
    * Action via `event.request.body`). Cannot override reserved OAuth parameters.
    */
@@ -1047,13 +1126,14 @@ export interface SessionTransferTokenResult {
    */
   sessionTransferToken: string;
   /**
-   * The issued token type URI — the session-transfer URN
-   * (`urn:auth0:params:oauth:token-type:session_transfer_token`). Branch on this,
-   * never on {@link SessionTransferTokenResult.tokenType}.
+   * The issued token type URI: always the session-transfer URN
+   * (`urn:auth0:params:oauth:token-type:session_transfer_token`). Any other response throws a
+   * `TokenExchangeError` with code `unexpected_issued_token_type` instead of being returned.
    */
   issuedTokenType: string;
   /**
-   * The token lifetime in seconds (typically ~60).
+   * The token lifetime in seconds (typically ~60), as the server sent it in `expires_in`;
+   * 0 when the server did not send it.
    */
   expiresIn: number;
   /**

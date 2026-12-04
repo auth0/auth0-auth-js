@@ -21,7 +21,7 @@ import {
   MfaVerifyError,
   type MfaApiErrorResponse,
 } from './errors.js';
-import { MissingCapturedResponseError } from '../errors.js';
+import { MissingCapturedResponseError, toOAuth2Error } from '../errors.js';
 import { transformAuthenticatorResponse, transformEnrollmentResponse, transformChallengeResponse } from './utils.js';
 import { TokenResponse, type RequestOptions, type ApiResponse, type FullResponseOption } from '../types.js';
 import { composeRequestFetch, createCapturingFetch } from '../request-fetch.js';
@@ -52,7 +52,7 @@ export class MfaClient {
    * @internal
    */
   constructor(options: MfaClientOptions) {
-    this.#baseUrl = `https://${options.domain}`;
+    this.#baseUrl = options.baseUrl ?? `https://${options.domain}`;
     this.#clientId = options.clientId;
     this.#clientSecret = options.clientSecret;
     this.#customFetch = options.customFetch ?? ((...args) => fetch(...args));
@@ -88,7 +88,7 @@ export class MfaClient {
    * });
    *
    * // authenticators is an array of enrolled authenticators
-   * // Each has: id, authenticatorType, active, name, oobChannels (for OOB types), type
+   * // Each has: id, authenticatorType, active, name, oobChannel (for OOB types), type
    * ```
    */
   async listAuthenticators(
@@ -393,7 +393,9 @@ export class MfaClient {
    *
    * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify
    * @returns Promise resolving to a TokenResponse containing the issued tokens
-   * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code, malformed response)
+   * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code, malformed response).
+   *   When the user must complete another factor, the error is a chained `mfa_required`:
+   *   `isMfaRequiredError(err)` is `true` and `err.cause.mfa_token` is the token for the next step.
    */
   async verify(
     options: MfaVerifyOptions & { fullResponse: true },
@@ -463,11 +465,16 @@ export class MfaClient {
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
         if (e instanceof MfaVerifyError) throw e;
-        const rawErr = e as { error?: string; error_description?: string; message?: string };
-        const mfaErr = new MfaVerifyError(rawErr.error_description || rawErr.message || 'Failed to verify MFA challenge', {
-          error: rawErr.error ?? 'mfa_verify_error',
-          error_description: rawErr.error_description ?? rawErr.message ?? 'Failed to verify MFA challenge',
-        });
+        const oauthErr = toOAuth2Error(e);
+        const mfaErr = new MfaVerifyError(
+          oauthErr.error_description || oauthErr.message || 'Failed to verify MFA challenge',
+          {
+            error: oauthErr.error || 'mfa_verify_error',
+            error_description: oauthErr.error_description || oauthErr.message || 'Failed to verify MFA challenge',
+            mfa_token: oauthErr.mfa_token,
+            mfa_requirements: oauthErr.mfa_requirements,
+          }
+        );
         attachHttpMetadata(mfaErr, e, capturingFetch.getCapturedResponse());
         throw mfaErr;
       }
@@ -492,11 +499,16 @@ export class MfaClient {
       if (e instanceof MfaVerifyError) {
         throw e;
       }
-      const rawErr = e as { error?: string; error_description?: string; message?: string };
-      const mfaErr = new MfaVerifyError(rawErr.error_description || rawErr.message || 'Failed to verify MFA challenge', {
-        error: rawErr.error ?? 'mfa_verify_error',
-        error_description: rawErr.error_description ?? rawErr.message ?? 'Failed to verify MFA challenge',
-      });
+      const oauthErr = toOAuth2Error(e);
+      const mfaErr = new MfaVerifyError(
+        oauthErr.error_description || oauthErr.message || 'Failed to verify MFA challenge',
+        {
+          error: oauthErr.error || 'mfa_verify_error',
+          error_description: oauthErr.error_description || oauthErr.message || 'Failed to verify MFA challenge',
+          mfa_token: oauthErr.mfa_token,
+          mfa_requirements: oauthErr.mfa_requirements,
+        }
+      );
       attachHttpMetadata(mfaErr, e);
       throw mfaErr;
     }
