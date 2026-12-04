@@ -85,6 +85,13 @@ export type { TelemetryConfig } from '@auth0/auth0-auth-js';
 
 /** @category Configuration */
 export interface ServerClientOptions<TStoreOptions = unknown> {
+  /**
+   * The Auth0 domain, or a {@link DomainResolver}.
+   *
+   * Either a host, or a URL. The path of a URL is ignored, unless `keepDomainPath` is set. Discovery uses
+   * `https`, except for an `http` URL in static mode with `allowInsecureRequests`; see `allowInsecureRequests`
+   * for the endpoints listed in the discovery document.
+   */
   domain: string | DomainResolver<TStoreOptions>;
   clientId: string;
   clientSecret?: string;
@@ -137,6 +144,27 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * Optional, custom Fetch implementation to use.
    */
   customFetch?: typeof fetch;
+  /**
+   * Allows `http` for the authorization server, for local development and tests against a mock server (for
+   * example `domain: 'http://localhost:3000'`). Every request to the authorization server is then allowed over
+   * `http`. This includes `http` endpoints listed in the discovery document, even when `domain` uses `https`.
+   * Static mode only: a value returned by a {@link DomainResolver} always uses `https`. The Enterprise Connect
+   * domain lookup (WebFinger) always uses `https`. Do not enable it in production.
+   *
+   * @default false
+   */
+  allowInsecureRequests?: boolean;
+  /**
+   * Keeps the path of a `domain` URL (static or returned by a {@link DomainResolver}), for an issuer that is
+   * not at the root of its host, such as `https://myorg.okta.com/oauth2/default`. Discovery then uses
+   * `<issuer>/.well-known/openid-configuration`, and the path is part of the session's domain, so two issuers
+   * on one host keep separate sessions.
+   *
+   * When not set, the path is ignored and the host is used, as before.
+   *
+   * @default false
+   */
+  keepDomainPath?: boolean;
   /**
    * Optional time limit, in milliseconds, for each HTTP request the client makes to Auth0: discovery, token
    * endpoint and other API requests, the JWKS fetch used to verify logout tokens, and the Enterprise Connect
