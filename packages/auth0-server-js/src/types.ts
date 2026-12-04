@@ -85,6 +85,13 @@ export type { TelemetryConfig } from '@auth0/auth0-auth-js';
 
 /** @category Configuration */
 export interface ServerClientOptions<TStoreOptions = unknown> {
+  /**
+   * The Auth0 domain, or a {@link DomainResolver}.
+   *
+   * Either a host, or a URL. The path of a URL is ignored, unless `keepDomainPath` is set. Discovery uses
+   * `https`, except for an `http` URL in static mode with `allowInsecureRequests`; see `allowInsecureRequests`
+   * for the endpoints listed in the discovery document.
+   */
   domain: string | DomainResolver<TStoreOptions>;
   clientId: string;
   clientSecret?: string;
@@ -146,6 +153,27 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * reaching the API (latency, clock skew).
    */
   tokenRefreshBuffer?: number;
+  /**
+   * Allows `http` for the authorization server, for local development and tests against a mock server (for
+   * example `domain: 'http://localhost:3000'`). Every request to the authorization server is then allowed over
+   * `http`. This includes `http` endpoints listed in the discovery document, even when `domain` uses `https`.
+   * Static mode only: a value returned by a {@link DomainResolver} always uses `https`. The Enterprise Connect
+   * domain lookup (WebFinger) always uses `https`. Do not enable it in production.
+   *
+   * @default false
+   */
+  allowInsecureRequests?: boolean;
+  /**
+   * Keeps the path of a `domain` URL (static or returned by a {@link DomainResolver}), for an issuer that is
+   * not at the root of its host, such as `https://myorg.okta.com/oauth2/default`. Discovery then uses
+   * `<issuer>/.well-known/openid-configuration`, and the path is part of the session's domain, so two issuers
+   * on one host keep separate sessions.
+   *
+   * When not set, the path is ignored and the host is used, as before.
+   *
+   * @default false
+   */
+  keepDomainPath?: boolean;
   /**
    * Optional time limit, in milliseconds, for each HTTP request the client makes to Auth0: discovery, token
    * endpoint and other API requests, the JWKS fetch used to verify logout tokens, and the Enterprise Connect
@@ -481,6 +509,14 @@ export interface TransactionData {
    * at callback to report `anonymousSessionLinked`.
    */
   anonymousSessionRef?: string;
+  /**
+   * The effective `max_age` (in seconds) sent on the authorization request, if any. Carried across
+   * the redirect so the ID token's `auth_time` can be checked against it (plus 30 seconds of clock
+   * tolerance) at callback. Set only for a usable `max_age`: a non-negative whole number, or a string
+   * of digits. Any other value (blank, fractional, negative, non-numeric) is still sent but not enforced
+   * at callback.
+   */
+  maxAge?: number;
   [key: string]: unknown;
 }
 
@@ -639,7 +675,7 @@ export interface CompleteInteractiveLoginOptions<TAppState = unknown> {
 
 /**
  * Options for the logins that save a session without a redirect callback: `completePasswordless`,
- * `completePasswordlessMagicLink`, `loginBackchannel`, `loginWithCustomTokenExchange`, `passkey.getToken`,
+ * `completePasswordlessMagicLink`, `completePasswordlessDbConnection`, `loginBackchannel`, `loginWithCustomTokenExchange`, `passkey.getToken`,
  * `passkey.complete` and `mfa.verify`. `completeLinkUser` and `completeUnlinkUser` take
  * {@link CompleteInteractiveLoginOptions}, as `completeInteractiveLogin` does.
  */
@@ -1169,6 +1205,17 @@ export interface RequestSessionTransferTokenOptions {
    */
   organization?: string;
   /**
+   * Why the session transfer is requested, sent as `reason` and readable by your Action at
+   * `event.request.body.reason`. To have it appear as `act.reason` on the target session's
+   * tokens, your Action must include it in `setActor(...)`. When set, it wins over a `reason`
+   * passed in `extra`.
+   *
+   * Keep it short: at most 64 characters if your Action puts it in `setActor(...)`. Auth0
+   * allows at most 64 characters for each custom property value there, so a longer `reason`
+   * makes the exchange fail with `invalid_request`.
+   */
+  reason?: string;
+  /**
    * Additional custom parameters forwarded to the token endpoint (and thus to your
    * Action via `event.request.body`). Cannot override reserved OAuth parameters.
    */
@@ -1214,13 +1261,14 @@ export interface SessionTransferTokenResult {
    */
   sessionTransferToken: string;
   /**
-   * The issued token type URI — the session-transfer URN
-   * (`urn:auth0:params:oauth:token-type:session_transfer_token`). Branch on this,
-   * never on {@link SessionTransferTokenResult.tokenType}.
+   * The issued token type URI: always the session-transfer URN
+   * (`urn:auth0:params:oauth:token-type:session_transfer_token`). Any other response throws a
+   * `TokenExchangeError` with code `unexpected_issued_token_type` instead of being returned.
    */
   issuedTokenType: string;
   /**
-   * The token lifetime in seconds (typically ~60).
+   * The token lifetime in seconds (typically ~60), as the server sent it in `expires_in`;
+   * 0 when the server did not send it.
    */
   expiresIn: number;
   /**

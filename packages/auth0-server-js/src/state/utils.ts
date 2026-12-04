@@ -394,7 +394,9 @@ function isOtherDomain(sessionDomain: string | undefined, loginDomain: string | 
   }
 
   try {
-    return normalizeDomain(sessionDomain) !== normalizeDomain(loginDomain);
+    // Both are normalized by the client already, with the path when `keepDomainPath` is set. Keep the path here, so two
+    // issuers on one host are two domains, as they are for the session.
+    return normalizeDomain(sessionDomain, true) !== normalizeDomain(loginDomain, true);
   } catch {
     return false;
   }
