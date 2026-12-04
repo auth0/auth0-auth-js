@@ -69,20 +69,6 @@ export interface AuthClientOptions {
    * response headers arrive, not reading the body.
    */
   httpTimeout?: number;
-  /**
-   * The algorithms a logout token may be signed with, checked by `verifyLogoutToken`.
-   *
-   * Not set, these are the asymmetric algorithms the authorization server advertises in
-   * `id_token_signing_alg_values_supported` of its discovery document (`RS256` when it advertises none), as for
-   * ID tokens. Set it to allow exactly the given algorithms instead, whatever the authorization server
-   * advertises, for example `['RS256']` to keep RS256 only, or `['RS256', 'ML-DSA-65']` to accept ML-DSA
-   * ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)), which needs a runtime that supports it (Node.js 24.7 or
-   * later). A non-empty array of algorithm names; symmetric algorithms (`HS*`) and `none` are rejected.
-   *
-   * @throws {TypeError} When creating the client, if the value is not a non-empty array of algorithm names, or
-   *   if it contains `none` or a symmetric algorithm.
-   */
-  logoutTokenAlgorithms?: string[];
 
   /**
    * Optional cache configuration for discovery and JWKS lookups.
