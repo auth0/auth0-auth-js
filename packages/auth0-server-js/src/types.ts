@@ -279,6 +279,10 @@ export interface UserClaims {
 
 export interface AuthorizationParameters {
   scope?: string;
+  /**
+   * The API audience of the access token. A call that passes the `audience` key with no value (`undefined` or
+   * `null`) requests no audience, and the audience set on the client is not used.
+   */
   audience?: string;
   redirect_uri?: string;
   /**
@@ -689,7 +693,8 @@ export interface StartPasswordlessEmailLinkOptions {
    */
   scope?: string;
   /**
-   * Audience for the resulting access token.
+   * Audience for the resulting access token. Defaults to `authorizationParams.audience` on the `ServerClient`.
+   * Passing the `audience` key with no value (`undefined` or `null`) requests no audience instead.
    */
   audience?: string;
   /**
@@ -780,8 +785,11 @@ export interface AccessTokenForConnectionOptions {
  */
 export interface GetAccessTokenOptions {
   /**
-   * Optional audience for the requested access token.
-   * If not provided, falls back to configuration audience or 'default'.
+   * Optional audience for the requested access token. It is sent to Auth0 when a refresh is needed.
+   *
+   * If not provided, the access token of the latest login is returned, and refreshed when it has expired. That
+   * refresh requests no audience, so Auth0 issues the token for the audience of the session's refresh token,
+   * which is the latest login's unless that login returned no refresh token.
    * @example 'https://api.example.com'
    */
   audience?: string;

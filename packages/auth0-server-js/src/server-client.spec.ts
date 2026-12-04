@@ -4306,7 +4306,7 @@ test('getAccessToken - should return from auth0 when access_token expired', asyn
   expect(state.tokenSets.length).toBe(2);
 });
 
-test('getAccessToken - should return from auth0 and append to the state when audience differ', async () => {
+test('getAccessToken - without an audience, should refresh the token set of the latest login in place, not store it under the client audience', async () => {
   const mockStateStore = {
     get: vi.fn(),
     set: vi.fn(),
@@ -4351,8 +4351,13 @@ test('getAccessToken - should return from auth0 and append to the state when aud
   const args = mockStateStore.set.mock.calls[0];
   const state = args?.[1];
 
+  // The refresh requests no audience, so Auth0 issues it for the audience of the session's refresh token: the only
+  // login was for '<audience_2>', so it is stored and returned under that, not under the client's '<audience>'.
   expect(accessTokenResult.accessToken).toBe(accessToken);
-  expect(state.tokenSets.length).toBe(2);
+  expect(accessTokenResult.audience).toBe('<audience_2>');
+  expect(state.tokenSets.length).toBe(1);
+  expect(state.tokenSets[0].audience).toBe('<audience_2>');
+  expect(state.tokenSets[0].accessToken).toBe(accessToken);
 });
 
 test('getAccessToken - should return from auth0 and append to the state when scope differ', async () => {
@@ -13549,6 +13554,7 @@ describe('anonymous session clearing', () => {
     expect(capturedBody.audience).toBe('urn:auth0:anon_transfer');
   });
 });
+
 describe('allowInsecureRequests and keepDomainPath', () => {
   const secret = '<secret>';
 
@@ -15399,5 +15405,146 @@ describe('getAccessTokenForConnection - account key', () => {
         ['work@example.com', '<connection_token_new>'],
       ]);
     });
+  });
+});
+
+describe('logins that complete without a redirect apply the session_expiry ceiling', () => {
+  const iat = Math.floor(Date.now() / 1000);
+  const logins = {
+    'completePasswordless (OTP)': (serverClient: ServerClient) =>
+      serverClient.completePasswordless({ connection: 'email', email: 'user@example.com', verificationCode: '123456' }),
+    'completePasswordlessMagicLink': (serverClient: ServerClient) =>
+      serverClient.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=s1`)),
+  } as const;
+
+  const setup = async (idTokenClaims: Record<string, unknown>, existing?: { sessionExpiresAt?: number }) => {
+    server.use(
+      http.post(mockOpenIdConfiguration.token_endpoint, async () =>
+        HttpResponse.json({
+          access_token: accessToken,
+          id_token: await generateToken(domain, 'user_123', '<client_id>', undefined, { iat, ...idTokenClaims }),
+          expires_in: 86400,
+          token_type: 'Bearer',
+          scope: 'openid',
+        })
+      )
+    );
+    const stateStore = {
+      get: vi.fn().mockResolvedValue(
+        existing && {
+          user: { sub: 'user_123', iss: `https://${domain}/` },
+          idToken: 'old',
+          refreshToken: 'old-rt',
+          tokenSets: [],
+          internal: { sid: 'old-sid', createdAt: 1 },
+          ...existing,
+        }
+      ),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const transactionStore = {
+      get: vi.fn().mockResolvedValue({ state: 's1', domain }),
+      set: vi.fn(),
+      delete: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      stateStore,
+      transactionStore,
+    });
+    return { serverClient, stateStore };
+  };
+
+  describe.each(Object.entries(logins))('%s', (_, login) => {
+    test('throws SessionExpiredError and persists nothing when session_expiry is already past at login', async () => {
+      const { serverClient, stateStore } = await setup({ session_expiry: iat });
+
+      await expect(login(serverClient)).rejects.toBeInstanceOf(SessionExpiredError);
+
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('stores the ceiling of the login', async () => {
+      const { serverClient, stateStore } = await setup({ session_expiry: iat + 3600 });
+
+      await login(serverClient);
+
+      expect(stateStore.set.mock.calls[0]![1].sessionExpiresAt).toBe(iat + 3600);
+    });
+
+    test('a login again replaces the ceiling of the earlier login with its own', async () => {
+      const { serverClient, stateStore } = await setup({ session_expiry: iat + 7200 }, { sessionExpiresAt: iat + 60 });
+
+      await login(serverClient);
+
+      expect(stateStore.set.mock.calls[0]![1].sessionExpiresAt).toBe(iat + 7200);
+    });
+
+    test('a login again without a ceiling clears the ceiling of the earlier login', async () => {
+      const { serverClient, stateStore } = await setup({}, { sessionExpiresAt: iat + 60 });
+
+      await login(serverClient);
+
+      expect(stateStore.set.mock.calls[0]![1].sessionExpiresAt).toBeUndefined();
+    });
+  });
+});
+
+describe('completePasswordlessDbConnection - saves the session as the other logins do', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const probe = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const run = async (existing: StateData | undefined, options: Record<string, unknown>, clientAudience?: string) => {
+    const spy = vi.spyOn(Object.getPrototypeOf(probe.passwordless), 'getTokenByPasswordlessDbConnection').mockResolvedValue(
+      new TokenResponse(
+        '<new>',
+        now() + 3600,
+        '<id_token_new>',
+        '<refresh_token_new>',
+        'openid profile',
+        asIdTokenClaims({ iss: `https://${domain}/`, sub: 'user_123', sid: '<new_sid>', iat: now(), exp: now() + 500 })
+      )
+    );
+    const stateStore = { get: vi.fn().mockResolvedValue(existing), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      ...(clientAudience !== undefined && { authorizationParams: { audience: clientAudience } }),
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456', ...options } as never);
+    return { saved: stateStore.set.mock.calls[0]![1] as StateData, sent: spy.mock.calls[0]![0] as Record<string, unknown> };
+  };
+
+  test('a login again puts its token set first', async () => {
+    const { saved } = await run(
+      {
+        user: { sub: 'user_123', iss: `https://${domain}/`, name: 'Old' },
+        idToken: '<old>',
+        refreshToken: '<old_rt>',
+        tokenSets: [{ audience: 'https://b', accessToken: '<b>', scope: 'openid', expiresAt: now() + 3600 }],
+        internal: { sid: '<old_sid>', createdAt: 1 },
+      },
+      { audience: 'https://a' }
+    );
+
+    expect(saved.tokenSets.map((t) => t.accessToken)).toEqual(['<new>', '<b>']);
+  });
+
+  test("an audience '' on the call means no audience: nothing is sent and the token is stored under default", async () => {
+    const { saved, sent } = await run(undefined, { audience: '' }, 'https://client');
+
+    expect(sent.audience).toBeUndefined();
+    expect(saved.tokenSets[0]!.audience).toBe('default');
   });
 });

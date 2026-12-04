@@ -66,7 +66,17 @@ import {
   TokenResponse,
 } from '@auth0/auth0-auth-js';
 import type { BuildLogoutUrlOptions, RequestOptions } from '@auth0/auth0-auth-js';
-import { compareScopes, ensureOpenIdScope, isGeneratedState, normalizeNullParams, resolveAudience } from './utils.js';
+import {
+  compareScopes,
+  ensureOpenIdScope,
+  isGeneratedState,
+  audienceLabel,
+  DEFAULT_AUDIENCE_LABEL,
+  normalizeAudience,
+  normalizeNullParams,
+  resolveAudience,
+  resolveAudienceOption,
+} from './utils.js';
 import { decodeJwt } from 'jose';
 import type {
   AuthClientOptions,
@@ -456,7 +466,7 @@ export class ServerClient<TStoreOptions = unknown> {
       getAuthClient: (domain) => this.#getAuthClient(domain),
       stateStore: this.#stateStore,
       stateStoreIdentifier: this.#stateStoreIdentifier,
-      defaultAudience: this.#options.authorizationParams?.audience ?? 'default',
+      defaultAudience: audienceLabel(this.#options.authorizationParams?.audience),
       // Static mode has one tenant, so only resolver mode compares the stored session's domain.
       isSessionForDomain: (stateData, domain) =>
         !this.#isResolverMode() || this.#getSessionDomain(stateData) === domain,
@@ -969,15 +979,16 @@ export class ServerClient<TStoreOptions = unknown> {
         user,
         // Nothing is stored in this mode, so the issued tokens are returned to the application.
         idToken: tokenEndpointResponse.idToken,
-        tokenSet: createUpdatedTokenSet(transactionData.audience ?? 'default', tokenEndpointResponse),
+        tokenSet: createUpdatedTokenSet(audienceLabel(transactionData.audience), tokenEndpointResponse),
         sessionExpiresAt,
       };
     }
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
     const stateData = applySessionExpiryAtLogin(
-      updateStateData(transactionData.audience ?? 'default', existingStateData, tokenEndpointResponse, {
+      updateStateData(audienceLabel(transactionData.audience), existingStateData, tokenEndpointResponse, {
         domain,
+        login: true,
       }),
       tokenEndpointResponse.claims
     );
@@ -1190,6 +1201,8 @@ export class ServerClient<TStoreOptions = unknown> {
     requestOptions?: RequestOptions
   ): Promise<LoginBackchannelResult | ApiResponse<LoginBackchannelResult>> {
     const scope = ensureOpenIdScope(options.authorizationParams?.scope ?? this.#options.authorizationParams?.scope);
+    // The same object is sent and used to resolve the stored audience, so the two always agree.
+    const authorizationParams = normalizeNullParams(options.authorizationParams);
     const domain = await this.#resolveDomain(storeOptions);
     const authClient = this.#getAuthClient(domain);
 
@@ -1200,7 +1213,7 @@ export class ServerClient<TStoreOptions = unknown> {
       const authJsResult = await authClient.backchannelAuthentication({
         bindingMessage: options.bindingMessage,
         loginHint: options.loginHint,
-        authorizationParams: { ...options.authorizationParams, scope },
+        authorizationParams: { ...authorizationParams, scope },
         fullResponse: true as const,
       }, requestOptions);
       tokenEndpointResponse = authJsResult.data;
@@ -1210,7 +1223,7 @@ export class ServerClient<TStoreOptions = unknown> {
         bindingMessage: options.bindingMessage,
         loginHint: options.loginHint,
         authorizationParams: {
-          ...options.authorizationParams,
+          ...authorizationParams,
           scope,
         },
       }, requestOptions);
@@ -1218,9 +1231,14 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
+    // Stored under the audience auth-js sent: it merges the client's and the call's `authorizationParams` and drops
+    // nullish values, so an `audience` key in the call wins even when it means no audience, as in `resolveAudience`.
+    // An empty audience is still sent, but stored under 'default'.
+    const audience = resolveAudience(this.#options.authorizationParams, authorizationParams);
     const stateData = applySessionExpiryAtLogin(
-      updateStateData(this.#options.authorizationParams?.audience ?? 'default', existingStateData, tokenEndpointResponse, {
+      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
         domain,
+        login: true,
       }),
       tokenEndpointResponse.claims
     );
@@ -1320,7 +1338,7 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const state = crypto.randomUUID();
     const scope = ensureOpenIdScope(options.scope ?? this.#options.authorizationParams?.scope);
-    const audience = options.audience ?? this.#options.authorizationParams?.audience;
+    const audience = resolveAudienceOption(options, this.#options.authorizationParams?.audience);
 
     await authClient.passwordless.sendEmail(
       {
@@ -1393,7 +1411,7 @@ export class ServerClient<TStoreOptions = unknown> {
     requestOptions?: RequestOptions
   ): Promise<CompletePasswordlessResult | ApiResponse<CompletePasswordlessResult>> {
     const scope = ensureOpenIdScope(options.authorizationParams?.scope ?? this.#options.authorizationParams?.scope);
-    const audience = options.authorizationParams?.audience ?? this.#options.authorizationParams?.audience;
+    const audience = resolveAudience(this.#options.authorizationParams, options.authorizationParams);
     const domain = await this.#resolveDomain(storeOptions);
     const authClient = this.#getAuthClient(domain);
 
@@ -1438,15 +1456,12 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
-    // Stamp the session-expiry ceiling at login for parity with completeInteractiveLogin and
-    // mfa.verify (a fresh login). No-op unless the tenant configures a session-expiry policy.
+    // Stored under the audience that was sent.
     const stateData = applySessionExpiryAtLogin(
-      updateStateData(
-        this.#options.authorizationParams?.audience ?? 'default',
-        existingStateData,
-        tokenEndpointResponse,
-        { domain }
-      ),
+      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
+        domain,
+        login: true,
+      }),
       tokenEndpointResponse.claims
     );
 
@@ -1555,11 +1570,10 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
-    // Stamp the session-expiry ceiling at login for parity with completeInteractiveLogin and
-    // mfa.verify (a fresh login). No-op unless the tenant configures a session-expiry policy.
     const stateData = applySessionExpiryAtLogin(
-      updateStateData(transactionData.audience ?? 'default', existingStateData, tokenEndpointResponse, {
+      updateStateData(audienceLabel(transactionData.audience), existingStateData, tokenEndpointResponse, {
         domain,
+        login: true,
       }),
       tokenEndpointResponse.claims
     );
@@ -1658,9 +1672,10 @@ export class ServerClient<TStoreOptions = unknown> {
     // The core exchange does not inject `openid`; ensure it here so an ID token (and its claims) always
     // comes back, otherwise a login could be merged into another user's existing session.
     const scope = ensureOpenIdScope(options.scope ?? this.#options.authorizationParams?.scope);
-    // Request and store the same audience, like the passkey client does: the one given on the call, else the
-    // client's. The request must carry it, because the token endpoint only adds it when it is set.
-    const audience = options.audience ?? this.#options.authorizationParams?.audience;
+    // Request and store the same audience, like the passkey client does: an `audience` key on the call wins, also when it
+    // is empty (no audience), else the client's. The request must carry it, because the token endpoint only adds it when
+    // it is set.
+    const audience = resolveAudienceOption(options, this.#options.authorizationParams?.audience);
     let response: Response | undefined;
     let tokenEndpointResponse: TokenResponse;
 
@@ -1680,10 +1695,13 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
-    // Stamp the session-expiry ceiling at login, like completeInteractiveLogin and mfa.verify do
-    // (this is a fresh login). `'default'` only labels the stored token set; it is never sent.
+    // A login like the others: its token set goes first, and the session-expiry ceiling is stamped. The label
+    // `'default'` is never sent.
     const stateData = applySessionExpiryAtLogin(
-      updateStateData(audience ?? 'default', existingStateData, tokenEndpointResponse, { domain }),
+      updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
+        domain,
+        login: true,
+      }),
       tokenEndpointResponse.claims
     );
 
@@ -1870,10 +1888,14 @@ export class ServerClient<TStoreOptions = unknown> {
       : [undefined, tokenOptionsOrStoreOptions as TStoreOptions];
 
     const stateData = await this.#stateStore.get(this.#stateStoreIdentifier, resolvedStoreOptions);
-    // The requested audience as sent to Auth0. `undefined` means "no specific audience" and is
-    // intentionally not sent on the wire. `'default'` below is only a synthetic cache key.
-    const requestedAudience = resolvedOptions?.audience ?? this.#options.authorizationParams?.audience;
-    const audience = requestedAudience ?? 'default';
+    // Only an explicit audience is sent to Auth0. Without one, the latest login's token set (`tokenSets[0]`) is
+    // served, and a refresh requests no audience. `'default'` is only a synthetic cache key, never sent.
+    const requestedAudience = resolveAudienceOption(resolvedOptions, undefined);
+    const audience =
+      requestedAudience ??
+      stateData?.tokenSets[0]?.audience ??
+      normalizeAudience(this.#options.authorizationParams?.audience) ??
+      DEFAULT_AUDIENCE_LABEL;
     const scope = resolvedOptions?.scope ?? this.#options.authorizationParams?.scope;
 
     const sessionDomain = stateData ? this.#getSessionDomain(stateData) : this.#staticDomain;
@@ -1916,8 +1938,8 @@ export class ServerClient<TStoreOptions = unknown> {
     const domainForSession = sessionDomain!;
     const tokenByRefreshTokenOptions: TokenByRefreshTokenOptions = {
       refreshToken: stateData.refreshToken,
-      // Only forward audience/scope to Auth0 when token options were explicitly supplied, and
-      // never send the synthetic 'default' cache-key audience as a real request parameter.
+      // Only forward audience/scope to Auth0 when token options were explicitly supplied. The audience is sent only
+      // when the caller passed one: the synthetic 'default' cache key and the latest login's audience never are.
       ...(hasTokenOptions && {
         ...(requestedAudience && { audience: requestedAudience }),
         ...(scope && { scope }),
@@ -1938,6 +1960,7 @@ export class ServerClient<TStoreOptions = unknown> {
       tokenEndpointResponse =
         await this.#getAuthClient(domainForSession).getTokenByRefreshToken(tokenByRefreshTokenOptions, requestOptions);
     }
+
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, resolvedStoreOptions);
     // No session now means a logout deleted it during the refresh: return the tokens, but do not save
@@ -2369,12 +2392,13 @@ export class ServerClient<TStoreOptions = unknown> {
     }
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
-    const stateData = updateStateData(
-      this.#options.authorizationParams?.audience ?? 'default',
-      existingStateData,
-      tokenEndpointResponse,
-      { domain }
-    );
+    // Stored under the audience that was sent: the exchange sends only `options.audience`, with no fallback to the
+    // client's audience.
+    const audience = resolveAudienceOption(options, undefined);
+    const stateData = updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
+      domain,
+      login: true,
+    });
 
     await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
     await this.#clearAnonymousSessionAfterLogin(storeOptions);
@@ -2463,7 +2487,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @remarks
    * If the actor's ID token has expired, it is refreshed before the session transfer token
    * exchange. The refresh gets the same `requestOptions` as the exchange, so `signal` aborts it
-   * and `headers`/`customFetch` apply to it.
+   * and `headers`/`customFetch` apply to it. The refreshed tokens are stored.
    *
    * @param options Options including the developer-supplied `subjectToken`/`subjectTokenType` and an optional explicit `actor`.
    * @param storeOptions Optional options used to read the agent session (for the actor) and resolve the request domain.
@@ -2691,8 +2715,12 @@ export class ServerClient<TStoreOptions = unknown> {
 
     // Persist the refreshed tokens so the agent's own session stays coherent (refresh-token
     // rotation would otherwise invalidate the stored refresh token). This is a refresh of the
-    // agent session — it does not persist anything about the STT.
-    const audience = this.#options.authorizationParams?.audience ?? 'default';
+    // agent session — it does not persist anything about the STT. It requests no audience, so it
+    // is stored under the latest login's audience, as a `getAccessToken()` refresh is.
+    const audience =
+      stateData.tokenSets[0]?.audience ??
+      normalizeAudience(this.#options.authorizationParams?.audience) ??
+      DEFAULT_AUDIENCE_LABEL;
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
     // No session now means a logout deleted it during the refresh: do not save a new session, which
     // would undo the logout.

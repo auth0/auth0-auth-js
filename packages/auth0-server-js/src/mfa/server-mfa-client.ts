@@ -1,4 +1,5 @@
 import { updateStateData, applySessionExpiryAtLogin } from '../state/utils.js';
+import { audienceLabel, resolveAudienceOption } from '../utils.js';
 import type { ServerMfaClientOptions, MfaVerifyResponse } from './types.js';
 import type {
   ListAuthenticatorsOptions,
@@ -108,13 +109,15 @@ export class ServerMfaClient<TStoreOptions = unknown> {
 
     const tokenResponse = await authClient.mfa.verify(options, requestOptions);
 
-    const audience = options.audience ?? this.#options.defaultAudience;
     const storedStateData = await this.#options.stateStore.get(this.#options.stateStoreIdentifier, storeOptions);
     // A response without an ID token gives `updateStateData` no `iss`/`sub` to compare, so it would
     // keep the stored user. If that session belongs to another tenant, start a fresh one instead of
     // stamping this tenant's domain on the other tenant's user and tokens.
     const existingStateData =
       storedStateData && this.#options.isSessionForDomain(storedStateData, domain) ? storedStateData : undefined;
+
+    // Aligned with the logins: an `audience` key in the call wins, also when it is `''` or `undefined` (no audience).
+    const audience = audienceLabel(resolveAudienceOption(options, this.#options.defaultAudience));
 
     const updatedStateData = applySessionExpiryAtLogin(
       updateStateData(audience, existingStateData, tokenResponse, {

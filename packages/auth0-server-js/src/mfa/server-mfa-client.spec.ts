@@ -1345,4 +1345,45 @@ describe('ServerMfaClient', () => {
       expect(capturedTag).toBeNull();
     });
   });
+  describe('verify: the audience label is the one the logins store', () => {
+    const secret = 'test-secret-that-is-at-least-32-chars';
+
+    const labels = async (clientAudience: string | undefined, callOptions: Record<string, unknown>) => {
+      const stateStore = new DefaultStateStore({ secret });
+      const client = new ServerClient({
+        domain,
+        clientId,
+        clientSecret,
+        ...(clientAudience !== undefined && { authorizationParams: { audience: clientAudience } }),
+        transactionStore: new DefaultTransactionStore({ secret }),
+        stateStore,
+      });
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456', ...callOptions });
+      return (await stateStore.get('__a0_session'))!.tokenSets.map((set) => set.audience);
+    };
+
+    test('a call with an explicit audience stores under it', async () => {
+      expect(await labels('https://api-a', { audience: 'https://api-b' })).toEqual(['https://api-b']);
+    });
+
+    test('a call without an audience stores under the audience of the client', async () => {
+      expect(await labels('https://api-a', {})).toEqual(['https://api-a']);
+    });
+
+    test("a call with audience '' means no audience, not the audience of the client, and stores under default", async () => {
+      expect(await labels('https://api-a', { audience: '' })).toEqual(['default']);
+    });
+
+    test('a call with audience: undefined means no audience too', async () => {
+      expect(await labels('https://api-a', { audience: undefined })).toEqual(['default']);
+    });
+
+    test("a client configured with audience '' stores under default", async () => {
+      expect(await labels('', {})).toEqual(['default']);
+    });
+
+    test('a client without an audience stores under default', async () => {
+      expect(await labels(undefined, {})).toEqual(['default']);
+    });
+  });
 });

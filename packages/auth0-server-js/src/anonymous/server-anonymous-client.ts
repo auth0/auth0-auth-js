@@ -1,19 +1,13 @@
 import { decodeJwt } from 'jose';
 import { AnonymousSessionError } from '@auth0/auth0-auth-js';
 import { AnonymousSessionExpiredError, MissingAnonymousSessionError } from '../errors.js';
-import { compareScopes } from '../utils.js';
+import { audienceLabel, compareScopes, resolveAudienceOption } from '../utils.js';
 import type {
   CreateAnonymousSessionOptions,
   GetAnonymousAccessTokenOptions,
   ServerAnonymousClientOptions,
 } from './types.js';
 import type { AnonymousSessionData, AnonymousStateData, AnonymousTokenSet, TokenSet } from '../types.js';
-
-/**
- * Synthetic cache key used when no audience is requested. Never sent to Auth0 — it only
- * keys the token set inside the store. Mirrors the user-session `getAccessToken()`.
- */
-const DEFAULT_AUDIENCE_CACHE_KEY = 'default';
 
 /**
  * Reads the anonymous identity (`anon@<uuid>`) off an anonymous access token.
@@ -183,8 +177,8 @@ export class ServerAnonymousClient<TStoreOptions = unknown> {
     storeOptions?: TStoreOptions
   ): Promise<TokenSet> {
     const domain = await this.#options.resolveDomain(storeOptions);
-    const requestedAudience = options?.audience ?? this.#options.defaultAudience;
-    const audience = requestedAudience ?? DEFAULT_AUDIENCE_CACHE_KEY;
+    const requestedAudience = resolveAudienceOption(options, this.#options.defaultAudience);
+    const audience = audienceLabel(requestedAudience);
     const scope = options?.scope;
 
     const session = await this.#options.getAuthClient(domain).anonymous.createSession({
@@ -268,8 +262,8 @@ export class ServerAnonymousClient<TStoreOptions = unknown> {
       );
     }
 
-    const requestedAudience = options?.audience ?? this.#options.defaultAudience;
-    const audience = requestedAudience ?? DEFAULT_AUDIENCE_CACHE_KEY;
+    const requestedAudience = resolveAudienceOption(options, this.#options.defaultAudience);
+    const audience = audienceLabel(requestedAudience);
     const scope = options?.scope;
 
     // A cached token is usable when nothing specific was asked for, when it was minted for
