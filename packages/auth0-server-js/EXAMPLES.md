@@ -1,45 +1,3 @@
-### Modifying Token Scopes
-
-When retrieving an access token, you can ask for more scopes by passing the `scope` parameter. The SDK merges it with the configured scope (`authorizationParams.scope`), without duplicates, and sends the merged scope to Auth0:
-
-```ts
-// With authorizationParams.scope set to 'openid profile email offline_access read:profile',
-// this asks Auth0 for 'openid profile email offline_access read:profile delete:profile'
-const accessToken = await serverClient.getAccessToken({
-  scope: 'delete:profile'
-});
-```
-
-Depending on your application's refresh token policies, Auth0 can grant scopes beyond those in the original access token.
-
-To ask for fewer permissions than configured (downscoping), pass `mergeScopes: false`. The SDK then asks for, and sends, the `scope` you pass and nothing else:
-
-```ts
-// Downscope: if the original access token had 'read:profile write:profile',
-// you can request only 'read:profile'
-const accessToken = await serverClient.getAccessToken({
-  scope: 'read:profile',
-  mergeScopes: false
-});
-```
-
-> [!NOTE]
-> Downscoping (requesting fewer permissions) is always permitted. However, requesting scopes beyond those in the original grant depends on your application's refresh token policies.
-
-### Granted scopes and the token cache
-
-Auth0 can grant fewer scopes than were asked for without returning an error. For example, it leaves out `offline_access` for an API that does not allow offline access. The `scope` of the returned token set is always what Auth0 granted, so check it before using the token:
-
-```ts
-const tokenSet = await serverClient.getAccessToken({ scope: 'write:profile' });
-
-if (!tokenSet.scope?.split(' ').includes('write:profile')) {
-  // Auth0 did not grant write:profile
-}
-```
-
-The SDK caches each token under the scope it asked for, not only under the scope Auth0 granted. A later call that asks for the same scopes, or for fewer, is served from the cache until the token expires, even when the granted scope lacks some of them. Changes to what Auth0 would grant (permissions, Actions, API settings) are picked up when the token is next refreshed.
-
 # Examples
 
 - [Configuration](#configuration)
@@ -125,7 +83,10 @@ The SDK caches each token under the scope it asked for, not only under the scope
 - [Retrieving an Access Token](#retrieving-an-access-token)
   - [Using Multi-Resource Refresh Tokens (MRRT)](#using-multi-resource-refresh-tokens-mrrt)
   - [Modifying Token Scopes](#modifying-token-scopes)
+  - [Granted scopes and the token cache](#granted-scopes-and-the-token-cache)
   - [Updating the session after a refresh](#updating-the-session-after-a-refresh)
+  - [Forcing a refresh](#forcing-a-refresh)
+  - [Refreshing before expiry](#refreshing-before-expiry)
   - [Passing `StoreOptions`](#passing-storeoptions-10)
 - [Retrieving an Access Token for a Connection](#retrieving-an-access-token-for-a-connection)
   - [Passing `StoreOptions`](#passing-storeoptions-11)
@@ -2501,30 +2462,47 @@ const accessToken = await serverClient.getAccessToken({
 
 ### Modifying Token Scopes
 
-When retrieving an access token for the same audience, you can modify the scopes by passing the `scope` parameter:
+When retrieving an access token, you can ask for more scopes by passing the `scope` parameter. The SDK merges it with the configured scope (`authorizationParams.scope`), without duplicates, and sends the merged scope to Auth0:
 
 ```ts
-// Downscope: Request fewer permissions than originally granted
-// If original access token had 'read:profile write:profile',
-// you can request only 'read:profile'
+// With authorizationParams.scope set to 'openid profile email offline_access read:profile',
+// this asks Auth0 for 'openid profile email offline_access read:profile delete:profile'
 const accessToken = await serverClient.getAccessToken({
-  scope: 'read:profile'
+  scope: 'delete:profile'
 });
 ```
 
-Depending on your application's refresh token policies, you can also request additional scopes beyond those in the original access token:
+Depending on your application's refresh token policies, Auth0 can grant scopes beyond those in the original access token.
+
+Without a `scope`, a refresh sends no scope at all, also when you pass an `audience` or `refresh: true`. Auth0 then answers with the scope of the grant, so a login that asked for more than `authorizationParams.scope` is not narrowed down to it. The configured scope is still what the SDK looks the token up by.
+
+To ask for fewer permissions than configured (downscoping), pass `mergeScopes: false`. The SDK then asks for, and sends, the `scope` you pass and nothing else:
 
 ```ts
-// Request additional scopes (e.g., adding 'delete:profile')
-// If original access token had 'read:profile write:profile',
-// you can request 'delete:profile' if allowed by your refresh token policies
+// Downscope: if the original access token had 'read:profile write:profile',
+// you can request only 'read:profile'
 const accessToken = await serverClient.getAccessToken({
-  scope: 'read:profile write:profile delete:profile'
+  scope: 'read:profile',
+  mergeScopes: false
 });
 ```
 
 > [!NOTE]
 > Downscoping (requesting fewer permissions) is always permitted. However, requesting scopes beyond those in the original grant depends on your application's refresh token policies.
+
+### Granted scopes and the token cache
+
+Auth0 can grant fewer scopes than were asked for without returning an error. For example, it leaves out `offline_access` for an API that does not allow offline access. The `scope` of the returned token set is always what Auth0 granted, so check it before using the token:
+
+```ts
+const tokenSet = await serverClient.getAccessToken({ scope: 'write:profile' });
+
+if (!tokenSet.scope?.split(' ').includes('write:profile')) {
+  // Auth0 did not grant write:profile
+}
+```
+
+The SDK caches each token under the scope it asked for, not only under the scope Auth0 granted. A later call that asks for the same scopes, or for fewer, is served from the cache until the token expires, even when the granted scope lacks some of them. Changes to what Auth0 would grant (permissions, Actions, API settings) are picked up when the token is next refreshed.
 
 ### Updating the session after a refresh
 
@@ -2547,6 +2525,36 @@ const tokenSet = await serverClient.getAccessToken({ audience: 'https://api.exam
 > [!WARNING]
 > If the hook throws, the error reaches the caller and nothing is saved. With refresh token rotation, Auth0 has already issued a new refresh token at that point, and it is lost. The next refresh uses the old refresh token, which Auth0 can reject, so the user may have to log in again. Avoid throwing from this hook unless you also end the session.
 
+### Forcing a refresh
+
+Pass `refresh: true` to skip the cache and get a new access token from Auth0, even when the cached one is still valid. Use it when an API rejects the token (revoked, permissions changed), or to pick up new claims:
+
+```ts
+const tokenSet = await serverClient.getAccessToken({
+  audience: 'https://api.example.com',
+  refresh: true,
+});
+```
+
+A refresh token is required; without one, `getAccessToken` throws `TokenByRefreshTokenError`.
+
+### Refreshing before expiry
+
+By default, a cached access token is served until it expires, so a token with one second left can still be returned and then fail at the API. Set `tokenRefreshBuffer` to refresh it that many seconds early:
+
+```ts
+const serverClient = new ServerClient({
+  domain: '<AUTH0_DOMAIN>',
+  clientId: '<AUTH0_CLIENT_ID>',
+  clientSecret: '<AUTH0_CLIENT_SECRET>',
+  // Treat a cached token as expired 60 seconds before its `expiresAt`.
+  tokenRefreshBuffer: 60,
+  transactionStore,
+  stateStore,
+});
+```
+
+The buffer applies to `getAccessToken`, `getAccessTokenForConnection` and `anonymous.getAccessToken`. It defaults to `0` and must be a finite number >= 0; any other value makes the constructor throw `InvalidConfigurationError`. Keep it well below your access token lifetime, otherwise every call refreshes.
 
 ### Passing `StoreOptions`
 

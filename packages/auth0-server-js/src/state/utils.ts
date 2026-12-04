@@ -87,10 +87,17 @@ export const createUpdatedTokenSet = (audience: string, response: TokenResponse)
  * @param tokenSets The token sets held in the session.
  * @param audience The audience of the token.
  * @param scope The scope asked for.
+ * @param bufferSeconds The `tokenRefreshBuffer`: a token that expires within this many seconds does not count as not expired.
  * @returns The index of the best match, or -1 when none matches.
  */
-export function findTokenSetIndex(tokenSets: TokenSet[], audience: string, scope: string | undefined): number {
-  const now = Date.now() / 1000;
+export function findTokenSetIndex(
+  tokenSets: TokenSet[],
+  audience: string,
+  scope: string | undefined,
+  bufferSeconds = 0
+): number {
+  // A token inside the buffer is about to be refreshed, so it does not count as valid: a token with more time left wins.
+  const now = Date.now() / 1000 + bufferSeconds;
   const rank = (tokenSet: TokenSet) => [
     tokenSet.expiresAt > now ? 0 : 1,
     tokenSet.scope ? 0 : 1,

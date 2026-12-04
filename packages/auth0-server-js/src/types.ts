@@ -138,6 +138,15 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    */
   customFetch?: typeof fetch;
   /**
+   * Seconds before `expiresAt` at which a cached access token counts as expired and is
+   * refreshed. Default `0` (served until it expires). Must be a finite number >= 0.
+   *
+   * Applies to the cached tokens served by `getAccessToken`, `getAccessTokenForConnection` and
+   * `anonymous.getAccessToken`. Use it so a token does not expire between being served and
+   * reaching the API (latency, clock skew).
+   */
+  tokenRefreshBuffer?: number;
+  /**
    * Optional time limit, in milliseconds, for each HTTP request the client makes to Auth0: discovery, token
    * endpoint and other API requests, the JWKS fetch used to verify logout tokens, and the Enterprise Connect
    * domain lookup.
@@ -834,6 +843,13 @@ export interface CompletePasswordlessResult {
 export interface AccessTokenForConnectionOptions {
   connection: string;
   loginHint?: string;
+  /**
+   * The session token exchanged for the connection's access token:
+   * - `urn:ietf:params:oauth:token-type:refresh_token` (default): the session refresh token.
+   * - `urn:ietf:params:oauth:token-type:access_token`: the session access token for the configured
+   *   audience. No refresh token is needed.
+   */
+  subjectTokenType?: 'urn:ietf:params:oauth:token-type:refresh_token' | 'urn:ietf:params:oauth:token-type:access_token';
 }
 
 /**
@@ -865,6 +881,14 @@ export interface GetAccessTokenOptions {
    * Has no effect when `scope` is not provided.
    */
   mergeScopes?: boolean;
+
+  /**
+   * When `true`, skip the cached token and exchange the refresh token, even if the
+   * cached token is still valid. Default `false`.
+   *
+   * Use it after an API rejects a token (revoked, permissions changed), or to pick up new claims.
+   */
+  refresh?: boolean;
 }
 
 /**
