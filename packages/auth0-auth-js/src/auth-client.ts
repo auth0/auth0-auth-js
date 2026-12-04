@@ -32,6 +32,7 @@ import { PasswordlessVerifyError } from './passwordless/errors.js';
 import { isE164PhoneNumber } from './passwordless/utils.js';
 import { DatabaseClient } from './database/database-client.js';
 import { AnonymousSessionClient } from './anonymous-session/anonymous-session-client.js';
+import { EmbeddedClient } from './embedded/embedded-client.js';
 import { createTelemetryFetch, getTelemetryConfig, type TelemetryConfig } from './telemetry.js';
 import { MAX_TIMER_MS, composeRequestFetch, createCapturingFetch, createTimeoutFetch } from './request-fetch.js';
 import {
@@ -439,6 +440,20 @@ export class AuthClient {
    * @category Anonymous Sessions
    */
   public anonymous: AnonymousSessionClient;
+  /**
+   * Sub-client for Embedded Authorize: sign users in with screens you build, while Auth0 decides
+   * the steps (`POST /e/authorize`).
+   *
+   * Use `authClient.embedded.authorize()` to start a flow, one method per step to continue it,
+   * and `authClient.embedded.getTokenByCode()` to exchange the final authorization code for
+   * tokens.
+   *
+   * Requires a first-party, confidential application with Embedded Authorize turned on, on a
+   * tenant where the feature is enabled.
+   *
+   * @category Embedded Authorization
+   */
+  public embedded: EmbeddedClient;
 
   /** @category Getting Started */
   constructor(options: AuthClientOptions) {
@@ -624,6 +639,42 @@ export class AuthClient {
       clientAssertionSigningAlg: this.#options.clientAssertionSigningAlg,
       useMtls: this.#options.useMtls,
       customFetch: this.#customFetch,
+    });
+
+    // `/e/authorize` start authenticates with the client secret (or mTLS), so the sub-client
+    // receives those and a flag for a client assertion key (to give a precise error). The final
+    // code exchange is a standard form-encoded grant, so it runs through `grantRequest` on the
+    // shared `openid-client` configuration, like the passwordless OTP exchange. It supports every
+    // client-authentication method, and `#discoverForRequest()` throws `MissingClientAuthError`
+    // for a client with no credentials.
+    this.embedded = new EmbeddedClient({
+      domain: this.#options.domain,
+      clientId: this.#options.clientId,
+      clientSecret: this.#options.clientSecret,
+      useMtls: this.#options.useMtls,
+      hasClientAssertion: Boolean(this.#options.clientAssertionSigningKey),
+      customFetch: this.#customFetch,
+      telemetryConfig: this.#telemetryConfig,
+      grantRequest: (async (grantType, params, requestOptions?: RequestOptions, capture?: boolean) => {
+        const { configuration } = await this.#discoverForRequest(requestOptions);
+
+        if (capture) {
+          // Per-invocation only — NEVER hoist to class field (concurrent calls would share capturedResponse).
+          const baseFetch = configuration[client.customFetch] as typeof fetch;
+          const capturingFetch = createCapturingFetch(baseFetch);
+          const captureConfig = await this.#createConfiguration(configuration.serverMetadata(), capturingFetch);
+          const tokenEndpointResponse = await client.genericGrantRequest(captureConfig, grantType, params);
+          const data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
+          const capturedResponse = capturingFetch.getCapturedResponse();
+          if (!capturedResponse) {
+            throw new MissingCapturedResponseError();
+          }
+          return { data, response: capturedResponse };
+        }
+
+        const tokenEndpointResponse = await client.genericGrantRequest(configuration, grantType, params);
+        return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
+      }) as GrantRequestFn,
     });
   }
 
@@ -1602,6 +1653,10 @@ export class AuthClient {
 
   /**
    * Retrieves a token by exchanging an authorization code.
+   *
+   * This finishes a redirect login. To finish an Embedded Authorize flow, use
+   * {@link EmbeddedClient.getTokenByCode} (`authClient.embedded.getTokenByCode`).
+   *
    * @param url The URL containing the authorization code.
    * @param options Options for exchanging the authorization code, containing the expected code verifier.
    * @param requestOptions Optional per-request options (signal, headers, customFetch).

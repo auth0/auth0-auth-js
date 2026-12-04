@@ -38,6 +38,7 @@ module.exports = {
     'Passwordless',
     'Database',
     'Anonymous Sessions',
+    'Embedded Authorization',
     'Errors',
     '*',
     'Other',
