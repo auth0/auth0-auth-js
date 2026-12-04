@@ -483,6 +483,55 @@ describe('ServerMfaClient', () => {
       expect(session!.tokenSets.find((ts) => ts.audience === 'https://step-up-api.example.com')).toBeDefined();
     });
 
+    test('should save the requested scope with the token, and replace it on a later verification for the same scope', async () => {
+      const client = createServerClient();
+      const scope = 'openid profile email offline_access read:orders';
+
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456', scope });
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456', scope });
+
+      const session = await client.getSession();
+      expect(session!.tokenSets).toHaveLength(1);
+      expect(session!.tokenSets[0]).toMatchObject({ scope: 'openid profile email', requestedScope: scope });
+    });
+
+    test('should merge the requested scope with the configured scope, as getAccessToken does', async () => {
+      const client = new ServerClient({
+        domain,
+        clientId,
+        clientSecret,
+        authorizationParams: { scope: 'openid profile email offline_access' },
+        transactionStore: new DefaultTransactionStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+        stateStore: new DefaultStateStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+      });
+
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456', scope: 'read:orders' });
+
+      const session = await client.getSession();
+      expect(session!.tokenSets[0]!.requestedScope).toBe('openid profile email offline_access read:orders');
+    });
+
+    test('should not send the requested scope to Auth0', async () => {
+      let capturedBody: FormData | undefined;
+      server.use(
+        http.post(`https://${domain}/custom/token`, async ({ request }) => {
+          capturedBody = await request.formData();
+          return HttpResponse.json({
+            access_token: 'mfa-access-token',
+            id_token: idToken,
+            token_type: 'Bearer',
+            expires_in: 86400,
+            scope: 'openid profile email',
+          });
+        })
+      );
+      const client = createServerClient();
+
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456', scope: 'openid read:orders' });
+
+      expect(capturedBody!.get('scope')).toBeNull();
+    });
+
     test('should include client_secret in token request', async () => {
       let capturedBody: FormData | undefined;
 

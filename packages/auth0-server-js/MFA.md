@@ -329,6 +329,21 @@ await serverClient.mfa.verify(
 );
 ```
 
+When the MFA step-up was triggered by `getAccessToken()`, pass the same `scope` you passed to that call. It is not sent to Auth0 (the `mfaToken` already carries the request). The SDK merges it with the configured scope, as `getAccessToken()` does, and saves it with the new token, so the next `getAccessToken()` for the same scope is served from the session instead of refreshing, even when Auth0 granted fewer scopes:
+
+```ts
+await serverClient.mfa.verify(
+  {
+    mfaToken,
+    factorType: 'otp',
+    otp: '123456',
+    audience: 'https://api.example.com',
+    scope: 'read:orders', // as in getAccessToken({ audience: 'https://api.example.com', scope: 'read:orders' })
+  },
+  storeOptions
+);
+```
+
 ## Complete Flow Examples
 
 ### Enrollment Flow

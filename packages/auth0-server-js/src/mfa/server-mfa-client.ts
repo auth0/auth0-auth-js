@@ -1,6 +1,6 @@
 import { updateStateData, applySessionExpiryAtLogin } from '../state/utils.js';
-import { audienceLabel, resolveAudienceOption } from '../utils.js';
-import type { ServerMfaClientOptions, MfaVerifyResponse } from './types.js';
+import { audienceLabel, mergeScopes, resolveAudienceOption } from '../utils.js';
+import type { ServerMfaClientOptions, MfaVerifyResponse, ServerMfaVerifyOptions } from './types.js';
 import type {
   ListAuthenticatorsOptions,
   AuthenticatorResponse,
@@ -8,7 +8,6 @@ import type {
   EnrollmentResponse,
   ChallengeOptions,
   ChallengeResponse,
-  MfaVerifyOptions,
   RequestOptions,
 } from '@auth0/auth0-auth-js';
 
@@ -95,7 +94,9 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * Exchanges the MFA token and verification code for access, ID, and refresh tokens,
    * then saves them into the user's session automatically.
    *
-   * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify
+   * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify. Pass the
+   *   `scope` of the `getAccessToken()` call that Auth0 answered with `mfa_required`, so the new token is found
+   *   again for it.
    * @param storeOptions - Optional options forwarded to the session store (and used to resolve the
    *   domain in resolver mode). Can be omitted when using the built-in stores in static mode; required
    *   if your custom store needs extra context (e.g. a request object) or you are in resolver mode.
@@ -103,7 +104,11 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * @returns The tokens returned by Auth0 after successful verification
    * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code)
    */
-  async verify(options: MfaVerifyOptions, storeOptions?: TStoreOptions, requestOptions?: RequestOptions): Promise<MfaVerifyResponse> {
+  async verify(
+    options: ServerMfaVerifyOptions,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<MfaVerifyResponse> {
     const domain = await this.#options.resolveDomain(storeOptions);
     const authClient = this.#options.getAuthClient(domain);
 
@@ -122,6 +127,7 @@ export class ServerMfaClient<TStoreOptions = unknown> {
     const updatedStateData = applySessionExpiryAtLogin(
       updateStateData(audience, existingStateData, tokenResponse, {
         domain,
+        requestedScope: options.scope ? mergeScopes(this.#options.defaultScope, options.scope) : undefined,
       }),
       tokenResponse.claims
     );
