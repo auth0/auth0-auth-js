@@ -155,6 +155,9 @@ export function createCapturingFetch(baseFetch: typeof fetch): CapturingFetch {
     input: RequestInfo | URL,
     init?: RequestInit
   ): Promise<Response> => {
+    // Cleared before each request, so a request that fails without a response (a retry after `use_dpop_nonce`, for
+    // one) never leaves the response of an earlier attempt to be read as its own.
+    capturedResponse = undefined;
     const response = await baseFetch(input, init);
     // clone() gives caller a fresh body; openid-client consumes the original.
     capturedResponse = response.clone();

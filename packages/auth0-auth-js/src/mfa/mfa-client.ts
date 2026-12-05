@@ -25,7 +25,7 @@ import { MissingCapturedResponseError, toOAuth2Error } from '../errors.js';
 import { transformAuthenticatorResponse, transformEnrollmentResponse, transformChallengeResponse } from './utils.js';
 import { TokenResponse, type RequestOptions, type ApiResponse, type FullResponseOption } from '../types.js';
 import { composeRequestFetch, createCapturingFetch } from '../request-fetch.js';
-import { filterSensitiveHeaders, attachHttpMetadata } from '../utils.js';
+import { filterSensitiveHeaders, attachHttpMetadata, withDPoPNonceRetry } from '../utils.js';
 import { getTelemetryConfig, type TelemetryConfig } from '../telemetry.js';
 
 const GRANT_TYPE_MAP = {
@@ -68,6 +68,21 @@ export class MfaClient {
    */
   #fetchFor(requestOptions?: RequestOptions): typeof fetch {
     return composeRequestFetch(this.#customFetch, requestOptions, this.#telemetryConfig);
+  }
+
+  /**
+   * Builds the DPoP option to pass into the `openid-client` MFA-verify grant when
+   * the caller supplied a key pair (RFC 9449). Returns `{}` for the bearer-token
+   * case. The handle must bind to the SAME configuration performing the request.
+   */
+  #dpopOption(
+    configuration: client.Configuration,
+    requestOptions?: RequestOptions
+  ): { DPoP?: client.DPoPHandle } {
+    if (!requestOptions?.dpopKeyPair) {
+      return {};
+    }
+    return { DPoP: client.getDPoPHandle(configuration, requestOptions.dpopKeyPair) };
   }
 
   /**
@@ -446,10 +461,9 @@ export class MfaClient {
       const capturingFetch = createCapturingFetch(baseFetch);           // per-invocation only
       const captureConfiguration = await this.#createCaptureConfiguration(capturingFetch);
       try {
-        const tokenEndpointResponse = await client.genericGrantRequest(
-          captureConfiguration,
-          GRANT_TYPE_MAP[options.factorType],
-          params
+        const tokenEndpointResponse = await withDPoPNonceRetry(
+          this.#dpopOption(captureConfiguration, requestOptions),
+          (dpop) => client.genericGrantRequest(captureConfiguration, GRANT_TYPE_MAP[options.factorType], params, dpop)
         );
         const tokenResponse = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
 
@@ -482,10 +496,8 @@ export class MfaClient {
 
     const configuration = await this.#getConfiguration(requestOptions);
     try {
-      const tokenEndpointResponse = await client.genericGrantRequest(
-        configuration,
-        GRANT_TYPE_MAP[options.factorType],
-        params
+      const tokenEndpointResponse = await withDPoPNonceRetry(this.#dpopOption(configuration, requestOptions), (dpop) =>
+        client.genericGrantRequest(configuration, GRANT_TYPE_MAP[options.factorType], params, dpop)
       );
 
       const tokenResponse = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);

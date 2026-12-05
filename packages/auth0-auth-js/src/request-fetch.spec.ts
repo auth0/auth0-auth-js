@@ -53,6 +53,23 @@ describe('createCapturingFetch', () => {
       expect(cf2.getCapturedResponse()).toBeUndefined();
     });
 
+    it('drops the earlier response when a later request fails without a response', async () => {
+      let calls = 0;
+      const cf = createCapturingFetch((async () => {
+        calls += 1;
+        if (calls === 2) {
+          throw new TypeError('network down');
+        }
+        return new Response('{}', { status: 400 });
+      }) as typeof fetch);
+
+      await cf('https://auth0.local/custom/token', { method: 'POST' });
+      expect(cf.getCapturedResponse()?.status).toBe(400);
+
+      await expect(cf('https://auth0.local/custom/token', { method: 'POST' })).rejects.toThrow('network down');
+      expect(cf.getCapturedResponse()).toBeUndefined();
+    });
+
     it('getCapturedResponse returns undefined before first call', () => {
       const cf = createCapturingFetch(fetch);
       expect(cf.getCapturedResponse()).toBeUndefined();
