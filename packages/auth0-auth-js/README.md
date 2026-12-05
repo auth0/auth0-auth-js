@@ -5,6 +5,7 @@ It contains methods to build Authorization URLs and Logout URLs, implement Backc
 
 ![Release](https://img.shields.io/npm/v/@auth0/auth0-auth-js)
 ![Downloads](https://img.shields.io/npm/dw/@auth0/auth0-auth-js)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/auth0/auth0-auth-js)
 [![License](https://img.shields.io/:license-mit-blue.svg?style=flat)](https://opensource.org/licenses/MIT)
 
 📚 [Documentation](#documentation) - 🚀 [Getting Started](#getting-started) - 💬 [Feedback](#feedback)
@@ -41,6 +42,10 @@ const authClient = new AuthClient({
 
 The `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, and `AUTH0_CLIENT_SECRET` can be obtained from the [Auth0 Dashboard](https://manage.auth0.com) once you've created an application.
 
+`domain` can also be an issuer URL with a path, such as `https://myorg.okta.com/oauth2/default`. It is trimmed, and must not contain a query, a fragment, credentials or `/.well-known/` (pass the issuer, not its metadata URL). For local development and tests against a mock server over `http`, set `allowInsecureRequests: true`; do not enable it in production. See [Configuring an issuer URL and local development over http](./examples/configuration.md#configuring-an-issuer-url-and-local-development-over-http).
+
+To put a time limit on each HTTP request the client makes to Auth0, set `httpTimeout` in milliseconds. It is not set by default. See [Configuring a request time limit](./examples/configuration.md#configuring-a-request-time-limit).
+
 ### 3. Build the Authorization URL
 
 Build the URL to redirect the user-agent to to request authorization at Auth0.
@@ -74,7 +79,7 @@ const { authorizationUrl, codeVerifier } = await authClient.buildAuthorizationUr
 Build the URL to redirect the user-agent to to request logout at Auth0.
 
 ```ts
-const logoutUrl = authClient.buildLogoutUrl({
+const logoutUrl = await authClient.buildLogoutUrl({
   returnTo: '<AUTH0_LOGOUT_RETURN_URL>',
 });
 ```
@@ -83,6 +88,15 @@ const logoutUrl = authClient.buildLogoutUrl({
 > You will need to register the `AUTH0_LOGOUT_RETURN_URL` in your Auth0 Application as an **Allowed Logout URL** via the [Auth0 Dashboard](https://manage.auth0.com).
 
 The `AUTH0_LOGOUT_RETURN_URL` is needed to tell Auth0 what URL to redirect back to after successfully logging out, e.g. `http://localhost:3000`.
+
+`buildLogoutUrl` also accepts these optional fields:
+
+- `federated`: also log the user out of the upstream identity provider.
+- `idTokenHint` or `logoutHint`: the user's ID token, or the `sid` of their Auth0 session. When RP-Initiated Logout is enabled for your tenant, Auth0 asks the user to confirm a logout that carries neither, and ends the session without asking when it carries one. `/v2/logout`, and tenants that turned the prompt off, never ask, so leaving the hint out does not protect a `GET` logout route there. Either way, make sure only the user can trigger your logout route.
+- `state`: an opaque value Auth0 sends back to `returnTo` after logout.
+- `strategy`: which logout endpoint to use, `'auto'` (default), `'oidc'` or `'v2'`.
+
+`/v2/logout` doesn't take `idTokenHint`, `logoutHint` or `state`, so they're left out of that URL. Read more in [Skipping the logout confirmation prompt](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#skipping-the-logout-confirmation-prompt) and [Choosing the logout endpoint](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#choosing-the-logout-endpoint).
 
 ### 5. Token Exchange
 
@@ -140,6 +154,8 @@ if (!tokenIsValid) {
 > **Security Note**: Never include PII, secrets, or sensitive data in the `extra` parameter.
 > These values may be logged by Auth0 or intermediary systems. Use `extra` only for
 > non-sensitive metadata like device IDs, session identifiers, or request context.
+
+Token types are URIs (RFC 8693): `subjectTokenType`, and `actorTokenType` when you send an `actorToken`, must be absolute URIs such as `urn:example:custom-token` or `https://example.com/custom-token`. Each one throws a `TokenExchangeError` before any request, discovery included, when it is blank or not an absolute URI (a scheme, a colon, no whitespace, and parseable as a URL). This is a format check only; Auth0 applies its own rules. So does an `actorToken` that is not a string. `actorTokenType` is required with `actorToken` and is only sent together with it. The response's `expiresIn` is the `expires_in` the server sent, in seconds.
 
 #### Token Vault Example
 
@@ -207,13 +223,16 @@ The SDK supports Resource Owner Password Grant (ROPG) for scenarios where users 
 const tokenResponse = await authClient.getTokenByPassword({
   username: 'user@example.com',
   password: 'password123',
-  realm: 'Username-Password-Authentication', // Optional: database connection name
+  realm: 'Username-Password-Authentication', // Optional: database connection name (uses the password-realm grant)
   audience: 'https://api.example.com',        // Optional: API identifier
   scope: 'openid profile email',              // Optional: requested scopes
 });
 
 console.log('Access token:', tokenResponse.accessToken);
 ```
+
+> [!NOTE]
+> When `realm` is set, the SDK uses the `http://auth0.com/oauth/grant-type/password-realm` grant type, which your application must have enabled. Without `realm`, the `password` grant type is used and Auth0 authenticates against your tenant's default directory.
 
 For server-side applications, you can pass the end-user's IP address for brute-force protection:
 

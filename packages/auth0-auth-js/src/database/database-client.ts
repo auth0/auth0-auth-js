@@ -9,6 +9,11 @@ import { composeRequestFetch } from '../request-fetch.js';
 import { getTelemetryConfig, type TelemetryConfig } from '../telemetry.js';
 import { filterSensitiveHeaders } from '../utils.js';
 
+/**
+ * Sub-client for database connections: sign up users and send change-password emails.
+ *
+ * @category Sub-clients
+ */
 export class DatabaseClient {
   #baseUrl: string;
   #clientId: string;
@@ -17,7 +22,7 @@ export class DatabaseClient {
 
   /** @internal */
   constructor(options: DatabaseClientOptions) {
-    this.#baseUrl = `https://${options.domain}`;
+    this.#baseUrl = options.baseUrl ?? `https://${options.domain}`;
     this.#clientId = options.clientId;
     this.#customFetch = options.customFetch ?? ((...args) => fetch(...args));
     this.#telemetryConfig = options.telemetryConfig ?? getTelemetryConfig();

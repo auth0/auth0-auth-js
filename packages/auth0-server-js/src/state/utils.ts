@@ -1,4 +1,4 @@
-import type { AccessTokenForConnectionOptions, StateData } from '../types.js';
+import type { AccessTokenForConnectionOptions, ConnectionTokenSet, StateData } from '../types.js';
 import { TokenResponse } from '@auth0/auth0-auth-js';
 import { SessionExpiredError } from '../errors.js';
 
@@ -68,7 +68,7 @@ export function isSessionExpiryReached(sessionExpiresAt: number | undefined, now
  * @param response The response from the token endpoint
  * @returns Updated token set object
  */
-const createUpdatedTokenSet = (audience: string, response: TokenResponse) => ({
+export const createUpdatedTokenSet = (audience: string, response: TokenResponse) => ({
   audience,
   accessToken: response.accessToken,
   scope: response.scope,
@@ -84,7 +84,7 @@ const createUpdatedTokenSet = (audience: string, response: TokenResponse) => ({
  * trusted when it is a plausible Unix-seconds value; an absent or malformed `iat` (e.g.
  * milliseconds) falls back to now, so a bad `iat` cannot itself manufacture a false lockout.
  *
- * This is enforced at the login sites (interactive login, backchannel login, MFA verify) rather
+ * This is enforced at the login sites (interactive login, backchannel login, MFA verify, passkey login) rather
  * than inside {@link updateStateData}, so the ceiling is only ever derived from a genuine
  * authentication event — never re-derived from a refresh-token response.
  *
@@ -105,9 +105,32 @@ export function isSessionExpiryInPast(sessionExpiresAt: number | undefined, issu
 }
 
 /**
+ * Reads the IPSIE `session_expiry` ceiling of a login and rejects the login when the ceiling is
+ * already in the past (see {@link isSessionExpiryInPast}).
+ *
+ * Shared by {@link applySessionExpiryAtLogin} and the Enterprise Connect login, which saves no
+ * session but must not hand an already-expired login to the application either.
+ *
+ * @param claims The decoded ID token claims from the authentication response.
+ * @returns The ceiling in Unix seconds, or undefined when absent/invalid.
+ * @throws {SessionExpiredError} When the ceiling is at or before the issued-at time.
+ */
+export function checkSessionExpiryAtLogin(claims: TokenResponse['claims']): number | undefined {
+  const sessionExpiresAt = extractSessionExpiry(claims);
+
+  if (isSessionExpiryInPast(sessionExpiresAt, claims?.iat)) {
+    throw new SessionExpiredError(
+      'The upstream identity provider session_expiry is at or before the issued-at time; refusing to create an already-expired session.'
+    );
+  }
+
+  return sessionExpiresAt;
+}
+
+/**
  * Stamps the IPSIE `session_expiry` ceiling onto freshly-built login state.
  *
- * Call this ONLY at the login sites (interactive login, backchannel login, MFA verify) — i.e.
+ * Call this ONLY at the login sites (interactive login, backchannel login, MFA verify, passkey login) — i.e.
  * with the state produced by {@link updateStateData} from a genuine authentication response.
  * It must NOT be called on the refresh path: the ceiling is write-once per authentication and
  * preserved unchanged across refreshes (see {@link updateStateData}).
@@ -127,15 +150,7 @@ export function isSessionExpiryInPast(sessionExpiresAt: number | undefined, issu
  * @throws {SessionExpiredError} When the ceiling is at or before the issued-at time.
  */
 export function applySessionExpiryAtLogin(stateData: StateData, claims: TokenResponse['claims']): StateData {
-  const sessionExpiresAt = extractSessionExpiry(claims);
-
-  if (isSessionExpiryInPast(sessionExpiresAt, claims?.iat)) {
-    throw new SessionExpiredError(
-      'The upstream identity provider session_expiry is at or before the issued-at time; refusing to create an already-expired session.'
-    );
-  }
-
-  return { ...stateData, sessionExpiresAt };
+  return { ...stateData, sessionExpiresAt: checkSessionExpiryAtLogin(claims) };
 }
 
 /**
@@ -182,7 +197,7 @@ export function updateStateData(
         );
 
     // The `session_expiry` ceiling is intentionally NOT derived here. It is stamped once at the
-    // login sites (interactive login, backchannel login, MFA verify) and preserved across every
+    // login sites (interactive login, backchannel login, MFA verify, passkey login) and preserved across every
     // refresh via the `...stateData` spread below. A refresh-token grant must never overwrite the
     // ceiling — even when a Post-Login Action stamps `session_expiry` on the refreshed ID token —
     // because that would let the session outlive the bound asserted at the original login.
@@ -209,33 +224,41 @@ export function updateStateData(
   }
 }
 
+/**
+ * Whether a cached connection token set belongs to the requested connection account. "No hint" is
+ * its own key, not a wildcard: a call without `loginHint` matches only entries without one, so it
+ * never returns, or overwrites, the token of an account selected by a hint. Sessions written before
+ * hints existed have none, so unhinted calls still match them.
+ */
+export function matchesConnectionTokenSet(tokenSet: ConnectionTokenSet, options: AccessTokenForConnectionOptions) {
+  return (
+    tokenSet.connection === options.connection &&
+    (options.loginHint ? tokenSet.loginHint === options.loginHint : !tokenSet.loginHint)
+  );
+}
+
 export function updateStateDataForConnectionTokenSet(
   options: AccessTokenForConnectionOptions,
   stateData: StateData,
   tokenEndpointResponse: TokenResponse
 ) {
-  stateData.connectionTokenSets = stateData.connectionTokenSets || [];
+  const existing = stateData.connectionTokenSets ?? [];
+  const index = existing.findIndex((tokenSet) => matchesConnectionTokenSet(tokenSet, options));
 
-  const isNewTokenSet = !stateData.connectionTokenSets.some(
-    (tokenSet) =>
-      tokenSet.connection === options.connection && (!options.loginHint || tokenSet.loginHint === options.loginHint)
-  );
-
-  const connectionTokenSet = {
+  const connectionTokenSet: ConnectionTokenSet = {
     connection: options.connection,
-    loginHint: options.loginHint,
+    ...(options.loginHint && { loginHint: options.loginHint }),
     accessToken: tokenEndpointResponse.accessToken,
     scope: tokenEndpointResponse.scope,
     expiresAt: tokenEndpointResponse.expiresAt,
   };
 
-  const connectionTokenSets = isNewTokenSet
-    ? [...stateData.connectionTokenSets, connectionTokenSet]
-    : stateData.connectionTokenSets.map((tokenSet) =>
-        tokenSet.connection === options.connection && (!options.loginHint || tokenSet.loginHint === options.loginHint)
-          ? connectionTokenSet
-          : tokenSet
-      );
+  // Only the matched entry is replaced; replacing every entry of the connection would collapse
+  // distinct accounts into one.
+  const connectionTokenSets =
+    index === -1
+      ? [...existing, connectionTokenSet]
+      : existing.map((tokenSet, i) => (i === index ? connectionTokenSet : tokenSet));
 
   return {
     ...stateData,
