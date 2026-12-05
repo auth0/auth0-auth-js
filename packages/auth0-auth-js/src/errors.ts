@@ -131,6 +131,139 @@ export function toOAuth2Error(e: unknown): OAuth2Error {
 }
 
 /**
+ * Like {@link toOAuth2Error}, but also recovers what a non-conforming error reply carries.
+ *
+ * When the token endpoint answers with a status that is not 4xx, or a 4xx whose content type is not
+ * JSON, `oauth4webapi` rejects before it reads the body, and `openid-client` rewraps the failure as a
+ * `ClientError` whose `cause` is the raw `Response`. {@link toOAuth2Error} then yields an empty
+ * `error`. This reads `{ error, error_description }` from a clone of that body, and the HTTP status
+ * and headers from the response, so an Auth0 error such as `access_denied` (an Action that denies a
+ * request) and a gateway 429 are not lost. For an `mfa_required` body it also lifts `mfa_token` and
+ * `mfa_requirements`, as {@link toOAuth2Error} does for a reply it could read.
+ *
+ * Only fills what {@link toOAuth2Error} left empty, so errors it already read are returned unchanged.
+ * Never throws: a body that is missing, already consumed, not JSON or without a string `error` leaves
+ * the result as {@link toOAuth2Error} returned it.
+ *
+ * @internal
+ */
+export async function toOAuth2ErrorAsync(e: unknown): Promise<OAuth2Error> {
+  const base = toOAuth2Error(e);
+  const response = typeof e === 'object' && e !== null ? (e as { cause?: unknown }).cause : undefined;
+  if (!(response instanceof Response)) {
+    return base;
+  }
+
+  if (base.statusCode === undefined) {
+    base.statusCode = response.status;
+  }
+  if (base.headers === undefined) {
+    try {
+      const headers = new Headers(response.headers);
+      headers.delete('set-cookie');
+      base.headers = headers;
+    } catch {
+      // leave the headers unset
+    }
+  }
+
+  if (base.error === '' && !response.bodyUsed) {
+    try {
+      const parsed: unknown = JSON.parse(await response.clone().text());
+      if (typeof parsed === 'object' && parsed !== null) {
+        const { error, error_description, mfa_token, mfa_requirements } = parsed as {
+          error?: unknown;
+          error_description?: unknown;
+          mfa_token?: unknown;
+          mfa_requirements?: unknown;
+        };
+        if (typeof error === 'string' && error !== '') {
+          base.error = error;
+          base.error_description = typeof error_description === 'string' ? error_description : '';
+          // Same lift as `toOAuth2Error` does for an `mfa_required` reply it could read, so
+          // `isMfaRequiredError` can narrow the error and the caller can continue with the MFA APIs.
+          if (error === 'mfa_required') {
+            base.mfa_token = typeof mfa_token === 'string' ? mfa_token : undefined;
+            if (typeof mfa_requirements === 'object' && mfa_requirements !== null) {
+              base.mfa_requirements = mfa_requirements as OAuth2Error['mfa_requirements'];
+            }
+          }
+        }
+      }
+    } catch {
+      // not JSON, or the body could not be read: keep the empty error
+    }
+  }
+
+  return base;
+}
+
+/**
+ * Why a token request failed before or around the HTTP exchange, when it is not an error reply from Auth0.
+ *
+ * - `discovery`: the OIDC discovery document could not be fetched or read.
+ * - `mtls_endpoint_aliases_missing`: `useMtls` is set but the tenant advertises no `mtls_endpoint_aliases.token_endpoint`.
+ * - `claim_mismatch`: the ID token's `iss` or `aud` is not the expected value (the claim is in `claim`).
+ * - `network`: the request did not complete (connection failure, timeout, abort).
+ *
+ * @category Errors
+ */
+export type TokenFailureReason = 'discovery' | 'mtls_endpoint_aliases_missing' | 'claim_mismatch' | 'network';
+
+/**
+ * The classified reason of a token request failure, and the claim for `claim_mismatch`.
+ *
+ * @category Errors
+ */
+export interface TokenFailureDetails {
+  reason: TokenFailureReason;
+  /** The name of the ID token claim that did not match, for `claim_mismatch` (for example `iss` or `aud`). */
+  claim?: string;
+}
+
+const taggedTokenFailures = new WeakMap<object, TokenFailureReason>();
+
+/**
+ * Marks a thrown value with the reason it failed, without changing it. Used where the reason is known
+ * from the place that failed (for example discovery) and cannot be read from the error itself.
+ * @internal
+ */
+export function tagTokenFailure(e: unknown, reason: TokenFailureReason): void {
+  if (typeof e === 'object' && e !== null) {
+    taggedTokenFailures.set(e, reason);
+  }
+}
+
+/**
+ * Classifies a failure of a token request that is not an error reply from Auth0, so callers can tell
+ * these apart without matching message text. Returns `undefined` when the failure is none of them.
+ * @internal
+ */
+export function classifyTokenFailure(e: unknown): TokenFailureDetails | undefined {
+  if (typeof e !== 'object' || e === null) {
+    return undefined;
+  }
+  if (e instanceof NotSupportedError && e.code === NotSupportedErrorCode.MTLS_ENDPOINT_ALIASES_MISSING) {
+    return { reason: 'mtls_endpoint_aliases_missing' };
+  }
+  const tagged = taggedTokenFailures.get(e);
+  if (tagged) {
+    return { reason: tagged };
+  }
+  const err = e as { code?: unknown; cause?: unknown };
+  if (err.code === 'OAUTH_JWT_CLAIM_COMPARISON_FAILED') {
+    // openid-client wraps the oauth4webapi error, which holds the claim name in its own `cause`.
+    const inner = err.cause as { claim?: unknown; cause?: { claim?: unknown } } | undefined;
+    const claim = inner?.cause?.claim ?? inner?.claim;
+    return typeof claim === 'string' ? { reason: 'claim_mismatch', claim } : { reason: 'claim_mismatch' };
+  }
+  if (e instanceof TypeError || err.code === 'OAUTH_TIMEOUT' || err.code === 'OAUTH_ABORT') {
+    return { reason: 'network' };
+  }
+  return undefined;
+}
+
+/**
  * Error codes used for {@link NotSupportedError}
  *
  * @category Errors

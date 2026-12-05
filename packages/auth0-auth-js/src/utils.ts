@@ -31,7 +31,8 @@ export function filterSensitiveHeaders(source: Headers): Headers {
  * not a stale captured response from a previous poll.
  *
  * Falls back to the `captured` response argument when the error carries no `.response`
- * (e.g. a network-layer rejection before any HTTP exchange).
+ * (e.g. a network-layer rejection before any HTTP exchange), and then to a `Response` held in
+ * the error's `cause` (openid-client keeps it there when the error body is not a JSON error).
  *
  * Safe to call inside a catch block: all header operations are guarded by
  * `filterSensitiveHeaders`, which never throws.
@@ -44,7 +45,10 @@ export function attachHttpMetadata(
   captured?: Response
 ): void {
   const errObj = typeof e === 'object' && e !== null ? (e as Record<string, unknown>) : undefined;
-  const res: Response | undefined = (errObj?.response as Response | undefined) ?? captured;
+  // openid-client puts the raw `Response` in `cause` when the error body is not a JSON error
+  // (a 5xx, or a 4xx with another content type), so read it from there as a last resort.
+  const causeResponse = errObj?.cause instanceof Response ? errObj.cause : undefined;
+  const res: Response | undefined = (errObj?.response as Response | undefined) ?? captured ?? causeResponse;
   const status: number | undefined =
     typeof errObj?.status === 'number' ? (errObj.status as number) : res?.status;
   if (typeof status === 'number') err.statusCode = status;

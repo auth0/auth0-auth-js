@@ -273,3 +273,10 @@ try {
   }
 }
 ```
+
+When the failure is not an error reply from Auth0, `error.reason` says why (`'discovery'`, `'mtls_endpoint_aliases_missing'`,
+`'claim_mismatch'` with `error.claim`, or `'network'`). See [Failures that are not an error reply from Auth0](./http-requests-and-responses.md#failures-that-are-not-an-error-reply-from-auth0).
+
+`PasswordlessStartError` and `PasswordlessChallengeError` set `error.reason` to `'network'` when the request does not complete.
+A phone number that is not in E.164 format is refused before any request and has no `reason`; use `reason`, not
+`statusCode === 0`, to tell the two apart.

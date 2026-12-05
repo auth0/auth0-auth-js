@@ -201,6 +201,26 @@ const limitedFetch = config.httpTimeout === undefined ? fetch : createTimeoutFet
 
 `createTimeoutFetch` throws a `TypeError` if the limit is not valid.
 
+### Configuring the clock options
+
+`openid-client` checks the `iat` and `exp` claims of the ID tokens in token responses against this server's clock, with
+no offset and a tolerance of 30 seconds. If your server's clock differs from Auth0's, set `clockSkew` (in seconds, positive
+when your clock is behind) or `clockTolerance` (in seconds) so a token that is valid is not refused near its time limits:
+
+```ts
+const authClient = new AuthClient({
+  domain: '<AUTH0_DOMAIN>',
+  clientId: '<AUTH0_CLIENT_ID>',
+  clientSecret: '<AUTH0_CLIENT_SECRET>',
+  clockSkew: 5, // this server's clock is 5 seconds behind
+  clockTolerance: 60,
+});
+```
+
+Both apply to every token request of the client. When they are not set, `openid-client` keeps its own defaults.
+`clockSkew` must be a finite number and `clockTolerance` a finite, non-negative number, otherwise the constructor throws a
+`TypeError`.
+
 ### Configuring discovery cache
 
 The SDK caches Auth0 OIDC discovery metadata in memory to avoid calling

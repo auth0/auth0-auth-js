@@ -5,7 +5,7 @@ import {
   type PasswordlessApiErrorResponse,
   type ChallengeApiErrorResponse,
 } from './errors.js';
-import { toOAuth2Error, MissingCapturedResponseError } from '../errors.js';
+import { toOAuth2Error, toOAuth2ErrorAsync, classifyTokenFailure, MissingCapturedResponseError } from '../errors.js';
 import type { TokenResponse, RequestOptions, ApiResponse, FullResponseOption } from '../types.js';
 import { composeRequestFetch } from '../request-fetch.js';
 import { getTelemetryConfig, type TelemetryConfig } from '../telemetry.js';
@@ -278,7 +278,7 @@ export class PasswordlessClient {
         body: JSON.stringify(finalBody),
       });
     } catch {
-      throw new PasswordlessStartError(`${failureMessage}: a network error occurred.`);
+      throw new PasswordlessStartError(`${failureMessage}: a network error occurred.`, undefined, 'network');
     }
 
     if (response.ok) {
@@ -351,7 +351,9 @@ export class PasswordlessClient {
         'challenge error: a network error occurred.',
         0,
         undefined,
-        undefined
+        undefined,
+        undefined,
+        'network'
       );
     }
 
@@ -480,7 +482,11 @@ export class PasswordlessClient {
       if (e instanceof MissingCapturedResponseError) throw e;
       // `toOAuth2Error` lifts `mfa_token` / `mfa_requirements` from the nested
       // openid-client `cause` so `isMfaRequiredError` can detect an MFA requirement.
-      const err = new PasswordlessDbGetTokenError('There was an error while trying to request a token.', toOAuth2Error(e));
+      const err = new PasswordlessDbGetTokenError(
+        'There was an error while trying to request a token.',
+        await toOAuth2ErrorAsync(e),
+        classifyTokenFailure(e)
+      );
       // The grantRequest closure reads HTTP metadata from the oauth4webapi error's own
       // `.response` field via attachHttpMetadata (Set-Cookie already stripped) and
       // annotates the raw thrown value with _statusCode/_headers so we can surface it
