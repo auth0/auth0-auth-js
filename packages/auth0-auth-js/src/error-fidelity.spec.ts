@@ -1,0 +1,613 @@
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
+import { setupServer } from 'msw/node';
+import { http, HttpResponse } from 'msw';
+import { AuthClient } from './auth-client.js';
+import {
+  NotSupportedError,
+  NotSupportedErrorCode,
+  classifyTokenFailure,
+  isMfaRequiredError,
+  tagTokenFailure,
+  toOAuth2ErrorAsync,
+} from './errors.js';
+import { PasskeyGetTokenError } from './passkey/errors.js';
+import {
+  PasswordlessChallengeError,
+  PasswordlessDbGetTokenError,
+  PasswordlessStartError,
+} from './passwordless/errors.js';
+import { generateToken, jwks } from './test-utils/tokens.js';
+
+const domain = 'fidelity.auth0.local';
+const DOWN_DOMAIN = 'down.auth0.local';
+const clientId = '<client_id>';
+const clientSecret = '<client_secret>';
+
+const openIdConfiguration = (withMtlsAlias = false) => ({
+  issuer: `https://${domain}/`,
+  authorization_endpoint: `https://${domain}/authorize`,
+  token_endpoint: `https://${domain}/oauth/token`,
+  userinfo_endpoint: `https://${domain}/userinfo`,
+  jwks_uri: `https://${domain}/.well-known/jwks.json`,
+  ...(withMtlsAlias && {
+    mtls_endpoint_aliases: { token_endpoint: `https://mtls.${domain}/oauth/token` },
+  }),
+});
+
+const server = setupServer(
+  http.get(`https://${domain}/.well-known/openid-configuration`, () => HttpResponse.json(openIdConfiguration())),
+  http.get(`https://${domain}/.well-known/jwks.json`, () => HttpResponse.json({ keys: jwks }))
+);
+
+beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
+
+const tokenEndpoint = `https://${domain}/oauth/token`;
+const authJsonError = { error: 'access_denied', error_description: 'Denied by an Action' };
+
+const credential = {
+  id: 'cred-id',
+  rawId: 'cred-raw-id',
+  type: 'public-key',
+  response: { clientDataJSON: 'a', authenticatorData: 'b', signature: 'c' },
+  clientExtensionResults: {},
+};
+
+const newClient = (extra: Partial<ConstructorParameters<typeof AuthClient>[0]> = {}) =>
+  new AuthClient({ domain, clientId, clientSecret, ...extra });
+
+const catchError = async <T = unknown>(promise: Promise<unknown>): Promise<T> => {
+  try {
+    await promise;
+  } catch (e) {
+    return e as T;
+  }
+  throw new Error('Expected the call to reject');
+};
+
+describe('toOAuth2ErrorAsync', () => {
+  const withResponse = (response: Response) => {
+    const err = new Error('unexpected HTTP response status code') as Error & { cause?: unknown };
+    err.cause = response;
+    return err;
+  };
+
+  test('reads the Auth0 error from a 5xx JSON body', async () => {
+    const result = await toOAuth2ErrorAsync(
+      withResponse(Response.json(authJsonError, { status: 503, headers: { 'retry-after': '5' } }))
+    );
+
+    expect(result.error).toBe('access_denied');
+    expect(result.error_description).toBe('Denied by an Action');
+    expect(result.statusCode).toBe(503);
+    expect(result.headers?.get('retry-after')).toBe('5');
+  });
+
+  test('reads the Auth0 error from a 4xx whose content type is not JSON', async () => {
+    const result = await toOAuth2ErrorAsync(
+      withResponse(new Response(JSON.stringify(authJsonError), { status: 400, headers: { 'content-type': 'text/plain' } }))
+    );
+
+    expect(result.error).toBe('access_denied');
+    expect(result.statusCode).toBe(400);
+  });
+
+  test('lifts mfa_token and mfa_requirements from an mfa_required body', async () => {
+    const result = await toOAuth2ErrorAsync(
+      withResponse(
+        new Response(
+          JSON.stringify({
+            error: 'mfa_required',
+            error_description: 'Multifactor authentication required',
+            mfa_token: 'mfa-tok',
+            mfa_requirements: { challenge: [{ type: 'otp' }] },
+          }),
+          { status: 403, headers: { 'content-type': 'text/plain' } }
+        )
+      )
+    );
+
+    expect(result).toMatchObject({
+      error: 'mfa_required',
+      mfa_token: 'mfa-tok',
+      mfa_requirements: { challenge: [{ type: 'otp' }] },
+    });
+  });
+
+  test('does not lift MFA fields from a body that is not mfa_required', async () => {
+    const result = await toOAuth2ErrorAsync(
+      withResponse(Response.json({ error: 'access_denied', mfa_token: 'nope' }, { status: 500 }))
+    );
+
+    expect(result.mfa_token).toBeUndefined();
+  });
+
+  test('keeps the error empty, and fills the status, when the body is not an Auth0 error', async () => {
+    for (const body of ['Too Many Requests', '', '{"message":"nope"}', '[1,2]', '{"error":42}']) {
+      const result = await toOAuth2ErrorAsync(withResponse(new Response(body, { status: 429 })));
+
+      expect(result.error).toBe('');
+      expect(result.error_description).toBe('');
+      expect(result.statusCode).toBe(429);
+    }
+  });
+
+  test('does not read a body that was already consumed', async () => {
+    const response = new Response(JSON.stringify(authJsonError), { status: 500 });
+    await response.text();
+
+    const result = await toOAuth2ErrorAsync(withResponse(response));
+
+    expect(result.error).toBe('');
+    expect(result.statusCode).toBe(500);
+  });
+
+  test('leaves the response body readable for the caller', async () => {
+    const response = new Response(JSON.stringify(authJsonError), { status: 500 });
+
+    await toOAuth2ErrorAsync(withResponse(response));
+
+    expect(response.bodyUsed).toBe(false);
+  });
+
+  test('does not overwrite an error that toOAuth2Error already read', async () => {
+    const err = Object.assign(new Error('boom'), {
+      error: 'invalid_grant',
+      error_description: 'expired',
+      status: 403,
+      cause: Response.json(authJsonError, { status: 500 }),
+    });
+
+    const result = await toOAuth2ErrorAsync(err);
+
+    expect(result.error).toBe('invalid_grant');
+    expect(result.error_description).toBe('expired');
+    expect(result.statusCode).toBe(403);
+  });
+
+  test('does not copy set-cookie onto the result', async () => {
+    const result = await toOAuth2ErrorAsync(
+      withResponse(Response.json(authJsonError, { status: 500, headers: { 'set-cookie': 'sid=secret', 'x-id': '1' } }))
+    );
+
+    expect(result.headers?.has('set-cookie')).toBe(false);
+    expect(result.headers?.get('x-id')).toBe('1');
+  });
+
+  test('behaves like toOAuth2Error when the cause is not a Response', async () => {
+    expect(await toOAuth2ErrorAsync(new Error('plain'))).toMatchObject({ error: '', message: 'plain' });
+    expect(await toOAuth2ErrorAsync('text')).toEqual({ error: 'unknown_error', error_description: 'text' });
+    expect(await toOAuth2ErrorAsync(null)).toEqual({ error: 'unknown_error', error_description: 'null' });
+  });
+});
+
+describe('classifyTokenFailure', () => {
+  test('classifies a missing mTLS alias', () => {
+    const e = new NotSupportedError(NotSupportedErrorCode.MTLS_ENDPOINT_ALIASES_MISSING, 'x');
+    expect(classifyTokenFailure(e)).toEqual({ reason: 'mtls_endpoint_aliases_missing' });
+  });
+
+  test('classifies a claim mismatch with the claim name', () => {
+    const e = Object.assign(new Error('unexpected JWT claim value encountered'), {
+      code: 'OAUTH_JWT_CLAIM_COMPARISON_FAILED',
+      cause: { cause: { claim: 'iss' } },
+    });
+    expect(classifyTokenFailure(e)).toEqual({ reason: 'claim_mismatch', claim: 'iss' });
+    expect(
+      classifyTokenFailure(
+        Object.assign(new Error('x'), { code: 'OAUTH_JWT_CLAIM_COMPARISON_FAILED', cause: { claim: 'aud' } })
+      )
+    ).toEqual({ reason: 'claim_mismatch', claim: 'aud' });
+    expect(classifyTokenFailure(Object.assign(new Error('x'), { code: 'OAUTH_JWT_CLAIM_COMPARISON_FAILED' }))).toEqual({
+      reason: 'claim_mismatch',
+    });
+  });
+
+  test('classifies a request that did not complete as network', () => {
+    expect(classifyTokenFailure(new TypeError('fetch failed'))).toEqual({ reason: 'network' });
+    expect(classifyTokenFailure(Object.assign(new Error('t'), { code: 'OAUTH_TIMEOUT' }))).toEqual({ reason: 'network' });
+    expect(classifyTokenFailure(Object.assign(new Error('a'), { code: 'OAUTH_ABORT' }))).toEqual({ reason: 'network' });
+  });
+
+  test('uses a tag set where the failing step is known', () => {
+    const e = new Error('discovery failed');
+    tagTokenFailure(e, 'discovery');
+    expect(classifyTokenFailure(e)).toEqual({ reason: 'discovery' });
+  });
+
+  test('returns undefined for an error reply from Auth0 and for non-objects', () => {
+    expect(classifyTokenFailure(Object.assign(new Error('x'), { error: 'invalid_grant', status: 400 }))).toBeUndefined();
+    expect(classifyTokenFailure('text')).toBeUndefined();
+    expect(classifyTokenFailure(undefined)).toBeUndefined();
+  });
+});
+
+describe('passkey get-token: errors Auth0 does not send as a JSON error', () => {
+  test('keeps the Auth0 error from a 5xx JSON reply', async () => {
+    server.use(http.post(tokenEndpoint, () => HttpResponse.json(authJsonError, { status: 503 })));
+
+    const err = await catchError<PasskeyGetTokenError>(
+      newClient().passkey.getTokenByPasskey({ authSession: 's', credential })
+    );
+
+    expect(err).toBeInstanceOf(PasskeyGetTokenError);
+    expect(err.code).toBe('passkey_get_token_error');
+    expect(err.cause?.error).toBe('access_denied');
+    expect(err.cause?.error_description).toBe('Denied by an Action');
+    expect(err.statusCode).toBe(503);
+    expect(err.reason).toBeUndefined();
+    expect(err.isRetryable).toBe(false);
+  });
+
+  test('keeps the Auth0 error from a 400 whose content type is not JSON', async () => {
+    server.use(
+      http.post(
+        tokenEndpoint,
+        () => new HttpResponse(JSON.stringify(authJsonError), { status: 400, headers: { 'content-type': 'text/plain' } })
+      )
+    );
+
+    const err = await catchError<PasskeyGetTokenError>(
+      newClient().passkey.getTokenByPasskey({ authSession: 's', credential })
+    );
+
+    expect(err.cause?.error).toBe('access_denied');
+    expect(err.statusCode).toBe(400);
+  });
+
+  test.each([
+    ['plain text', () => new HttpResponse('Too Many Requests', { status: 429, headers: { 'retry-after': '30' } })],
+    ['an empty body', () => new HttpResponse(null, { status: 429, headers: { 'retry-after': '30' } })],
+    ['JSON without an error', () => HttpResponse.json({ message: 'slow down' }, { status: 429, headers: { 'retry-after': '30' } })],
+  ])('keeps the 429 status and Retry-After for %s', async (_name, respond) => {
+    server.use(http.post(tokenEndpoint, respond));
+
+    const err = await catchError<PasskeyGetTokenError>(
+      newClient().passkey.getTokenByPasskey({ authSession: 's', credential })
+    );
+
+    expect(err).toBeInstanceOf(PasskeyGetTokenError);
+    expect(err.statusCode).toBe(429);
+    expect(err.headers?.get('retry-after')).toBe('30');
+  });
+
+  test('still reads a regular JSON error the same way', async () => {
+    server.use(
+      http.post(tokenEndpoint, () =>
+        HttpResponse.json({ error: 'invalid_grant', error_description: 'wrong code', auth_session: 'again' }, { status: 403 })
+      )
+    );
+
+    const err = await catchError<PasskeyGetTokenError>(
+      newClient().passkey.getTokenByPasskey({ authSession: 's', credential })
+    );
+
+    expect(err.cause?.error).toBe('invalid_grant');
+    expect(err.isRetryable).toBe(true);
+    expect(err.statusCode).toBe(403);
+    expect(err.reason).toBeUndefined();
+  });
+
+  test('reports reason "claim_mismatch" with the claim for an ID token of another audience', async () => {
+    const idToken = await generateToken(domain, 'user', '<other_client>');
+    server.use(
+      http.post(tokenEndpoint, () =>
+        HttpResponse.json({ access_token: 'at', id_token: idToken, expires_in: 3600, token_type: 'Bearer' })
+      )
+    );
+
+    const err = await catchError<PasskeyGetTokenError>(
+      newClient().passkey.getTokenByPasskey({ authSession: 's', credential })
+    );
+
+    expect(err).toBeInstanceOf(PasskeyGetTokenError);
+    expect(err.reason).toBe('claim_mismatch');
+    expect(err.claim).toBe('aud');
+  });
+
+  test('reports reason "claim_mismatch" for an ID token of another issuer', async () => {
+    const idToken = await generateToken(domain, 'user', clientId, 'https://other.example/');
+    server.use(
+      http.post(tokenEndpoint, () =>
+        HttpResponse.json({ access_token: 'at', id_token: idToken, expires_in: 3600, token_type: 'Bearer' })
+      )
+    );
+
+    const err = await catchError<PasskeyGetTokenError>(
+      newClient().passkey.getTokenByPasskey({ authSession: 's', credential })
+    );
+
+    expect(err.reason).toBe('claim_mismatch');
+    expect(err.claim).toBe('iss');
+  });
+
+  test('reports reason "network" when the token request does not complete', async () => {
+    server.use(http.post(tokenEndpoint, () => HttpResponse.error()));
+
+    const err = await catchError<PasskeyGetTokenError>(
+      newClient().passkey.getTokenByPasskey({ authSession: 's', credential })
+    );
+
+    expect(err).toBeInstanceOf(PasskeyGetTokenError);
+    expect(err.reason).toBe('network');
+  });
+
+  test('reports reason "discovery" when the discovery document cannot be read', async () => {
+    // The discovery document is cached per domain, so use a domain nothing else has discovered.
+    server.use(http.get(`https://${DOWN_DOMAIN}/.well-known/openid-configuration`, () => HttpResponse.error()));
+
+    const err = await catchError<PasskeyGetTokenError>(
+      newClient({ domain: DOWN_DOMAIN }).passkey.getTokenByPasskey({ authSession: 's', credential })
+    );
+
+    expect(err).toBeInstanceOf(PasskeyGetTokenError);
+    expect(err.reason).toBe('discovery');
+  });
+
+  test('reports reason "mtls_endpoint_aliases_missing" when mTLS has no alias to use', async () => {
+    const err = await catchError<PasskeyGetTokenError>(
+      newClient({ useMtls: true, customFetch: fetch }).passkey.getTokenByPasskey({ authSession: 's', credential })
+    );
+
+    expect(err).toBeInstanceOf(PasskeyGetTokenError);
+    expect(err.reason).toBe('mtls_endpoint_aliases_missing');
+  });
+
+  test('does not call a missing client credential a discovery failure', async () => {
+    const err = await catchError<PasskeyGetTokenError>(
+      new AuthClient({ domain, clientId }).passkey.getTokenByPasskey({ authSession: 's', credential })
+    );
+
+    expect(err).toBeInstanceOf(PasskeyGetTokenError);
+    expect(err.reason).toBeUndefined();
+  });
+});
+
+describe('passwordless DB get-token: errors Auth0 does not send as a JSON error', () => {
+  const get = (client = newClient()) =>
+    client.passwordless.getTokenByPasswordlessDbConnection({ authSession: 's', otp: '123456' });
+
+  test('keeps the Auth0 error and status from a 5xx JSON reply', async () => {
+    server.use(http.post(tokenEndpoint, () => HttpResponse.json(authJsonError, { status: 503 })));
+
+    const err = await catchError<PasswordlessDbGetTokenError>(get());
+
+    expect(err).toBeInstanceOf(PasswordlessDbGetTokenError);
+    expect(err.code).toBe('passwordless_db_get_token_error');
+    expect(err.cause?.error).toBe('access_denied');
+    expect(err.statusCode).toBe(503);
+    expect(err.reason).toBeUndefined();
+  });
+
+  test('keeps the 429 status of a plain-text reply', async () => {
+    server.use(http.post(tokenEndpoint, () => new HttpResponse('Too Many Requests', { status: 429 })));
+
+    const err = await catchError<PasswordlessDbGetTokenError>(get());
+
+    expect(err.statusCode).toBe(429);
+  });
+
+  test('reports reason "claim_mismatch" for an ID token of another audience', async () => {
+    const idToken = await generateToken(domain, 'user', '<other_client>');
+    server.use(
+      http.post(tokenEndpoint, () =>
+        HttpResponse.json({ access_token: 'at', id_token: idToken, expires_in: 3600, token_type: 'Bearer' })
+      )
+    );
+
+    const err = await catchError<PasswordlessDbGetTokenError>(get());
+
+    expect(err.reason).toBe('claim_mismatch');
+    expect(err.claim).toBe('aud');
+  });
+
+  test('reports reason "network" and reason "discovery"', async () => {
+    server.use(http.post(tokenEndpoint, () => HttpResponse.error()));
+    expect((await catchError<PasswordlessDbGetTokenError>(get())).reason).toBe('network');
+
+    server.use(http.get(`https://${DOWN_DOMAIN}/.well-known/openid-configuration`, () => HttpResponse.error()));
+    expect((await catchError<PasswordlessDbGetTokenError>(get(newClient({ domain: DOWN_DOMAIN })))).reason).toBe(
+      'discovery'
+    );
+  });
+
+  test('reports reason "mtls_endpoint_aliases_missing"', async () => {
+    const err = await catchError<PasswordlessDbGetTokenError>(get(newClient({ useMtls: true, customFetch: fetch })));
+
+    expect(err.reason).toBe('mtls_endpoint_aliases_missing');
+  });
+});
+
+describe('other token calls read the Auth0 error from a 5xx reply', () => {
+  test('the refresh token grant keeps the code and status', async () => {
+    server.use(http.post(tokenEndpoint, () => HttpResponse.json(authJsonError, { status: 502 })));
+
+    const err = await catchError<{ code: string; cause?: { error: string }; statusCode?: number }>(
+      newClient().getTokenByRefreshToken({ refreshToken: 'rt' })
+    );
+
+    expect(err.code).toBe('token_by_refresh_token_error');
+    expect(err.cause?.error).toBe('access_denied');
+    expect(err.statusCode).toBe(502);
+  });
+
+  test('the client credentials grant keeps the code and status', async () => {
+    server.use(http.post(tokenEndpoint, () => HttpResponse.json(authJsonError, { status: 500 })));
+
+    const err = await catchError<{ code: string; cause?: { error: string }; statusCode?: number }>(
+      newClient().getTokenByClientCredentials({ audience: 'https://api.example/' })
+    );
+
+    expect(err.code).toBe('token_by_client_credentials_error');
+    expect(err.cause?.error).toBe('access_denied');
+    expect(err.statusCode).toBe(500);
+  });
+
+  test('a 5xx without an Auth0 error keeps an empty error, as before', async () => {
+    server.use(http.post(tokenEndpoint, () => new HttpResponse('Bad Gateway', { status: 502 })));
+
+    const err = await catchError<{ cause?: { error: string }; statusCode?: number }>(
+      newClient().getTokenByRefreshToken({ refreshToken: 'rt' })
+    );
+
+    expect(err.cause?.error).toBe('');
+    expect(err.statusCode).toBe(502);
+  });
+});
+
+describe('getUserInfo reads a reply that has no WWW-Authenticate header', () => {
+  test('keeps the status and Retry-After of a plain-text 429', async () => {
+    server.use(
+      http.get(
+        `https://${domain}/userinfo`,
+        () => new HttpResponse('Too Many Requests', { status: 429, headers: { 'retry-after': '9' } })
+      )
+    );
+
+    const err = await catchError<{ name: string; statusCode?: number; headers?: Headers }>(
+      newClient().getUserInfo({ accessToken: 'at' })
+    );
+
+    expect(err.name).toBe('UserInfoError');
+    expect(err.statusCode).toBe(429);
+    expect(err.headers?.get('retry-after')).toBe('9');
+  });
+
+  test('keeps the Auth0 error of a 5xx JSON reply', async () => {
+    server.use(http.get(`https://${domain}/userinfo`, () => HttpResponse.json(authJsonError, { status: 503 })));
+
+    const err = await catchError<{ statusCode?: number; cause?: { error: string } }>(
+      newClient().getUserInfo({ accessToken: 'at' })
+    );
+
+    expect(err.statusCode).toBe(503);
+    expect(err.cause?.error).toBe('access_denied');
+  });
+});
+
+describe('passwordless start and challenge: a network failure is marked, an input refusal is not', () => {
+  test('start: reason "network" when the request does not complete', async () => {
+    server.use(http.post(`https://${domain}/passwordless/start`, () => HttpResponse.error()));
+
+    const err = await catchError<PasswordlessStartError>(
+      newClient().passwordless.sendEmail({ email: 'a@b.co' })
+    );
+
+    expect(err).toBeInstanceOf(PasswordlessStartError);
+    expect(err.reason).toBe('network');
+    expect(err.cause).toBeUndefined();
+  });
+
+  test('start: a phone number that is not E.164 has no reason', async () => {
+    const err = await catchError<PasswordlessStartError>(
+      newClient().passwordless.sendSms({ phoneNumber: '12345' })
+    );
+
+    expect(err).toBeInstanceOf(PasswordlessStartError);
+    expect(err.reason).toBeUndefined();
+  });
+
+  test('start: an error reply from Auth0 has no reason', async () => {
+    server.use(
+      http.post(`https://${domain}/passwordless/start`, () =>
+        HttpResponse.json({ error: 'bad.connection', error_description: 'nope' }, { status: 400 })
+      )
+    );
+
+    const err = await catchError<PasswordlessStartError>(
+      newClient().passwordless.sendEmail({ email: 'a@b.co' })
+    );
+
+    expect(err.reason).toBeUndefined();
+    expect(err.statusCode).toBe(400);
+  });
+
+  test('challenge: reason "network" keeps status 0', async () => {
+    server.use(http.post(`https://${domain}/otp/challenge`, () => HttpResponse.error()));
+
+    const err = await catchError<PasswordlessChallengeError>(
+      newClient().passwordless.challengeWithEmail({ email: 'a@b.co', connection: 'email' })
+    );
+
+    expect(err).toBeInstanceOf(PasswordlessChallengeError);
+    expect(err.statusCode).toBe(0);
+    expect(err.reason).toBe('network');
+  });
+
+  test('challenge: a phone number that is not E.164 keeps status 0 and has no reason', async () => {
+    const err = await catchError<PasswordlessChallengeError>(
+      newClient().passwordless.challengeWithPhoneNumber({ phoneNumber: '12345', connection: 'sms' })
+    );
+
+    expect(err).toBeInstanceOf(PasswordlessChallengeError);
+    expect(err.statusCode).toBe(0);
+    expect(err.reason).toBeUndefined();
+  });
+});
+
+describe('clockSkew and clockTolerance', () => {
+  const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+  // An ID token that expired a minute ago: refused by openid-client's default tolerance of 30 seconds.
+  const expiredIdToken = () => generateToken(domain, 'user', clientId, undefined, nowSeconds() - 3600, nowSeconds() - 60);
+
+  const respondWith = (idToken: string) =>
+    server.use(
+      http.post(tokenEndpoint, () =>
+        HttpResponse.json({ access_token: 'at', id_token: idToken, expires_in: 3600, token_type: 'Bearer' })
+      )
+    );
+
+  const exchange = (client: AuthClient) => client.getTokenByPassword({ username: 'u', password: 'p' });
+
+  test('are not applied by default: an ID token that expired a minute ago is refused', async () => {
+    respondWith(await expiredIdToken());
+
+    await expect(exchange(newClient())).rejects.toThrow();
+  });
+
+  test('clockTolerance widens the accepted window', async () => {
+    respondWith(await expiredIdToken());
+
+    await expect(exchange(newClient({ clockTolerance: 120 }))).resolves.toMatchObject({ accessToken: 'at' });
+  });
+
+  test('clockSkew shifts the clock the ID token is compared against', async () => {
+    respondWith(await expiredIdToken());
+
+    // A server clock that is 5 minutes behind Auth0's sees the token as still valid.
+    await expect(exchange(newClient({ clockSkew: -300 }))).resolves.toMatchObject({ accessToken: 'at' });
+  });
+
+  test.each([
+    [{ clockSkew: Number.NaN }, 'clockSkew'],
+    [{ clockSkew: Infinity }, 'clockSkew'],
+    [{ clockTolerance: -1 }, 'clockTolerance'],
+    [{ clockTolerance: Number.NaN }, 'clockTolerance'],
+  ])('rejects an unusable value %j', (options, name) => {
+    expect(() => newClient(options)).toThrow(new RegExp(name));
+  });
+});
+
+describe('an mfa_required reply that is not read as JSON by oauth4webapi', () => {
+  test('passkey get-token still lets the caller continue with MFA', async () => {
+    server.use(
+      http.post(
+        tokenEndpoint,
+        () =>
+          new HttpResponse(JSON.stringify({ error: 'mfa_required', mfa_token: 'mfa-tok' }), {
+            status: 403,
+            headers: { 'content-type': 'text/plain' },
+          })
+      )
+    );
+
+    const err = await catchError<PasskeyGetTokenError>(
+      newClient().passkey.getTokenByPasskey({ authSession: 's', credential })
+    );
+
+    expect(isMfaRequiredError(err)).toBe(true);
+    expect(err.cause?.mfa_token).toBe('mfa-tok');
+  });
+});

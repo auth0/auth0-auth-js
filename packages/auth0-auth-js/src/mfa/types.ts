@@ -87,6 +87,12 @@ export interface AuthenticatorResponse {
   oobChannel?: OobChannel;
   /** Additional type information */
   type?: string;
+  /** The masked phone number of an SMS or voice authenticator (for example `+XXXXXXXX1234`), as Auth0 returns it. */
+  phoneNumber?: string;
+  /** When the authenticator was created, as the ISO 8601 string Auth0 returns. */
+  createdAt?: string;
+  /** When the authenticator was last used to authenticate, as the ISO 8601 string Auth0 returns. */
+  lastAuthenticatedAt?: string;
 }
 
 /**
@@ -286,6 +292,9 @@ export interface AuthenticatorApiResponse {
   oob_channels?: OobChannel[];
   oob_channel?: OobChannel;
   type?: string;
+  phone_number?: string;
+  created_at?: string;
+  last_auth?: string;
 }
 
 /**

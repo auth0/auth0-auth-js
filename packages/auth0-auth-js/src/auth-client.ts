@@ -14,7 +14,8 @@ import {
   NotSupportedError,
   NotSupportedErrorCode,
   OAuth2Error,
-  toOAuth2Error,
+  toOAuth2ErrorAsync,
+  tagTokenFailure,
   TokenByClientCredentialsError,
   InvalidScopeError,
   TokenByCodeError,
@@ -443,6 +444,12 @@ export class AuthClient {
   /** @category Getting Started */
   constructor(options: AuthClientOptions) {
     this.#options = options;
+    if (options.clockSkew !== undefined && !Number.isFinite(options.clockSkew)) {
+      throw new TypeError('clockSkew must be a finite number of seconds.');
+    }
+    if (options.clockTolerance !== undefined && !(Number.isFinite(options.clockTolerance) && options.clockTolerance >= 0)) {
+      throw new TypeError('clockTolerance must be a finite, non-negative number of seconds.');
+    }
     // Validated first, so an unusable `domain` throws before anything else is set up.
     this.#server = resolveAuthorizationServer(options.domain, options.allowInsecureRequests);
 
@@ -505,7 +512,7 @@ export class AuthClient {
         // The passkey token exchange authenticates the client like any other
         // grant; `#discover()` throws `MissingClientAuthError` for public
         // clients that have no credentials configured.
-        const { serverMetadata } = await this.#discover();
+        const { serverMetadata } = await this.#discoverTagged(() => this.#discover());
 
         // Build a dedicated configuration so the passkey JSON fetch shim is not
         // applied to the shared configuration used by other grants. The passkey
@@ -557,7 +564,7 @@ export class AuthClient {
         // clients that have no credentials configured; the OTP grant requires a
         // confidential client. When request options are supplied it returns a
         // per-call configuration carrying a request-scoped fetch.
-        const { configuration } = await this.#discoverForRequest(requestOptions);
+        const { configuration } = await this.#discoverTagged(() => this.#discoverForRequest(requestOptions));
 
         if (capture) {
           // Per-invocation only — NEVER hoist to class field (concurrent calls would share capturedResponse).
@@ -627,6 +634,23 @@ export class AuthClient {
     });
   }
 
+  /**
+   * Runs a discovery step and marks a failure to fetch or read the discovery document as
+   * `discovery` (see {@link TokenFailureReason}), so a sub-client that rebuilds the error can report it.
+   * Errors that are not about discovery itself (missing client authentication, an unsupported mTLS
+   * setup) are left unmarked.
+   */
+  async #discoverTagged<T>(step: () => Promise<T>): Promise<T> {
+    try {
+      return await step();
+    } catch (e) {
+      if (!(e instanceof MissingClientAuthError) && !(e instanceof NotSupportedError)) {
+        tagTokenFailure(e, 'discovery');
+      }
+      throw e;
+    }
+  }
+
   #getDiscoveryCacheKey(): string {
     return `${this.#server.cacheKey}|mtls:${this.#options.useMtls ? '1' : '0'}`;
   }
@@ -652,6 +676,9 @@ export class AuthClient {
       {
         client_secret: this.#options.clientSecret,
         use_mtls_endpoint_aliases: this.#options.useMtls,
+        // Only set when configured, so openid-client keeps its own defaults otherwise.
+        ...(this.#options.clockSkew !== undefined && { [client.clockSkew]: this.#options.clockSkew }),
+        ...(this.#options.clockTolerance !== undefined && { [client.clockTolerance]: this.#options.clockTolerance }),
       },
       clientAuth
     );
@@ -1281,7 +1308,7 @@ export class AuthClient {
         if (e instanceof MissingCapturedResponseError) throw e;
         const err = new TokenExchangeError(
           `Failed to exchange token for connection '${options.connection}'.`,
-          toOAuth2Error(e)
+          await toOAuth2ErrorAsync(e)
         );
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
@@ -1305,7 +1332,7 @@ export class AuthClient {
     } catch (e) {
       const err = new TokenExchangeError(
         `Failed to exchange token for connection '${options.connection}'.`,
-        toOAuth2Error(e)
+        await toOAuth2ErrorAsync(e)
       );
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
@@ -1435,7 +1462,7 @@ export class AuthClient {
         if (e instanceof MissingCapturedResponseError) throw e;
         const err = new TokenExchangeError(
           `Failed to exchange token of type '${options.subjectTokenType}'${options.audience ? ` for audience '${options.audience}'` : ''}.`,
-          toOAuth2Error(e)
+          await toOAuth2ErrorAsync(e)
         );
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
@@ -1463,7 +1490,7 @@ export class AuthClient {
     } catch (e) {
       const err = new TokenExchangeError(
         `Failed to exchange token of type '${options.subjectTokenType}'${options.audience ? ` for audience '${options.audience}'` : ''}.`,
-        toOAuth2Error(e)
+        await toOAuth2ErrorAsync(e)
       );
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
@@ -1653,7 +1680,7 @@ export class AuthClient {
         if (e instanceof MissingCapturedResponseError) throw e;
         const err = new TokenByCodeError(
           maxAgeErrorMessage(e, options.maxAge) ?? 'There was an error while trying to request a token.',
-          toOAuth2Error(e)
+          await toOAuth2ErrorAsync(e)
         );
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
@@ -1685,7 +1712,7 @@ export class AuthClient {
     } catch (e) {
       const err = new TokenByCodeError(
         maxAgeErrorMessage(e, options.maxAge) ?? 'There was an error while trying to request a token.',
-        toOAuth2Error(e)
+        await toOAuth2ErrorAsync(e)
       );
       const _bareCap = bareCapturingFetch.getCapturedResponse();
       err.statusCode = _bareCap?.status;
@@ -1855,7 +1882,7 @@ export class AuthClient {
         if (e instanceof MissingCapturedResponseError) throw e;
         const err = new TokenByRefreshTokenError(
           'The access token has expired and there was an error while trying to refresh it.',
-          toOAuth2Error(e)
+          await toOAuth2ErrorAsync(e)
         );
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
@@ -1879,7 +1906,7 @@ export class AuthClient {
     } catch (e) {
       const err = new TokenByRefreshTokenError(
         'The access token has expired and there was an error while trying to refresh it.',
-        toOAuth2Error(e)
+        await toOAuth2ErrorAsync(e)
       );
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
@@ -1913,7 +1940,7 @@ export class AuthClient {
     } catch (e) {
       const err = new TokenRevocationError(
         'An error occurred while trying to revoke the token.',
-        toOAuth2Error(e)
+        await toOAuth2ErrorAsync(e)
       );
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
@@ -1993,7 +2020,7 @@ export class AuthClient {
     } catch (e) {
       throw new UserInfoError(
         'There was an error while trying to retrieve the user info.',
-        toOAuth2Error(e)
+        await toOAuth2ErrorAsync(e)
       );
     }
   }
@@ -2091,7 +2118,7 @@ export class AuthClient {
         return { data, response: capturedResponse };
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
-        const err = new TokenByPasswordError('There was an error while trying to request a token.', toOAuth2Error(e));
+        const err = new TokenByPasswordError('There was an error while trying to request a token.', await toOAuth2ErrorAsync(e));
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
         err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -2114,7 +2141,7 @@ export class AuthClient {
     } catch (e) {
       const err = new TokenByPasswordError(
         'There was an error while trying to request a token.',
-        toOAuth2Error(e)
+        await toOAuth2ErrorAsync(e)
       );
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
@@ -2278,7 +2305,7 @@ export class AuthClient {
         return { data, response: capturedResponse };
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
-        const err = new PasswordlessVerifyError('There was an error while trying to request a token.', toOAuth2Error(e));
+        const err = new PasswordlessVerifyError('There was an error while trying to request a token.', await toOAuth2ErrorAsync(e));
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
         err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -2301,7 +2328,7 @@ export class AuthClient {
     } catch (e) {
       // `toOAuth2Error` lifts `mfa_token` / `mfa_requirements` from the nested
       // openid-client `cause` so `isMfaRequiredError` can detect an MFA requirement.
-      const err = new PasswordlessVerifyError('There was an error while trying to request a token.', toOAuth2Error(e));
+      const err = new PasswordlessVerifyError('There was an error while trying to request a token.', await toOAuth2ErrorAsync(e));
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
       err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -2361,7 +2388,7 @@ export class AuthClient {
         return { data, response: capturedResponse };
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
-        const err = new TokenByClientCredentialsError('There was an error while trying to request a token.', toOAuth2Error(e));
+        const err = new TokenByClientCredentialsError('There was an error while trying to request a token.', await toOAuth2ErrorAsync(e));
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
         err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -2390,7 +2417,7 @@ export class AuthClient {
 
       return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
-      const err = new TokenByClientCredentialsError('There was an error while trying to request a token.', toOAuth2Error(e));
+      const err = new TokenByClientCredentialsError('There was an error while trying to request a token.', await toOAuth2ErrorAsync(e));
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
       err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;

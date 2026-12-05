@@ -71,6 +71,19 @@ export interface AuthClientOptions {
   httpTimeout?: number;
 
   /**
+   * Optional offset, in seconds, between this server's clock and Auth0's, applied when `openid-client`
+   * validates the `iat` and `exp` claims of the ID tokens in token responses. Positive when this clock is
+   * behind. Defaults to `0`. Must be a finite number.
+   */
+  clockSkew?: number;
+
+  /**
+   * Optional tolerance, in seconds, for the `iat` and `exp` claims of the ID tokens in token responses.
+   * When not set, `openid-client` uses its default of 30 seconds. Must be a finite, non-negative number.
+   */
+  clockTolerance?: number;
+
+  /**
    * Optional cache configuration for discovery and JWKS lookups.
    *
    * Allows:
