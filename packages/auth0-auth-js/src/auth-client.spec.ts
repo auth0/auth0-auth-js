@@ -3,7 +3,7 @@ import { setupServer } from 'msw/node';
 import { http, HttpResponse, delay } from 'msw';
 import * as oidcClient from 'openid-client';
 import { AuthClient } from './auth-client.js';
-import { NotSupportedError, isMfaRequiredError, TokenByPasswordError, OrganizationValidationError, MissingCapturedResponseError, UserInfoError, InvalidScopeError, TokenByRefreshTokenError } from './errors.js';
+import { NotSupportedError, isMfaRequiredError, TokenByPasswordError, TokenByClientCredentialsError, BackchannelAuthenticationError, OrganizationValidationError, MissingCapturedResponseError, UserInfoError, InvalidScopeError, TokenByRefreshTokenError } from './errors.js';
 import { PasskeyGetTokenError, PasskeyChallengeError, PasskeyRegisterError } from './passkey/errors.js';
 import { PasswordlessVerifyError } from './passwordless/errors.js';
 import { AuthorizationParameters, ExchangeProfileOptions, TokenResponse } from './types.js';
@@ -2443,6 +2443,104 @@ describe('DPoP (RFC 9449)', () => {
     await authClient.getUserInfo({ accessToken });
 
     expect(requests).toEqual([{ authorization: `Bearer ${accessToken}`, dpop: null }]);
+  });
+
+  describe.each([
+    ['getTokenByPassword', TokenByPasswordError],
+    ['getTokenByClientCredentials', TokenByClientCredentialsError],
+  ] as const)('%s', (method, ErrorClass) => {
+    const request = (authClient: AuthClient, fullResponse: boolean, dpopKeyPair?: CryptoKeyPair) => {
+      const full = fullResponse ? { fullResponse: true as const } : {};
+      return method === 'getTokenByPassword'
+        ? authClient.getTokenByPassword({ username: 'user@example.com', password: 'password123', ...full }, { dpopKeyPair })
+        : authClient.getTokenByClientCredentials({ audience: 'https://api.example.com', ...full }, { dpopKeyPair });
+    };
+
+    test.each([false, true])('attaches a DPoP proof when dpopKeyPair is supplied (fullResponse: %s)', async (fullResponse) => {
+      const headers = captureTokenDpop();
+      const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+      const dpopKeyPair = await oidcClient.randomDPoPKeyPair();
+
+      await request(authClient, fullResponse, dpopKeyPair);
+
+      expect(headers).toHaveLength(1);
+      expect(proofClaims(headers[0]!)).toMatchObject({ htm: 'POST', htu: mockOpenIdConfiguration.token_endpoint });
+    });
+
+    test.each([false, true])('sends no DPoP header without dpopKeyPair (fullResponse: %s)', async (fullResponse) => {
+      const headers = captureTokenDpop();
+      const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+
+      await request(authClient, fullResponse);
+
+      expect(headers).toEqual([null]);
+    });
+
+    test.each([false, true])('retries once with the server nonce on use_dpop_nonce (fullResponse: %s)', async (fullResponse) => {
+      const proofs = demandTokenDpopNonce();
+      const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+      const dpopKeyPair = await oidcClient.randomDPoPKeyPair();
+
+      await request(authClient, fullResponse, dpopKeyPair);
+
+      expect(proofs.map((proof) => proofClaims(proof!).nonce)).toEqual([undefined, 'server-nonce-1']);
+    });
+
+    test.each([false, true])('stops after two requests when the nonce is refused again (fullResponse: %s)', async (fullResponse) => {
+      const proofs = demandTokenDpopNonce(true);
+      const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+      const dpopKeyPair = await oidcClient.randomDPoPKeyPair();
+
+      await expect(request(authClient, fullResponse, dpopKeyPair)).rejects.toBeInstanceOf(ErrorClass);
+      expect(proofs).toHaveLength(2);
+    });
+  });
+
+  describe('a retry that fails without a response', () => {
+    // The first request is answered with `use_dpop_nonce`, the retry fails at the network layer.
+    const failRetryAtTransport = () => {
+      let calls = 0;
+      server.use(
+        http.post(mockOpenIdConfiguration.token_endpoint, () => {
+          calls += 1;
+          if (calls === 1) {
+            return HttpResponse.json(
+              { error: 'use_dpop_nonce', error_description: 'Authorization server requires nonce in DPoP proof' },
+              { status: 400, headers: { 'DPoP-Nonce': 'server-nonce-1', 'X-First-Attempt': 'yes' } }
+            );
+          }
+          return HttpResponse.error();
+        })
+      );
+    };
+
+    test('backchannelAuthenticationGrant - does not carry the status or headers of the first attempt', async () => {
+      failRetryAtTransport();
+      const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+      const dpopKeyPair = await oidcClient.randomDPoPKeyPair();
+
+      const error = await authClient
+        .backchannelAuthenticationGrant({ authReqId: 'auth-req-id' }, { dpopKeyPair })
+        .catch((e) => e);
+
+      expect(error).toBeInstanceOf(BackchannelAuthenticationError);
+      expect(error.statusCode).toBeUndefined();
+      expect(error.headers).toBeUndefined();
+    });
+
+    test('getTokenByPassword - does not carry the status or headers of the first attempt', async () => {
+      failRetryAtTransport();
+      const authClient = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+      const dpopKeyPair = await oidcClient.randomDPoPKeyPair();
+
+      const error = await authClient
+        .getTokenByPassword({ username: 'user@example.com', password: 'password123' }, { dpopKeyPair })
+        .catch((e) => e);
+
+      expect(error).toBeInstanceOf(TokenByPasswordError);
+      expect(error.statusCode).toBeUndefined();
+      expect(error.headers).toBeUndefined();
+    });
   });
 });
 

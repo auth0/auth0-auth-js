@@ -2068,7 +2068,7 @@ export class AuthClient {
    * When `options.realm` is set, the `http://auth0.com/oauth/grant-type/password-realm` grant type is used
    * and the application must have it enabled. Otherwise the `password` grant type is used.
    * @param options Options for authenticating with username and password.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). With `dpopKeyPair`, the token request carries a DPoP proof.
    *
    * @throws {TokenByPasswordError} If there was an issue requesting the access token.
    *
@@ -2146,7 +2146,9 @@ export class AuthClient {
       const capturingFetch = createCapturingFetch(baseFetch);
       const captureConfig = await this.#createConfiguration(requestConfig.serverMetadata(), capturingFetch);
       try {
-        const tokenEndpointResponse = await client.genericGrantRequest(captureConfig, grantType, params);
+        const tokenEndpointResponse = await withDPoPNonceRetry(this.#dpopOption(captureConfig, requestOptions), (dpop) =>
+          client.genericGrantRequest(captureConfig, grantType, params, dpop)
+        );
         const data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         const capturedResponse = capturingFetch.getCapturedResponse();
         if (!capturedResponse) {
@@ -2168,10 +2170,8 @@ export class AuthClient {
     const capturingFetch = createCapturingFetch(baseFetch);
     const captureConfig = await this.#createConfiguration(requestConfig.serverMetadata(), capturingFetch);
     try {
-      const tokenEndpointResponse = await client.genericGrantRequest(
-        captureConfig,
-        grantType,
-        params
+      const tokenEndpointResponse = await withDPoPNonceRetry(this.#dpopOption(captureConfig, requestOptions), (dpop) =>
+        client.genericGrantRequest(captureConfig, grantType, params, dpop)
       );
 
       return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
@@ -2379,7 +2379,7 @@ export class AuthClient {
   /**
    * Retrieves a token by exchanging client credentials.
    * @param options Options for retrieving the token.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). With `dpopKeyPair`, the token request carries a DPoP proof.
    *
    * @throws {TokenByClientCredentialsError} If there was an issue requesting the access token.
    *
@@ -2419,7 +2419,12 @@ export class AuthClient {
       }
 
       try {
-        const tokenEndpointResponse = await client.clientCredentialsGrant(captureConfig, params);
+        // `clientCredentialsGrant` retries once on `use_dpop_nonce` itself, so it needs no `withDPoPNonceRetry`.
+        const tokenEndpointResponse = await client.clientCredentialsGrant(
+          captureConfig,
+          params,
+          this.#dpopOption(captureConfig, requestOptions)
+        );
         const data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         const capturedResponse = capturingFetch.getCapturedResponse();
         if (!capturedResponse) {
@@ -2453,7 +2458,12 @@ export class AuthClient {
         params.append('scope', scope);
       }
 
-      const tokenEndpointResponse = await client.clientCredentialsGrant(captureConfig, params);
+      // `clientCredentialsGrant` retries once on `use_dpop_nonce` itself, so it needs no `withDPoPNonceRetry`.
+      const tokenEndpointResponse = await client.clientCredentialsGrant(
+        captureConfig,
+        params,
+        this.#dpopOption(captureConfig, requestOptions)
+      );
 
       return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
