@@ -176,6 +176,17 @@ export interface AccessTokenForConnectionOptions {
    * An optional login hint to pass to the connection.
    */
   loginHint?: string;
+
+  /**
+   * Key pair for sending a DPoP proof (RFC 9449) on the token request, so the issued
+   * token is bound to this key. A DPoP nonce challenge (`use_dpop_nonce`) is retried once.
+   * Omit it to send a bearer request. When set, a response whose `token_type` is not
+   * `DPoP` is rejected, because the token would not be bound to the key.
+   *
+   * Use an ES256 key pair, for example from `crypto.subtle.generateKey`
+   * with `{ name: 'ECDSA', namedCurve: 'P-256' }`.
+   */
+  dpopKeyPair?: CryptoKeyPair;
 }
 
 /** @category Token Exchange */
@@ -274,6 +285,17 @@ export interface ExchangeProfileOptions {
    * @example "my-organization"
    */
   organization?: string;
+
+  /**
+   * Key pair for sending a DPoP proof (RFC 9449) on the token request, so the issued
+   * token is bound to this key. A DPoP nonce challenge (`use_dpop_nonce`) is retried once.
+   * Omit it to send a bearer request. When set, a response whose `token_type` is not
+   * `DPoP` is rejected, because the token would not be bound to the key.
+   *
+   * Use an ES256 key pair, for example from `crypto.subtle.generateKey`
+   * with `{ name: 'ECDSA', namedCurve: 'P-256' }`.
+   */
+  dpopKeyPair?: CryptoKeyPair;
 }
 
 /**
@@ -337,6 +359,20 @@ export interface OnBehalfOfTokenOptions {
    * @example "read:data write:data"
    */
   scope?: string;
+
+  /**
+   * Key pair for sending a DPoP proof (RFC 9449) on the token request, so the issued
+   * token is bound to this key. A DPoP nonce challenge (`use_dpop_nonce`) is retried once.
+   * Omit it to send a bearer request. When set, a response whose `token_type` is not
+   * `DPoP` is rejected, because the token would not be bound to the key.
+   *
+   * A call with `dpopKeyPair` never reads or writes the token cache, because a cached token
+   * is bound to one key and could be served to a caller holding another.
+   *
+   * Use an ES256 key pair, for example from `crypto.subtle.generateKey`
+   * with `{ name: 'ECDSA', namedCurve: 'P-256' }`.
+   */
+  dpopKeyPair?: CryptoKeyPair;
 }
 
 /**
