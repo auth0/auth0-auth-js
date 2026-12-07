@@ -14,6 +14,7 @@ packages/auth0-api-js/
 │   ├── errors.ts                      # Error classes (AuthError base + standalone validators)
 │   ├── types.ts                       # Public types (no runtime code)
 │   ├── lru-cache.ts                   # TTL+size LRU with in-flight dedup (discovery + JWKS)
+│   ├── telemetry.ts                   # Auth0-Client header: option validation, fetch wrapper
 │   └── test-utils/tokens.ts           # Test-only token/JWK helpers (not exported)
 ├── eslint.config.mjs · .prettierrc · tsup.config.ts
 └── vitest.config.ts · vitest.config.workers.ts · wrangler.toml
@@ -55,7 +56,7 @@ packages/auth0-api-js/
 
 ## Security Considerations
 
-- **This is an API-side verifier** — it validates inbound access tokens; it holds no user session and (by design) sends no telemetry.
+- **This is an API-side verifier**: it validates inbound access tokens; it holds no user session. It sends an `Auth0-Client` header (package name and version, plus a wrapper's identity when `telemetry: { name, version }` is set; no user data) on discovery, JWKS and token endpoint requests, built in `telemetry.ts`. Disable it with `telemetry: { enabled: false }`. Core reads no environment variables, so the identity comes from build-time constants (`tsup.config.ts` and both vitest configs define them).
 - **JWT verification** (`api-client.ts`): decode header/payload unverified → reject `HS*` symmetric algs → resolve issuer/domain → discover metadata → fetch JWKS → `jose.jwtVerify` with required `audience` (constructor, mandatory), `issuer` (from discovery), `algorithms` (default `['RS256']`), and required `iat`/`exp` claims.
 - **JWKS caching:** `createRemoteJWKSet` per URI, cached in an `LruCache` (default TTL 600s, 100 entries; configurable via `discoveryCache`). The JWKS fetch wrapper deliberately masks upstream error detail (`'JWKS request failed'`).
 - **DPoP (RFC 9449):** modes `allowed` (default) / `required` / `disabled`. Proof restricted to `ES256`, `typ` `dpop+jwt`; validates `jti`/`iat`/`htm`/`htu`/`ath`, the `iat` window, `htu` URL normalization, the `ath` = base64url(sha256(token)) binding, and the JWK thumbprint against `cnf.jkt`; rejects private-key material.

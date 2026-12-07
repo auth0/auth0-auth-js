@@ -11,6 +11,7 @@
 - [Multiple Custom Domains (MCD)](#multiple-custom-domains-mcd)
 - [Discovery Cache](#discovery-cache)
 - [Telling an outage from an invalid token](#telling-an-outage-from-an-invalid-token)
+- [Telemetry](#telemetry)
 - [DPoP Authentication](#dpop-authentication)
   - [Access token verifier options](#access-token-verifier-options)
   - [Accept both Bearer and DPoP tokens (default)](#accept-both-bearer-and-dpop-tokens-default)
@@ -797,6 +798,44 @@ Only fetch failures count as an outage. A `404`, a malformed discovery or JWKS b
 Cached data keeps working during an outage. A JWKS fetched within the last `discoveryCache.ttl` (10 minutes by default) still verifies tokens signed with a key it contains, without any request. A token signed with a key the cached set does not contain triggers a refetch once the 30 second cooldown has passed, and if that refetch fails the error is `AuthServerUnavailableError`. With `ttl: 0` nothing is cached, so even a known `kid` fails during an outage. Once the cached JWKS or discovery entry expires, the SDK does not serve it stale, so verification fails with the same error until the server is reachable. Failures are never cached, so the next request retries.
 
 Callers that switch on error classes or on `statusCode` should handle the new class before `VerifyAccessTokenError`. Code that only checks `instanceof VerifyAccessTokenError` still catches it, but it will now see status `503` and no challenge headers.
+
+## Telemetry
+
+The SDK sends an `Auth0-Client` header on every request it makes to Auth0: OIDC discovery, JWKS and the token endpoint. The value is base64-encoded JSON with package names and versions only. It contains no tokens, claims, user data or host details.
+
+By default the header identifies this package:
+
+```json
+{ "name": "@auth0/auth0-api-js", "version": "1.8.0" }
+```
+
+A package built on top of this SDK can report its own identity. The SDK then adds its own version under `env`:
+
+```ts
+import { ApiClient } from '@auth0/auth0-api-js';
+
+const apiClient = new ApiClient({
+  domain: '<AUTH0_DOMAIN>',
+  audience: '<AUTH0_AUDIENCE>',
+  telemetry: { name: 'my-framework-integration', version: '2.1.0' },
+});
+// Auth0-Client decodes to:
+// { "name": "my-framework-integration", "version": "2.1.0", "env": { "@auth0/auth0-api-js": "1.8.0" } }
+```
+
+To send no telemetry header, disable it:
+
+```ts
+const apiClient = new ApiClient({
+  domain: '<AUTH0_DOMAIN>',
+  audience: '<AUTH0_AUDIENCE>',
+  telemetry: { enabled: false },
+});
+```
+
+The header is added before the request reaches a `customFetch`, so a `customFetch` receives it and forwards it unless it drops the request headers. An `Auth0-Client` value already on a request is replaced. When telemetry is disabled, `customFetch` is called with the request exactly as the SDK built it.
+
+`name` and `version` must be non-empty strings. Any other value, or an `enabled` that is not a boolean, throws `InvalidConfigurationError` from the constructor. Names outside ASCII are sent as UTF-8.
 
 ## DPoP Authentication
 

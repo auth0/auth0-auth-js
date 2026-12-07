@@ -1,4 +1,7 @@
 import { defineConfig, configDefaults } from 'vitest/config';
+import { readFileSync } from 'node:fs';
+
+const packageJson = JSON.parse(readFileSync('./package.json', 'utf-8'));
 
 export default defineConfig({
   test: {
@@ -6,5 +9,9 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
     },
+  },
+  define: {
+    __AUTH0_API_JS_PACKAGE_NAME__: JSON.stringify(packageJson.name),
+    __AUTH0_API_JS_PACKAGE_VERSION__: JSON.stringify(packageJson.version),
   },
 });
