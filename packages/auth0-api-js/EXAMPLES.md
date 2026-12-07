@@ -1,6 +1,7 @@
 # Examples
 
 - [Get a token on behalf of a user](#get-a-token-on-behalf-of-a-user)
+  - [Send a DPoP proof on the exchange](#send-a-dpop-proof-on-the-exchange)
   - [Caching OBO tokens with a TokenStore](#caching-obo-tokens-with-a-tokenstore)
     - [Verification and DPoP](#verification-and-dpop)
     - [Scope matching](#scope-matching)
@@ -115,9 +116,31 @@ auditLogger.info('delegated_request', {
 Only the outermost `act.sub` should be used for authorization decisions. Use `delegationChain` for logging, audit, or attribution.
 
 `getTokenOnBehalfOf()` forwards the incoming access token as the
-[RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693#section-2.1) `subject_token` and applies no
-DPoP-specific handling of its own during the exchange. When you pass a token store (see below), the SDK also verifies
+[RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693#section-2.1) `subject_token` and sends a bearer request
+unless you pass `dpopKeyPair` (see [Send a DPoP proof on the exchange](#send-a-dpop-proof-on-the-exchange)). When you pass a token store (see below), the SDK also verifies
 the subject token before the exchange, and that changes what it can accept.
+
+### Send a DPoP proof on the exchange
+
+Pass `dpopKeyPair` to bind the exchanged token to a key. The SDK sends a DPoP proof (RFC 9449) to the token endpoint
+and retries once when the server answers `use_dpop_nonce`. The option is available on `getTokenOnBehalfOf`,
+`getTokenByExchangeProfile` and `getAccessTokenForConnection`.
+
+```typescript
+const dpopKeyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+
+const result = await apiClient.getTokenOnBehalfOf(incomingAccessToken, {
+  audience: 'https://api.backend.com',
+  dpopKeyPair,
+});
+// result.tokenType === 'dpop'
+```
+
+Keep and reuse the same key pair for every request that uses the token, because the downstream API checks the
+proof you send against the key the token is bound to. The SDK sends no proof to the downstream API.
+
+- If the server answers with a token type other than `DPoP`, the call throws, since the token is not bound to the key.
+- A call with `dpopKeyPair` does not read or write the token cache, because a cached token is bound to one key.
 
 ### Caching OBO tokens with a TokenStore
 

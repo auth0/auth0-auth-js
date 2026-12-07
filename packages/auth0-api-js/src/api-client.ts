@@ -1,6 +1,6 @@
 import * as oauth from 'oauth4webapi';
 import { createRemoteJWKSet, jwtVerify, customFetch, decodeJwt, decodeProtectedHeader } from 'jose';
-import { AuthClient, TokenForConnectionError, MissingClientAuthError } from '@auth0/auth0-auth-js';
+import { AuthClient, TokenForConnectionError, TokenExchangeError, MissingClientAuthError } from '@auth0/auth0-auth-js';
 import {
   AccessTokenForConnectionOptions,
   ApiClientOptions,
@@ -45,6 +45,13 @@ import { ALLOWED_DPOP_ALGORITHMS, buildChallenges, verifyDpopProof } from './dpo
 import { LruCache } from './lru-cache.js';
 
 const OBO_ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token';
+
+const DPOP_NOT_BOUND_MESSAGE =
+  'A DPoP key pair was supplied but the token endpoint did not return a DPoP token, so the token is not bound to the key';
+
+function isDpopTokenType(tokenType: string | undefined): boolean {
+  return tokenType?.toLowerCase() === 'dpop';
+}
 
 /**
  * @category Getting Started
@@ -723,11 +730,18 @@ export class ApiClient {
       throw new TokenForConnectionError('Client credentials are required to use getAccessTokenForConnection');
     }
 
-    const tokenEndpointResponse = await this.#authClient.getTokenForConnection({
-      connection: options.connection,
-      loginHint: options.loginHint,
-      accessToken: options.accessToken,
-    });
+    const tokenEndpointResponse = await this.#authClient.getTokenForConnection(
+      {
+        connection: options.connection,
+        loginHint: options.loginHint,
+        accessToken: options.accessToken,
+      },
+      options.dpopKeyPair ? { dpopKeyPair: options.dpopKeyPair } : undefined
+    );
+
+    if (options.dpopKeyPair && !isDpopTokenType(tokenEndpointResponse.tokenType)) {
+      throw new TokenForConnectionError(DPOP_NOT_BOUND_MESSAGE);
+    }
 
     return {
       accessToken: tokenEndpointResponse.accessToken,
@@ -793,14 +807,21 @@ export class ApiClient {
       throw new MissingClientAuthError();
     }
 
-    const response = await this.#authClient.exchangeToken({
-      subjectTokenType: options.subjectTokenType,
-      subjectToken,
-      audience: options.audience,
-      scope: options.scope,
-      requestedTokenType: options.requestedTokenType,
-      organization: options.organization,
-    });
+    const response = await this.#authClient.exchangeToken(
+      {
+        subjectTokenType: options.subjectTokenType,
+        subjectToken,
+        audience: options.audience,
+        scope: options.scope,
+        requestedTokenType: options.requestedTokenType,
+        organization: options.organization,
+      },
+      options.dpopKeyPair ? { dpopKeyPair: options.dpopKeyPair } : undefined
+    );
+
+    if (options.dpopKeyPair && !isDpopTokenType(response.tokenType)) {
+      throw new TokenExchangeError(DPOP_NOT_BOUND_MESSAGE);
+    }
 
     return {
       accessToken: response.accessToken,
@@ -825,8 +846,11 @@ export class ApiClient {
    * RFC 8693 token types for Auth0 access-token-to-access-token exchange.
    *
    * **Note**: This method requires a confidential client (client credentials must be configured).
-   * The SDK forwards the incoming access token as the `subject_token` and applies no
-   * DPoP-specific handling during the exchange itself.
+   * The SDK forwards the incoming access token as the `subject_token`. Whether that token is
+   * DPoP-bound is not checked here. Set `dpopKeyPair` in the options to send a DPoP proof on the
+   * exchange request, so the issued token is bound to that key. A response whose `token_type` is not
+   * `DPoP` is then rejected with a `TokenExchangeError`. The proof on the exchange is for the
+   * token endpoint only; it is separate from the proof the incoming request carried.
    *
    * ## Caching
    *
@@ -957,6 +981,7 @@ export class ApiClient {
     // under another.
     const requestedAudience = options.audience;
     const requestedScope = options.scope;
+    const dpopKeyPair = options.dpopKeyPair;
     const store = context?.store;
     const scopeMatching = this.#scopeMatching;
 
@@ -991,8 +1016,10 @@ export class ApiClient {
       );
     }
 
+    // A DPoP-bound token belongs to one key. The cache key does not include the key, so
+    // caching would let a token bound to one key be served to a caller holding another.
     const cache =
-      store === undefined
+      store === undefined || dpopKeyPair !== undefined
         ? undefined
         : await this.#oboCacheAccess(store, scopeMatching, accessToken, requestedAudience, context);
 
@@ -1011,6 +1038,7 @@ export class ApiClient {
       requestedTokenType: OBO_ACCESS_TOKEN_TYPE,
       audience: requestedAudience,
       scope: requestedScope,
+      dpopKeyPair,
     });
 
     // An absent `scope` means the grant matched the request (RFC 6749 section 5.1), so
