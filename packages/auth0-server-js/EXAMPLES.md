@@ -1347,7 +1347,9 @@ A login is a new authentication, so the session reflects the login that just hap
 
 - For the same user, `user`, the session ID (`sid`) and the session start time, which `absoluteDuration` counts from, come from the new login. Tokens for other audiences are kept.
 - The new token replaces every older token for its audience, whatever their scope. An older token was issued before this login, for example before a step-up, so it is not served any more. When the new token was granted every scope an older one had, a later `getAccessToken()` for the older one's scope is still served from the session. Otherwise that call asks Auth0 for a new token.
-- For another organization (`org_id`), or when the user leaves an organization, the session is replaced, so tokens issued in the previous organization are not carried over.
+- For another organization (`org_id`), or when the user leaves an organization, the session is replaced, so tokens issued in the previous organization are not carried over. The SDK compares the `org_id` of the new ID token with the `org_id` of the stored `user`:
+  - If a login `beforeSessionSaved` hook removes `org_id` from `user`, the SDK cannot see the organization of the session, so a later login without an organization keeps the tokens of the previous one. Keep `org_id` in `user` if you rely on this.
+  - `loginWithCustomTokenExchange()` does not get `org_id` in its ID token (Auth0 puts it only in the access token), so this rule does not cover it: an exchange that enters an organization, or moves to another one after an earlier exchange, keeps the tokens of the session. After an interactive login into an organization, an exchange starts a new session, also for the same organization.
 - For another domain (with a `domain` resolver), the session is replaced too, so tokens issued by the other domain are not carried over.
 - For another user, the session is replaced, as before.
 

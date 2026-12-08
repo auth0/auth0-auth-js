@@ -356,7 +356,8 @@ export function supersedeTokenSets(tokenSets: TokenSet[], loginTokenSet: TokenSe
   const superseded = others.filter((tokenSet) => tokenSet.audience === loginTokenSet.audience);
 
   const key = superseded
-    .filter((tokenSet) => compareScopes(loginTokenSet.scope, tokenSet.scope))
+    // Only a reported granted scope tells that the new token covers the old one's; without one, nothing is merged.
+    .filter((tokenSet) => !!loginTokenSet.scope && compareScopes(loginTokenSet.scope, tokenSet.scope))
     .reduce<string | undefined>(
       (merged, tokenSet) => mergeScopes(merged, cacheKeyScope(tokenSet)) || undefined,
       cacheKeyScope(loginTokenSet)
@@ -450,7 +451,9 @@ export function updateStateData(
 
     const subMismatch = newSub !== undefined && existingSub !== undefined && newSub !== existingSub;
     const issMismatch = newIss !== undefined && existingIss !== undefined && newIss !== existingIss;
-    // Only a login can change organization. A refresh keeps the organization of the session it belongs to.
+    // Only a login can change organization. A refresh keeps the organization of the session it belongs to. The stored
+    // side is `user.org_id`, which a login hook can remove, and a custom token exchange has no `org_id` in its ID
+    // token; both limits are documented in EXAMPLES ("Logging in again without logging out").
     const orgMismatch = context?.login === true && tokenEndpointResponse.claims.org_id !== stateData.user?.org_id;
 
     if (subMismatch || issMismatch || orgMismatch) {

@@ -1705,6 +1705,34 @@ describe('updateStateData with login - the login replaces every older token set 
     expect(findTokenSetIndex(state.tokenSets, 'A', 'read:x')).toBe(-1);
   });
 
+  test('with two older token sets, only the key of the one the new token covers is merged', () => {
+    // The login's response replaces the `CONF` token set in place; the `CONF read:x` one reaches the filter of
+    // `supersedeTokenSets`. The new token was granted `CONF` only, so it must not take the `read:x` key.
+    const state = updateStateData(
+      'A',
+      sessionWith([set('<old_conf>', 'A', CONF), set('<old_read_x>', 'A', `${CONF} read:x`)]),
+      response(CONF),
+      { login: true, requestedScope: CONF }
+    );
+
+    expect(summary(state)).toEqual([`A:<new> scope=${CONF} key=-`]);
+    expect(findTokenSetIndex(state.tokenSets, 'A', 'read:x')).toBe(-1);
+    expect(findTokenSetIndex(state.tokenSets, 'A', CONF)).toBe(0);
+  });
+
+  test('a login without a granted scope in the response does not take the key of the token set it removes', () => {
+    // An issuer that does not report what it granted. The session holds a token asked for `b`; the login asks for `a`.
+    const noScope = { accessToken: '<new>', expiresAt: now() + 500, claims: { sub: '<sub>', iat: now(), exp: now() + 500 } };
+    const session = sessionWith([
+      { accessToken: '<b>', audience: 'A', scope: undefined, requestedScope: 'b', expiresAt: now() + 500 },
+    ]);
+
+    const state = updateStateData('A', session, noScope as TokenResponse, { login: true, requestedScope: 'a' });
+
+    expect(summary(state)).toEqual(['A:<new> scope=undefined key=a']);
+    expect(findTokenSetIndex(state.tokenSets, 'A', 'b')).toBe(-1);
+  });
+
   test('token sets for other audiences are kept, in their order, after the login', () => {
     const state = updateStateData(
       'A',
