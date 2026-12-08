@@ -352,6 +352,16 @@ await serverClient.mfa.verify(
 );
 ```
 
+If that call used `mergeScopes: false`, pass `mergeScopes: false` to `verify` too. Auth0 then issues the token for that `scope` alone, and the SDK saves it for that `scope` alone. Without it, the token would be saved for the configured scope as well, and a later `getAccessToken()` for the configured scope could be served this narrower token:
+
+```ts
+// The step-up came from getAccessToken({ scope: 'transfer:funds', mergeScopes: false })
+await serverClient.mfa.verify(
+  { mfaToken, factorType: 'otp', otp: '123456', scope: 'transfer:funds', mergeScopes: false },
+  storeOptions
+);
+```
+
 ## Complete Flow Examples
 
 ### Enrollment Flow

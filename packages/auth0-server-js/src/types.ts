@@ -283,8 +283,8 @@ export interface UserClaims {
 export interface AuthorizationParameters {
   scope?: string;
   /**
-   * The API audience of the access token. A call that passes the `audience` key with no value (`undefined` or
-   * `null`) requests no audience, and the audience set on the client is not used.
+   * The API audience of the access token. A call that passes the `audience` key as `undefined` requests no audience,
+   * and the audience set on the client is not used.
    */
   audience?: string;
   redirect_uri?: string;
@@ -332,7 +332,8 @@ export interface TokenSet {
   /**
    * @internal Cache key only, on token sets held in the session. The scope that was asked for when the
    * token was saved, present when it differs from the granted `scope`. Never set on the token set that
-   * `getAccessToken()` returns. `scope` is authoritative for what the token actually carries.
+   * `getAccessToken()` returns, but `getSession()` returns the token sets as they are stored, so it shows this field
+   * there; it is not part of the typed API. `scope` is authoritative for what the token actually carries.
    */
   requestedScope?: string;
 }
@@ -433,6 +434,17 @@ export interface AnonymousStateData extends AnonymousSessionData {
 export interface InternalStateData {
   sid: string;
   createdAt: number;
+  /**
+   * The audience label of the session's refresh token: the audience the login that issued it was stored under. Auth0
+   * issues a refresh that sends no audience for this audience, and rotation does not change it. Set only when it is
+   * known, so it is absent on sessions from before it existed and after a write that could not tell.
+   */
+  refreshTokenAudience?: string;
+  /**
+   * A fingerprint of the refresh token `refreshTokenAudience` describes. When it no longer matches `refreshToken`,
+   * something replaced the token without updating the audience, and the audience is ignored.
+   */
+  refreshTokenFingerprint?: string;
 }
 
 export interface StateData extends SessionData {
@@ -787,7 +799,7 @@ export interface StartPasswordlessEmailLinkOptions {
   scope?: string;
   /**
    * Audience for the resulting access token. Defaults to `authorizationParams.audience` on the `ServerClient`.
-   * Passing the `audience` key with no value (`undefined` or `null`) requests no audience instead.
+   * Passing the `audience` key as `undefined` requests no audience instead.
    */
   audience?: string;
   /**
@@ -880,9 +892,10 @@ export interface GetAccessTokenOptions {
   /**
    * Optional audience for the requested access token. It is sent to Auth0 when a refresh is needed.
    *
-   * If not provided, the access token of the latest login is returned, and refreshed when it has expired. That
-   * refresh requests no audience, so Auth0 issues the token for the audience of the session's refresh token,
-   * which is the latest login's unless that login returned no refresh token.
+   * If not provided, the access token of the latest login is returned while it is valid. Once it has expired, the
+   * SDK refreshes without requesting an audience, so Auth0 issues the token for the audience of the session's refresh
+   * token. When that is known to belong to an earlier login (the latest login returned no refresh token), the latest
+   * login's token cannot be refreshed, and a `TokenByRefreshTokenError` is thrown without sending a refresh.
    * @example 'https://api.example.com'
    */
   audience?: string;

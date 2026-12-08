@@ -1,4 +1,11 @@
-import type { AccessTokenForConnectionOptions, CompleteLoginOptions, ConnectionTokenSet, StateData, TokenSet } from '../types.js';
+import type {
+  AccessTokenForConnectionOptions,
+  CompleteLoginOptions,
+  ConnectionTokenSet,
+  InternalStateData,
+  StateData,
+  TokenSet,
+} from '../types.js';
 import { TokenResponse } from '@auth0/auth0-auth-js';
 import { SessionExpiredError } from '../errors.js';
 import { cacheKeyScope, compareScopes, mergeScopes, splitScopes } from '../utils.js';
@@ -142,10 +149,21 @@ export function upsertTokenSet(
   const replaceAt = (index: number, tokenSet: TokenSet) => tokenSets.map((existing, i) => (i === index ? tokenSet : existing));
 
   if (requestedScope) {
-    const index = findTokenSetIndex(tokenSets, audience, requestedScope);
+    // The token set saved for exactly this ask is the one to replace. Only without one is the best token set that
+    // covers the ask replaced: picking that first would let a narrower token overwrite a valid wider one.
+    const sameKey = tokenSets.filter(
+      (tokenSet) =>
+        tokenSet.audience === audience && compareScopes(cacheKeyScope(tokenSet), requestedScope, { strict: true })
+    );
+    const index =
+      sameKey.length > 0
+        ? tokenSets.indexOf(sameKey[findTokenSetIndex(sameKey, audience, undefined)]!)
+        : findTokenSetIndex(tokenSets, audience, requestedScope);
     if (index !== -1) {
       const existing = tokenSets[index]!;
-      const keptScopes = compareScopes(response.scope, existing.scope);
+      // Without a granted scope in the response there is nothing to tell that the new token kept the old one's scopes,
+      // so its key is only what was asked now.
+      const keptScopes = !!response.scope && compareScopes(response.scope, existing.scope);
       return replaceAt(index, withKey(keptScopes ? mergeScopes(cacheKeyScope(existing), requestedScope) : requestedScope));
     }
   }
@@ -282,16 +300,29 @@ export async function runBeforeSessionSaved(
  * @param audience The audience the token endpoint response is stored under
  * @param stateData The existing state data to update, or undefined if no state data available.
  * @param tokenEndpointResponse The response from the token endpoint.
+ * The audience of the session's refresh token (`internal.refreshTokenAudience`) is written with every refresh token
+ * the response carries, and only when it is known: a login records its own audience, and a refresh records the
+ * `context.refreshTokenAudience` it was given. A write that cannot tell (a refresh of a session without a known
+ * audience, or MFA verify) clears it, so a guess is never recorded. A response without a refresh token keeps both the
+ * refresh token and its audience.
+ *
+ * @param audience The audience the token endpoint response is stored under
+ * @param stateData The existing state data to update, or undefined if no state data available.
+ * @param tokenEndpointResponse The response from the token endpoint.
  * @param context `domain`: the domain of the request. `login`: the response completes a login, not a refresh.
  * @param context.requestedScope The scope asked for, saved with the token (see {@link upsertTokenSet}).
+ * @param context.refreshTokenAudience For a refresh, the known audience of the refresh token it sent (see
+ *                {@link getRefreshTokenAudience}); it is recorded with a new refresh token the response carries.
  * @returns Updated state data.
  */
 export function updateStateData(
   audience: string,
   stateData: StateData | undefined,
   tokenEndpointResponse: TokenResponse,
-  context?: { domain?: string; login?: boolean; requestedScope?: string }
+  context?: { domain?: string; login?: boolean; requestedScope?: string; refreshTokenAudience?: string }
 ): StateData {
+  const knownAudience = context?.login ? audience : context?.refreshTokenAudience;
+
   // If we already have a session and the new token belongs to a different user (iss or sub mismatch),
   // wipe the existing state to start a fresh session. This handles the case where a user logs in
   // as a different user without explicitly logging out first.
@@ -331,6 +362,9 @@ export function updateStateData(
       refreshToken: tokenEndpointResponse.refreshToken ?? stateData.refreshToken,
       tokenSets,
       domain: context?.domain ?? stateData.domain,
+      internal: tokenEndpointResponse.refreshToken
+        ? withRefreshTokenAudience(stateData.internal, tokenEndpointResponse.refreshToken, knownAudience)
+        : stateData.internal,
     };
   } else {
     const user = tokenEndpointResponse.claims;
@@ -340,12 +374,64 @@ export function updateStateData(
       refreshToken: tokenEndpointResponse.refreshToken,
       tokenSets: upsertTokenSet([], audience, tokenEndpointResponse, context?.requestedScope),
       domain: context?.domain,
-      internal: {
-        sid: user?.sid as string,
-        createdAt: Math.floor(Date.now() / 1000),
-      },
+      internal: withRefreshTokenAudience(
+        { sid: user?.sid as string, createdAt: Math.floor(Date.now() / 1000) },
+        tokenEndpointResponse.refreshToken,
+        knownAudience
+      ),
     };
   }
+}
+
+/**
+ * A short fingerprint of a refresh token (32-bit FNV-1a, hex). It only tells whether `refreshToken` is still the token
+ * `refreshTokenAudience` was recorded for. It is not a secret: the session holding it also holds the token.
+ *
+ * @param refreshToken The refresh token.
+ * @returns The fingerprint.
+ */
+export function fingerprintRefreshToken(refreshToken: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < refreshToken.length; i++) {
+    hash ^= refreshToken.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Records the audience of a refresh token written to the session, or clears it when the audience is not known.
+ */
+function withRefreshTokenAudience(
+  internal: InternalStateData,
+  refreshToken: string | undefined,
+  audience: string | undefined
+): InternalStateData {
+  const next: InternalStateData = { ...internal };
+  delete next.refreshTokenAudience;
+  delete next.refreshTokenFingerprint;
+  if (refreshToken && audience) {
+    next.refreshTokenAudience = audience;
+    next.refreshTokenFingerprint = fingerprintRefreshToken(refreshToken);
+  }
+  return next;
+}
+
+/**
+ * The known audience of the session's refresh token: the one a refresh that sends no audience is issued for. It is
+ * `undefined` when the session has none recorded, or when the refresh token was replaced without updating it (by an
+ * older SDK, an app's `updateSession`, or a hook), which the fingerprint detects.
+ *
+ * @param stateData The session.
+ * @returns The audience label of the refresh token, or `undefined` when it is not known.
+ */
+export function getRefreshTokenAudience(stateData: StateData | undefined): string | undefined {
+  const audience = stateData?.internal?.refreshTokenAudience;
+  const fingerprint = stateData?.internal?.refreshTokenFingerprint;
+  if (!audience || !stateData?.refreshToken || fingerprint !== fingerprintRefreshToken(stateData.refreshToken)) {
+    return undefined;
+  }
+  return audience;
 }
 
 /**
