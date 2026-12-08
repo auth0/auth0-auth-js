@@ -126,6 +126,7 @@ describe('AuthClient.embedded', () => {
   test('is an EmbeddedClient, and the package entry exports the public surface', () => {
     expect(newClient().embedded).toBeInstanceOf(EmbeddedClient);
     expect(EMBEDDED_CAPABILITIES).toContain('action:verify:otp:v1');
+    expect(EMBEDDED_CAPABILITIES).toContain('action:verify:passkey:v1');
     expect(new EmbeddedAuthorizeError('m', { error: 'e', isRetryable: false })).toBeInstanceOf(Error);
   });
 

@@ -140,6 +140,58 @@ describe('parseNextAction', () => {
     });
   });
 
+  describe('action:verify:passkey:v1', () => {
+    const options = { challenge: 'Y2hhbGxlbmdl', timeout: 60000, userVerification: 'preferred', rpId: 'login.example.com' };
+
+    test('is parsed to authnParamsPublicKey', () => {
+      expect(parseNextAction({ action: 'action:verify:passkey:v1', authn_params_public_key: options })).toEqual({
+        action: 'action:verify:passkey:v1',
+        authnParamsPublicKey: options,
+      });
+    });
+
+    test('keeps hints and allowCredentials, and drops hints that are not text', () => {
+      const allowCredentials = [{ id: 'abc', type: 'public-key', transports: ['internal'] }];
+      expect(
+        parseNextAction({
+          action: 'action:verify:passkey:v1',
+          authn_params_public_key: { ...options, hints: ['client-device', 3, 'hybrid'], allowCredentials },
+        })
+      ).toEqual({
+        action: 'action:verify:passkey:v1',
+        authnParamsPublicKey: { ...options, hints: ['client-device', 'hybrid'], allowCredentials },
+      });
+    });
+
+    test('leaves out the optional fields that are absent, and fields it does not know', () => {
+      expect(
+        parseNextAction({
+          action: 'action:verify:passkey:v1',
+          authn_params_public_key: { challenge: 'c', rpId: 'r', somethingNew: true },
+        })
+      ).toEqual({ action: 'action:verify:passkey:v1', authnParamsPublicKey: { challenge: 'c', rpId: 'r' } });
+    });
+
+    test.each([
+      ['no options', undefined],
+      ['options that are not an object', 'x'],
+      ['no challenge', { ...options, challenge: undefined }],
+      ['no rpId', { ...options, rpId: undefined }],
+      ['a timeout that is not a number', { ...options, timeout: '60000' }],
+      ['a negative timeout', { ...options, timeout: -1 }],
+      ['a userVerification that is not text', { ...options, userVerification: 1 }],
+      ['hints that are not a list', { ...options, hints: 'client-device' }],
+      ['allowCredentials that are not a list', { ...options, allowCredentials: {} }],
+      ['an allowCredentials entry that is not an object', { ...options, allowCredentials: [{ id: 'a', type: 'public-key' }, 'x'] }],
+      ['an allowCredentials entry with no id', { ...options, allowCredentials: [{ type: 'public-key' }] }],
+      ['an allowCredentials entry with no type', { ...options, allowCredentials: [{ id: 'a' }] }],
+    ])('%s becomes unknown', (_name, params) => {
+      expect(parseNextAction({ action: 'action:verify:passkey:v1', authn_params_public_key: params })).toEqual(
+        unknown('action:verify:passkey:v1')
+      );
+    });
+  });
+
   describe('action:verify:oob:v1', () => {
     test('is parsed to pollInMs', () => {
       expect(parseNextAction({ action: 'action:verify:oob:v1', poll_in_ms: 2000 })).toEqual({

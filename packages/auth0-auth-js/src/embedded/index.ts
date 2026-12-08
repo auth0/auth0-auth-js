@@ -20,6 +20,8 @@ export type {
   EmbeddedVerifyOtpOptions,
   EmbeddedVerifyPasswordOptions,
   EmbeddedVerifyRecoveryCodeOptions,
+  EmbeddedVerifyPasskeyOptions,
+  EmbeddedPasskeyRequestOptions,
   EmbeddedConfirmSignupOptions,
   EmbeddedConfirmTotpOptions,
   EmbeddedEnrollPhoneOptions,

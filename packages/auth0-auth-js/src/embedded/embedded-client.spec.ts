@@ -34,6 +34,21 @@ const nextBody = (authSession: string, next: unknown[], reason?: string) => ({
 
 const emailNext = [{ action: 'action:identify:email:v1' }];
 
+/** What `credential.toJSON()` gives for a passkey login: every field the server's schema knows. */
+const assertion = {
+  id: 'cred-id',
+  rawId: 'cred-id',
+  type: 'public-key',
+  authenticatorAttachment: 'platform',
+  clientExtensionResults: { appid: true },
+  response: {
+    clientDataJSON: 'Y2xpZW50',
+    authenticatorData: 'YXV0aA',
+    signature: 'c2ln',
+    userHandle: 'dXNlcg',
+  },
+};
+
 function mockToken(): TokenResponse {
   const token = new TokenResponse('access-token', Math.floor(Date.now() / 1000) + 3600, 'id-token', 'refresh-token');
   token.tokenType = 'Bearer';
@@ -297,6 +312,68 @@ describe('steps', () => {
       (c: EmbeddedClient) => c.enrollRecoveryCode({ authSession }),
       { action: 'action:enroll:recovery-code:v1' },
     ],
+    [
+      'verifyPasskey (only the fields the server knows are sent)',
+      (c: EmbeddedClient) =>
+        c.verifyPasskey({
+          authSession,
+          credential: {
+            ...assertion,
+            // A library can add fields the server's closed schema does not accept.
+            transports: ['internal'],
+            response: { ...assertion.response, transports: ['internal'] },
+          } as typeof assertion,
+        }),
+      { action: 'action:verify:passkey:v1', authn_response: assertion },
+    ],
+    [
+      'verifyPasskey (optional fields left out when absent)',
+      (c: EmbeddedClient) =>
+        c.verifyPasskey({
+          authSession,
+          credential: {
+            id: 'cred',
+            rawId: 'cred',
+            type: 'public-key',
+            response: { clientDataJSON: 'cd', authenticatorData: 'ad', signature: 'sig' },
+          },
+        }),
+      {
+        action: 'action:verify:passkey:v1',
+        authn_response: {
+          id: 'cred',
+          rawId: 'cred',
+          type: 'public-key',
+          response: { clientDataJSON: 'cd', authenticatorData: 'ad', signature: 'sig' },
+        },
+      },
+    ],
+    [
+      'verifyPasskey (a null attachment and an empty userHandle are left out)',
+      (c: EmbeddedClient) =>
+        c.verifyPasskey({
+          authSession,
+          credential: {
+            ...assertion,
+            authenticatorAttachment: null,
+            response: { ...assertion.response, userHandle: '' },
+          } as unknown as typeof assertion,
+        }),
+      {
+        action: 'action:verify:passkey:v1',
+        authn_response: {
+          id: assertion.id,
+          rawId: assertion.rawId,
+          type: assertion.type,
+          clientExtensionResults: assertion.clientExtensionResults,
+          response: {
+            clientDataJSON: assertion.response.clientDataJSON,
+            authenticatorData: assertion.response.authenticatorData,
+            signature: assertion.response.signature,
+          },
+        },
+      },
+    ],
     ['signup', (c: EmbeddedClient) => c.signup({ authSession }), { action: 'action:signup:v1' }],
     [
       'confirmSignup (with password)',
@@ -334,6 +411,31 @@ describe('steps', () => {
     expect(request.method).toBe('POST');
     expect(request.body).toStrictEqual({ client_id: clientId, auth_session: authSession, ...fields });
     expect(step.status).toBe('next');
+  });
+
+  test.each([
+    ['undefined', undefined],
+    ['a string', 'credential'],
+    ['an object with ArrayBuffer fields (the PublicKeyCredential itself)', {
+      id: 'cred',
+      rawId: new ArrayBuffer(8),
+      type: 'public-key',
+      response: { clientDataJSON: new ArrayBuffer(8), authenticatorData: new ArrayBuffer(8), signature: new ArrayBuffer(8) },
+    }],
+    ['no response', { id: 'cred', rawId: 'cred', type: 'public-key' }],
+    ['without a rawId', { ...assertion, rawId: undefined }],
+    ['without a type', { ...assertion, type: undefined }],
+    ['without authenticatorData', { ...assertion, response: { ...assertion.response, authenticatorData: undefined } }],
+    ['an empty signature', { ...assertion, response: { ...assertion.response, signature: '' } }],
+    ['no id', { ...assertion, id: undefined }],
+  ])('verifyPasskey rejects a credential that is %s locally and sends nothing', async (_name, credential) => {
+    const { embedded, fetchMock } = setup();
+
+    const error = await embedded.verifyPasskey({ authSession, credential: credential as never }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(TypeError);
+    expect(error.message).toContain('credential.toJSON()');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   test.each(['bogus', 'constructor', 'toString', '', undefined])(

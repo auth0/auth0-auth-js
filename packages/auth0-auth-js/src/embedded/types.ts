@@ -1,5 +1,5 @@
 import type { TelemetryConfig } from '../telemetry.js';
-import type { GrantRequestFn } from '../passkey/types.js';
+import type { GrantRequestFn, PasskeyCredentialResponse, PasskeyRequestOptions } from '../passkey/types.js';
 
 /**
  * Every action this SDK can send to `POST /e/authorize`, as the wire name the server uses.
@@ -22,6 +22,7 @@ export const EMBEDDED_CAPABILITIES = Object.freeze([
   'action:challenge:push:v1',
   'action:verify:otp:v1',
   'action:verify:password:v1',
+  'action:verify:passkey:v1',
   'action:verify:oob:v1',
   'action:verify:recovery-code:v1',
   'action:confirm:recovery-code:v1',
@@ -71,6 +72,8 @@ export type EmbeddedReason =
   | 'slow_down'
   | 'enrollment_expired'
   | 'invalid_identifier_or_password'
+  | 'invalid_passkey'
+  | 'passkey_registration_failed'
   | 'password_required'
   | 'password_not_accepted'
   | 'invalid_password'
@@ -81,6 +84,20 @@ export type EmbeddedReason =
   | 'too_many_requests'
   | 'unknown_error'
   | (string & {});
+
+/**
+ * The WebAuthn options of an `action:verify:passkey:v1` item. Decode `challenge` (and the `id` of each
+ * `allowCredentials` entry) from base64url to bytes, then pass the options to
+ * `navigator.credentials.get({ publicKey })`.
+ *
+ * @category Embedded Authorization
+ */
+export interface EmbeddedPasskeyRequestOptions extends PasskeyRequestOptions {
+  /** Which kind of authenticator the browser should prefer, for example `client-device` or `hybrid`. */
+  hints?: string[];
+  /** The credentials the user may use. Absent when any passkey for `rpId` may be used. */
+  allowCredentials?: Record<string, unknown>[];
+}
 
 /**
  * An action the server offers the user as the next step. Pick the screen to render by `action`,
@@ -133,6 +150,14 @@ export type NextAction =
       index: number;
       /** The device name, for display. */
       name: string;
+    }
+  | {
+      action: 'action:verify:passkey:v1';
+      /**
+       * The WebAuthn options for the browser. They are offered only in the first step of a flow, on a custom
+       * domain, and again with a fresh `challenge` after `reason: 'invalid_passkey'`.
+       */
+      authnParamsPublicKey: EmbeddedPasskeyRequestOptions;
     }
   | {
       action: 'action:verify:otp:v1';
@@ -385,6 +410,19 @@ export interface EmbeddedEnrollPhoneOptions extends EmbeddedStepOptions {
   phone: string;
   /** How to deliver the code. Pick from the `deliveryMethods` of the `action:enroll:phone:v1` item. */
   deliveryMethod: EmbeddedDeliveryMethod;
+}
+
+/**
+ * Options for {@link EmbeddedClient.verifyPasskey}.
+ *
+ * @category Embedded Authorization
+ */
+export interface EmbeddedVerifyPasskeyOptions extends EmbeddedStepOptions {
+  /**
+   * What the browser returned from `navigator.credentials.get()`, as JSON: the result of
+   * `credential.toJSON()`, with every binary field as base64url text.
+   */
+  credential: PasskeyCredentialResponse;
 }
 
 /**

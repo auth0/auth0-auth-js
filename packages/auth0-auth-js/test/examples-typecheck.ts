@@ -187,6 +187,11 @@ async function typeCheckEmbedded() {
 
   // A step is `next` or `code`, narrowed by `status`
   const step: EmbeddedStep = await client.embedded.verifyOtp({ authSession: start.authSession, otp: '123456' });
+  const passkeyStep: EmbeddedStep = await client.embedded.verifyPasskey({
+    authSession: start.authSession,
+    credential: { id: 'id', rawId: 'id', type: 'public-key', response: { clientDataJSON: 'c', authenticatorData: 'a', signature: 's', userHandle: 'u' } },
+  });
+  void passkeyStep;
   if (step.status === 'code') {
     // getTokenByCode: no flag -> TokenResponse; fullResponse -> ApiResponse<TokenResponse>
     const tokens: TokenResponse = await client.embedded.getTokenByCode({ code: step.code, codeVerifier: verifier });
@@ -226,6 +231,8 @@ function renderItem(item: NextAction): string {
       return `${item.index} ${item.name}`;
     case 'action:verify:otp:v1':
       return `${item.channel} ${item.identifier ?? ''}`;
+    case 'action:verify:passkey:v1':
+      return `${item.authnParamsPublicKey.rpId} ${item.authnParamsPublicKey.challenge}`;
     case 'action:verify:oob:v1':
       return `${item.pollInMs} ${item.uri ?? ''}`;
     case 'action:confirm:recovery-code:v1':
