@@ -123,6 +123,31 @@ const endsFlow = (error: EmbeddedAuthorizeError): boolean => {
 };
 
 /**
+ * Reads the challenge the authenticator signed from the JSON of a credential, before anything is sent. The
+ * `PublicKeyCredential` itself has `ArrayBuffer`s in `response`: say what to send instead of reporting a missing
+ * argument. A `clientDataJSON` that cannot be read is a missing argument, because starting again would not help.
+ */
+function readCredentialChallenge(credential: unknown, method: string, field: string): string {
+  const clientDataJSON: unknown = (credential as { response?: { clientDataJSON?: unknown } } | null | undefined)
+    ?.response?.clientDataJSON;
+
+  if (clientDataJSON !== undefined && typeof clientDataJSON !== 'string') {
+    throw new TypeError(
+      `${method}: '${field}' must be the JSON of the credential, the result of \`credential.toJSON()\`, with ` +
+        'base64url text for every binary field.'
+    );
+  }
+
+  const signedChallenge = readSignedChallenge(clientDataJSON);
+
+  if (!signedChallenge) {
+    throw new MissingRequiredArgumentError(`${field}.response.clientDataJSON`);
+  }
+
+  return signedChallenge;
+}
+
+/**
  * Embedded Authorize: sign users in with screens your application builds, while Auth0 decides the steps.
  *
  * Every method does one thing for one HTTP request of your application: it reads the flow from the
@@ -466,24 +491,7 @@ export class ServerEmbeddedClient<TStoreOptions = unknown> {
       throw new MissingRequiredArgumentError('credential');
     }
 
-    const clientDataJSON: unknown = options.credential.response?.clientDataJSON;
-
-    // The `PublicKeyCredential` itself has `ArrayBuffer`s here. Say what to send instead of reporting a missing
-    // argument.
-    if (clientDataJSON !== undefined && typeof clientDataJSON !== 'string') {
-      throw new TypeError(
-        "verifyPasskey: 'credential' must be the JSON of the credential, the result of `credential.toJSON()`, with " +
-          'base64url text for every binary field.'
-      );
-    }
-
-    // The challenge the authenticator signed. When it cannot be read, the check below would report a credential
-    // from another login, and starting again would not help.
-    const signedChallenge = readSignedChallenge(clientDataJSON);
-
-    if (!signedChallenge) {
-      throw new MissingRequiredArgumentError('credential.response.clientDataJSON');
-    }
+    const signedChallenge = readCredentialChallenge(options.credential, 'verifyPasskey', 'credential');
 
     return this.#step(
       (client, authSession, flow) => {
@@ -806,14 +814,26 @@ export class ServerEmbeddedClient<TStoreOptions = unknown> {
    * - `'password_not_accepted'`: one was sent, and the connection does not collect one. Send `confirmSignup()` without a password.
    * - `'custom_fields_max_size_exceeded'`: `customFields` are over a limit of Auth0.
    * - `'validation_error'`: a pre-user-registration Action rejected the input. Show its `customErrorMessage`.
+   * - `'passkey_registration_failed'`: Auth0 could not register the passkey. The item comes back: try again with its
+   *   options, or sign up without a passkey.
+   *
+   * When the item has `authnParamsPublicKey`, the user can create a passkey instead of a password: send the options
+   * to the browser, which decodes `challenge` and `user.id` from base64url and calls
+   * `navigator.credentials.create({ publicKey })`, and pass the result as JSON (`credential.toJSON()`) as `passkey`.
+   * Send `password` or `passkey`, never both: Auth0 ends the login with `invalid_request` when it gets both. Before it
+   * calls Auth0, this checks that the stored item offers a passkey and that the passkey names its challenge, like
+   * `verifyPasskey()` does. After a reason other than `passkey_registration_failed`, send the same passkey again: the
+   * item keeps its challenge.
    *
    * Do not log or store the password.
    *
-   * @param options The new password, when the connection collects one, and the custom fields.
+   * @param options The new password or passkey, and the custom fields.
    * @param storeOptions Options passed to the Transaction Store, and to the State Store when this step finishes the login.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the request to Auth0, and to the token exchange when this step finishes the login.
    *
-   * @throws {MissingTransactionError} When no login is in progress or it has expired. Call `authorize()`. Auth0 is not called.
+   * @throws {MissingRequiredArgumentError} When `passkey` is sent and its `response.clientDataJSON` is missing or cannot be read. Auth0 is not called, and the flow is kept.
+   * @throws {TypeError} When `passkey` is not the JSON of a credential: `response.clientDataJSON` is not text (for example the `PublicKeyCredential` itself), or another field the SDK sends is missing or not text. Auth0 is not called, and the flow is kept.
+   * @throws {MissingTransactionError} When no login is in progress or it has expired (call `authorize()`), or when the passkey was made for another challenge than the one of the stored item, or the stored item offers no passkey (reload with `getNext()`; the flow is kept). Auth0 is not called.
    * @throws {EmbeddedAuthorizeError} When Auth0 rejects the step or cannot be reached. See the documentation for what happens to the stored flow.
    * @throws {TokenByCodeError} When this step finishes the login and the token exchange fails. The flow is already deleted: start again with `authorize()`.
    * @throws {SessionExpiredError} When this step finishes the login and the ID token's `session_expiry` is already in the past; nothing is persisted.
@@ -826,12 +846,38 @@ export class ServerEmbeddedClient<TStoreOptions = unknown> {
     storeOptions?: TStoreOptions,
     requestOptions?: RequestOptions
   ): Promise<EmbeddedResult> {
+    const passkey = options?.passkey;
+    const signedChallenge = passkey === undefined ? undefined : readCredentialChallenge(passkey, 'confirmSignup', 'passkey');
+
     return this.#step(
-      (client, authSession) =>
-        client.confirmSignup(
-          { password: options?.password, customFields: options?.customFields, authSession },
+      (client, authSession, flow) => {
+        const offered = flow.next.find((item) => item.action === 'action:signup:confirm:v1');
+
+        // A passkey made for another login (another tab, before a newer start replaced the stored one) would be
+        // ignored by Auth0 when the stored item offers none, and the account would be created without it. Without a
+        // `signup:confirm` item at all, Auth0 answers for an action it does not offer (`invalid_request`).
+        if (signedChallenge !== undefined && offered?.action === 'action:signup:confirm:v1') {
+          if (!offered.authnParamsPublicKey) {
+            throw new MissingTransactionError(
+              'The signup step in progress does not offer a passkey. Reload to get the current step with ' +
+                '`embedded.getNext()`, and send a passkey only when its item has `authnParamsPublicKey`.'
+            );
+          }
+
+          if (!isSameChallenge(signedChallenge, offered.authnParamsPublicKey.challenge)) {
+            throw new MissingTransactionError(
+              'The passkey was not created for the signup step in progress. Reload to get the current options with ' +
+                '`embedded.getNext()`, or call `embedded.authorize()` to start again. If this happens on every attempt, ' +
+                'check that the browser decodes the challenge in `authnParamsPublicKey` from base64url before it calls `navigator.credentials.create()`.'
+            );
+          }
+        }
+
+        return client.confirmSignup(
+          { password: options?.password, passkey, customFields: options?.customFields, authSession },
           requestOptions
-        ),
+        );
+      },
       storeOptions,
       requestOptions
     );

@@ -128,6 +128,34 @@ const credentialFor = (challenge: string) => ({
   },
 });
 
+/** The WebAuthn creation options of a `signup:confirm` item that offers a passkey. */
+const creationOptions = (challenge: string) => ({
+  challenge,
+  rp: { id: 'login.example.com', name: 'Example' },
+  user: { id: 'dXNlcg', name: 'jane@example.com', displayName: 'jane@example.com' },
+  pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+  authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' },
+  timeout: 900000,
+});
+const signupConfirmNext = (challenge: string) => [
+  { action: 'action:signup:confirm:v1', authn_params_public_key: creationOptions(challenge) },
+];
+
+/** What `credential.toJSON()` gives after the browser created a passkey for `challenge`. */
+const registrationFor = (challenge: string) => ({
+  id: 'new-cred',
+  rawId: 'new-cred',
+  type: 'public-key',
+  authenticatorAttachment: 'platform',
+  response: {
+    clientDataJSON: Buffer.from(
+      JSON.stringify({ type: 'webauthn.create', challenge, origin: 'https://login.example.com' })
+    ).toString('base64url'),
+    attestationObject: 'YXR0ZXN0',
+    transports: ['internal'],
+  },
+});
+
 /** What the SDK makes of `identifyNext`: the action it does not know is kept, as `unknown`. */
 const parsedIdentifyNext = [
   { action: 'action:identify:email:v1' },
@@ -1414,6 +1442,130 @@ describe('passkey login', () => {
       makeClient().embedded.verifyPasskey({ credential: credentialFor('Y2hhbGxlbmdl') }, newBrowser())
     ).rejects.toBeInstanceOf(MissingTransactionError);
     expect(requests).toHaveLength(0);
+  });
+});
+
+describe('passkey signup', () => {
+  test('signs a user up with a passkey: getNext shows the options, confirmSignup sends the passkey and ends the login', async () => {
+    const tokenBodies = tokenSuccess();
+    const sc = makeClient();
+    const { browser } = await startFlow(sc, signupConfirmNext('Y2hhbGxlbmdl'));
+    const requests = onAuthorize(() => HttpResponse.json({ authorization_code: 'code-123' }));
+
+    expect(await sc.embedded.getNext(browser)).toEqual([
+      { action: 'action:signup:confirm:v1', authnParamsPublicKey: creationOptions('Y2hhbGxlbmdl') },
+    ]);
+
+    expect(
+      await sc.embedded.confirmSignup(
+        { passkey: registrationFor('Y2hhbGxlbmdl'), customFields: { plan: 'pro' } },
+        browser
+      )
+    ).toStrictEqual({ status: 'authenticated' });
+
+    expect(requests[0]!.body).toStrictEqual({
+      client_id: clientId,
+      auth_session: 'session-1',
+      action: 'action:signup:confirm:v1',
+      passkey: registrationFor('Y2hhbGxlbmdl'),
+      custom_fields: { plan: 'pro' },
+    });
+    expect(tokenBodies).toHaveLength(1);
+    expect(browser.cookies.size).toBe(0);
+  });
+
+  test.each([
+    ['made for another challenge', signupConfirmNext('Y3VycmVudA'), 'navigator.credentials.create()'],
+    ['sent when the stored item offers no passkey', [{ action: 'action:signup:confirm:v1' }], 'does not offer a passkey'],
+  ])('a passkey %s is refused without a request, and the flow is kept', async (_name, next, message) => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc, next);
+    const before = snapshot(browser);
+    const requests = answerWith();
+
+    const error = await sc.embedded.confirmSignup({ passkey: registrationFor('c3RhbGU') }, browser).catch((e) => e);
+
+    expect(error).toBeInstanceOf(MissingTransactionError);
+    expect(error.message).toContain(message);
+    expect(requests).toHaveLength(0);
+    expect(snapshot(browser)).toBe(before);
+  });
+
+  test('without a signup:confirm item in the stored login, Auth0 decides', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    const requests = answerWith(otpNext);
+
+    await sc.embedded.confirmSignup({ passkey: registrationFor('Y2hhbGxlbmdl') }, browser);
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.body).toMatchObject({ passkey: registrationFor('Y2hhbGxlbmdl') });
+  });
+
+  test('passkey_registration_failed is a next step with the item again, and the same passkey can be sent again', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc, signupConfirmNext('Zmlyc3Q'));
+    onAuthorize(() =>
+      HttpResponse.json(nextBody('session-2', signupConfirmNext('Zmlyc3Q'), 'passkey_registration_failed'), {
+        status: 403,
+      })
+    );
+
+    expect(await sc.embedded.confirmSignup({ passkey: registrationFor('Zmlyc3Q') }, browser)).toEqual({
+      status: 'next',
+      next: [{ action: 'action:signup:confirm:v1', authnParamsPublicKey: creationOptions('Zmlyc3Q') }],
+      reason: 'passkey_registration_failed',
+    });
+
+    const requests = answerWith(otpNext);
+    await sc.embedded.confirmSignup({ passkey: registrationFor('Zmlyc3Q') }, browser);
+    expect(requests[0]!.body.auth_session).toBe('session-2');
+  });
+
+  test.each([
+    ['null', null],
+    ['a passkey without a response', {}],
+    ['a clientDataJSON that is not base64url JSON', { ...registrationFor('x'), response: { ...registrationFor('x').response, clientDataJSON: '%%%' } }],
+  ])('%s throws MissingRequiredArgumentError without a request, and keeps the flow', async (_name, passkey) => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc, signupConfirmNext('x'));
+    const before = snapshot(browser);
+    const requests = answerWith();
+
+    const error = await sc.embedded.confirmSignup({ passkey: passkey as never }, browser).catch((e) => e);
+
+    expect(error).toBeInstanceOf(MissingRequiredArgumentError);
+    expect(error.message).toContain("'passkey.response.clientDataJSON'");
+    expect(requests).toHaveLength(0);
+    expect(snapshot(browser)).toBe(before);
+  });
+
+  test.each([
+    [
+      'the PublicKeyCredential itself (binary fields are ArrayBuffers)',
+      {
+        id: 'new-cred',
+        rawId: new ArrayBuffer(8),
+        type: 'public-key',
+        response: { clientDataJSON: new ArrayBuffer(8), attestationObject: new ArrayBuffer(8) },
+      },
+    ],
+    [
+      'a passkey without an attestationObject',
+      { ...registrationFor('Y2hhbGxlbmdl'), response: { ...registrationFor('Y2hhbGxlbmdl').response, attestationObject: undefined } },
+    ],
+  ])('%s throws a TypeError that names toJSON(), without a request, and keeps the flow', async (_name, passkey) => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc, signupConfirmNext('Y2hhbGxlbmdl'));
+    const before = snapshot(browser);
+    const requests = answerWith();
+
+    const error = await sc.embedded.confirmSignup({ passkey: passkey as never }, browser).catch((e) => e);
+
+    expect(error).toBeInstanceOf(TypeError);
+    expect(error.message).toContain('credential.toJSON()');
+    expect(requests).toHaveLength(0);
+    expect(snapshot(browser)).toBe(before);
   });
 });
 

@@ -103,9 +103,10 @@ export interface EmbeddedChallengeInput {
 export type EmbeddedChallengePhoneInput = Omit<EmbeddedChallengePhoneOptions, 'authSession'>;
 
 /**
- * Options for `embedded.confirmSignup()`: the new password, when the connection collects one, and the custom fields
- * for the tenant's pre-user-registration Action. Send the password when the `action:signup:confirm:v1` item has
- * `passwordComplexity`, or after `reason: 'password_required'`.
+ * Options for `embedded.confirmSignup()`: the new password or passkey, when the connection collects one, and the
+ * custom fields for the tenant's pre-user-registration Action. Send the password when the `action:signup:confirm:v1`
+ * item has `passwordComplexity`, or after `reason: 'password_required'`. Send a passkey, instead of a password, when
+ * the item has `authnParamsPublicKey`.
  *
  * @interface
  * @category Embedded Authorization
