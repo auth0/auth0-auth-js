@@ -27,6 +27,7 @@ import type {
   EmbeddedStepOptions,
   EmbeddedVerifyOtpOptions,
   EmbeddedVerifyPasswordOptions,
+  EmbeddedVerifyRecoveryCodeOptions,
 } from './types.js';
 import type { GrantRequestFn } from '../passkey/types.js';
 import { parseAuthorizationCode, parseErrorBody, parseInsufficientAuthorization, parseJson } from './utils.js';
@@ -380,12 +381,25 @@ export class EmbeddedClient {
   }
 
   /**
+   * Asks Auth0 to send a push notification to one of the user's devices. Then poll
+   * {@link EmbeddedClient.verifyOob} at the `pollInMs` the server gave.
+   *
+   * @param options - The latest `authSession` and the `index` of the `action:challenge:push:v1` item
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
+   */
+  async challengePush(options: EmbeddedChallengeOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
+    return this.#step(options.authSession, 'action:challenge:push:v1', { index: options.index }, requestOptions);
+  }
+
+  /**
    * Sends the one-time code the user typed.
    *
    * A wrong code is not an error: the result is a `next` step with `reason` set to
    * `invalid_code` or `invalid_identifier_or_code`.
    *
-   * @param options - The latest `authSession` and the digits
+   * @param options - The latest `authSession`, the digits, and `type` (`oob` by default, `totp` for an
+   * authenticator app)
    * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
    * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
    */
@@ -393,7 +407,7 @@ export class EmbeddedClient {
     return this.#step(
       options.authSession,
       'action:verify:otp:v1',
-      { otp: options.otp, type: 'oob' },
+      { otp: options.otp, type: options.type ?? 'oob' },
       requestOptions
     );
   }
@@ -413,6 +427,46 @@ export class EmbeddedClient {
     requestOptions?: RequestOptions
   ): Promise<EmbeddedStep> {
     return this.#step(options.authSession, 'action:verify:password:v1', { password: options.password }, requestOptions);
+  }
+
+  /**
+   * Checks whether the user approved a push notification. Call it once per `pollInMs`: polling
+   * sooner gets the reason `slow_down`. While the user has not answered, the result is a `next`
+   * step with `reason: 'authorization_pending'`.
+   *
+   * @param options - The latest `authSession`
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request (`access_denied` with reason
+   * `authorization_rejected` when the user denied it, `challenge_expired` when it timed out)
+   */
+  async verifyOob(options: EmbeddedStepOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
+    return this.#step(options.authSession, 'action:verify:oob:v1', {}, requestOptions);
+  }
+
+  /**
+   * Sends a recovery code the user typed, to pass a second factor.
+   *
+   * @param options - The latest `authSession` and the recovery code
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
+   */
+  async verifyRecoveryCode(
+    options: EmbeddedVerifyRecoveryCodeOptions,
+    requestOptions?: RequestOptions
+  ): Promise<EmbeddedStep> {
+    return this.#step(options.authSession, 'action:verify:recovery-code:v1', { code: options.code }, requestOptions);
+  }
+
+  /**
+   * Confirms the user saved the new recovery code that Auth0 issued after a recovery code was
+   * used. Show `newCode` from the `action:confirm:recovery-code:v1` item first.
+   *
+   * @param options - The latest `authSession`
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
+   */
+  async confirmRecoveryCode(options: EmbeddedStepOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
+    return this.#step(options.authSession, 'action:confirm:recovery-code:v1', {}, requestOptions);
   }
 
   /**

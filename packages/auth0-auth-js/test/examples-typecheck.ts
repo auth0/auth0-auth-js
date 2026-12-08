@@ -214,13 +214,20 @@ function renderItem(item: NextAction): string {
     case 'action:identify:phone:v1':
     case 'action:identify:username:v1':
     case 'action:verify:password:v1':
+    case 'action:verify:recovery-code:v1':
       return item.action;
     case 'action:challenge:email:v1':
       return `${item.index} ${item.identifier}`;
     case 'action:challenge:phone:v1':
       return `${item.index} ${item.identifier} ${item.deliveryMethods.join(',')}`;
+    case 'action:challenge:push:v1':
+      return `${item.index} ${item.name}`;
     case 'action:verify:otp:v1':
       return `${item.channel} ${item.identifier ?? ''}`;
+    case 'action:verify:oob:v1':
+      return String(item.pollInMs);
+    case 'action:confirm:recovery-code:v1':
+      return item.newCode;
     case 'action:signup:v1':
       return item.identifiers.map((i) => `${i.type}:${i.required}`).join(',');
     case 'action:signup:confirm:v1':

@@ -19,8 +19,12 @@ export const EMBEDDED_CAPABILITIES = Object.freeze([
   'action:identify:username:v1',
   'action:challenge:email:v1',
   'action:challenge:phone:v1',
+  'action:challenge:push:v1',
   'action:verify:otp:v1',
   'action:verify:password:v1',
+  'action:verify:oob:v1',
+  'action:verify:recovery-code:v1',
+  'action:confirm:recovery-code:v1',
   'action:signup:v1',
   'action:signup:confirm:v1',
 ] as const);
@@ -58,6 +62,8 @@ export type EmbeddedDeliveryMethod = 'text' | 'voice';
 export type EmbeddedReason =
   | 'invalid_identifier_or_code'
   | 'invalid_code'
+  | 'authorization_pending'
+  | 'slow_down'
   | 'invalid_identifier_or_password'
   | 'password_required'
   | 'password_not_accepted'
@@ -82,7 +88,7 @@ export type EmbeddedReason =
  * New actions are added to this union over time. A `switch` that ends in a `never` check, as in
  * the examples, fails to compile after an upgrade that adds one: add the case or fall back.
  *
- * `identifier` and `rawAction` come from the server. Render them as text.
+ * `identifier`, `name`, `newCode` and `rawAction` come from the server. Render them as text.
  *
  * @category Embedded Authorization
  */
@@ -92,7 +98,8 @@ export type NextAction =
         | 'action:identify:email:v1'
         | 'action:identify:phone:v1'
         | 'action:identify:username:v1'
-        | 'action:verify:password:v1';
+        | 'action:verify:password:v1'
+        | 'action:verify:recovery-code:v1';
     }
   | {
       action: 'action:challenge:email:v1';
@@ -111,11 +118,30 @@ export type NextAction =
       deliveryMethods: EmbeddedDeliveryMethod[];
     }
   | {
+      action: 'action:challenge:push:v1';
+      /** Which of the user's push authenticators to notify. Pass it back as `index`. */
+      index: number;
+      /** The device name, for display. */
+      name: string;
+    }
+  | {
       action: 'action:verify:otp:v1';
-      /** Where the code was sent. */
-      channel: 'email' | 'sms' | 'voice';
+      /** Where the code was sent, or `totp` for an authenticator app. */
+      channel: 'email' | 'sms' | 'voice' | 'totp';
       /** The masked address the code went to, when the server sends it. */
       identifier?: string;
+    }
+  | {
+      action: 'action:verify:oob:v1';
+      /** How long to wait between polls, in milliseconds. Polling sooner gets `slow_down`. */
+      pollInMs: number;
+    }
+  | {
+      action: 'action:confirm:recovery-code:v1';
+      /**
+       * The new recovery code. Show it to the user once: the user must save it before continuing.
+       */
+      newCode: string;
     }
   | {
       action: 'action:signup:v1';
@@ -245,7 +271,7 @@ export interface EmbeddedIdentifyOptions extends EmbeddedStepOptions {
 }
 
 /**
- * Options for {@link EmbeddedClient.challengeEmail}.
+ * Options for {@link EmbeddedClient.challengeEmail} and {@link EmbeddedClient.challengePush}.
  *
  * @category Embedded Authorization
  */
@@ -272,6 +298,11 @@ export interface EmbeddedChallengePhoneOptions extends EmbeddedChallengeOptions 
 export interface EmbeddedVerifyOtpOptions extends EmbeddedStepOptions {
   /** The digits the user typed. */
   otp: string;
+  /**
+   * `oob` for a code Auth0 sent by email, SMS or voice (the default). `totp` for a code from an
+   * authenticator app.
+   */
+  type?: 'oob' | 'totp';
 }
 
 /**
@@ -282,6 +313,16 @@ export interface EmbeddedVerifyOtpOptions extends EmbeddedStepOptions {
 export interface EmbeddedVerifyPasswordOptions extends EmbeddedStepOptions {
   /** The password the user typed. It is a credential: never log it. */
   password: string;
+}
+
+/**
+ * Options for {@link EmbeddedClient.verifyRecoveryCode}.
+ *
+ * @category Embedded Authorization
+ */
+export interface EmbeddedVerifyRecoveryCodeOptions extends EmbeddedStepOptions {
+  /** The recovery code the user typed. It is a credential: never log it. */
+  code: string;
 }
 
 /**

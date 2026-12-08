@@ -15,7 +15,7 @@ function isNonNegativeInteger(value: unknown): value is number {
 }
 
 const DELIVERY_METHODS: ReadonlySet<string> = new Set<EmbeddedDeliveryMethod>(['text', 'voice']);
-const OTP_CHANNELS: ReadonlySet<string> = new Set(['email', 'sms', 'voice']);
+const OTP_CHANNELS: ReadonlySet<string> = new Set(['email', 'sms', 'voice', 'totp']);
 
 type ActionParser = (raw: JsonObject) => NextAction | undefined;
 
@@ -28,6 +28,7 @@ function bare(
     | 'action:identify:phone:v1'
     | 'action:identify:username:v1'
     | 'action:verify:password:v1'
+    | 'action:verify:recovery-code:v1'
 ): ActionParser {
   return () => ({ action });
 }
@@ -85,6 +86,7 @@ const ACTION_PARSERS: ReadonlyMap<string, ActionParser> = new Map<string, Action
   ['action:identify:phone:v1', bare('action:identify:phone:v1')],
   ['action:identify:username:v1', bare('action:identify:username:v1')],
   ['action:verify:password:v1', bare('action:verify:password:v1')],
+  ['action:verify:recovery-code:v1', bare('action:verify:recovery-code:v1')],
   [
     'action:challenge:email:v1',
     (raw) =>
@@ -106,16 +108,33 @@ const ACTION_PARSERS: ReadonlyMap<string, ActionParser> = new Map<string, Action
     },
   ],
   [
+    'action:challenge:push:v1',
+    (raw) =>
+      isNonNegativeInteger(raw.index) && isString(raw.name)
+        ? { action: 'action:challenge:push:v1', index: raw.index, name: raw.name }
+        : undefined,
+  ],
+  [
     'action:verify:otp:v1',
     (raw) => {
       if (!isString(raw.channel) || !OTP_CHANNELS.has(raw.channel)) return undefined;
       if (raw.identifier !== undefined && !isString(raw.identifier)) return undefined;
       return {
         action: 'action:verify:otp:v1',
-        channel: raw.channel as 'email' | 'sms' | 'voice',
+        channel: raw.channel as 'email' | 'sms' | 'voice' | 'totp',
         ...(raw.identifier !== undefined && { identifier: raw.identifier }),
       };
     },
+  ],
+  [
+    'action:verify:oob:v1',
+    (raw) =>
+      isNonNegativeInteger(raw.poll_in_ms) ? { action: 'action:verify:oob:v1', pollInMs: raw.poll_in_ms } : undefined,
+  ],
+  [
+    'action:confirm:recovery-code:v1',
+    (raw) =>
+      isString(raw.new_code) ? { action: 'action:confirm:recovery-code:v1', newCode: raw.new_code } : undefined,
   ],
   ['action:signup:v1', parseSignup],
   ['action:signup:confirm:v1', parseSignupConfirm],
