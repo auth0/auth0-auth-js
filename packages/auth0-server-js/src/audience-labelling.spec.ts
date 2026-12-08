@@ -28,6 +28,7 @@ let accessTokenCounter = 0;
 let refreshTokenAudiences = new Map<string, string | undefined>();
 // The audience of the next authorization code, which the `/authorize` request carried (the code grant does not).
 let codeAudience: string | undefined;
+let backchannelAudience: string | undefined;
 
 /** An unsigned JWT-shaped access token whose `aud` is the audience Auth0 issued it for. */
 const accessTokenFor = (audience: string | undefined, n: number) =>
@@ -52,11 +53,17 @@ const server = setupServer(
     })
   ),
   http.post(BACKCHANNEL_ENDPOINT, async ({ request }) => {
-    backchannelRequests.push(new URLSearchParams(await request.text()));
+    const form = new URLSearchParams(await request.text());
+    backchannelRequests.push(form);
+    // The token poll carries no audience: Auth0 issues the token for the audience of this request.
+    backchannelAudience = form.get('audience') || undefined;
     return HttpResponse.json({ auth_req_id: 'auth_req_123', interval: 0.01, expires_in: 60 });
   }),
   http.post(`https://${domain}/passwordless/start`, async ({ request }) => {
-    passwordlessStarts.push((await request.json()) as { authParams?: Record<string, unknown> });
+    const body = (await request.json()) as { authParams?: Record<string, unknown> };
+    passwordlessStarts.push(body);
+    // The code of a magic link is exchanged for a token of the audience the link was sent with.
+    codeAudience = (body.authParams?.audience as string | undefined) || undefined;
     return HttpResponse.json({});
   }),
   http.post(`https://${domain}/anonymous/token`, async ({ request }) => {
@@ -95,7 +102,9 @@ const server = setupServer(
         ? (requested ?? refreshTokenAudiences.get(form.get('refresh_token') ?? ''))
         : grantType === 'authorization_code'
           ? codeAudience
-          : requested;
+          : grantType === 'urn:openid:params:grant-type:ciba'
+            ? backchannelAudience
+            : requested;
     ++accessTokenCounter;
     const refreshToken = issueRefreshToken ? `<refresh_token_${accessTokenCounter}>` : undefined;
     if (refreshToken) {
@@ -125,6 +134,7 @@ afterEach(() => {
   accessTokenCounter = 0;
   refreshTokenAudiences = new Map();
   codeAudience = undefined;
+  backchannelAudience = undefined;
   tokenRequests = [];
   backchannelRequests = [];
   passwordlessStarts = [];
@@ -684,7 +694,9 @@ describe('audience labelling', () => {
       [
         'completeInteractiveLogin',
         async (client, audience) => {
-          await client.startInteractiveLogin({ authorizationParams: { audience } });
+          const url = await client.startInteractiveLogin({ authorizationParams: { audience } });
+          // The code is exchanged for a token of the audience the authorize request carried.
+          codeAudience = url.searchParams.get('audience') || undefined;
           await client.completeInteractiveLogin(new URL(`https://${domain}/callback?code=123`));
         },
       ],
@@ -755,7 +767,7 @@ describe('audience labelling', () => {
     ];
 
     test.each(logins)('%s', async (_name, run) => {
-      const { serverClient, transactionStore, login, audiences } = setup('api-a');
+      const { serverClient, transactionStore, stateStore, login, audiences } = setup('api-a');
 
       await login();
       expect(audiences()).toEqual(['api-a']);
@@ -763,12 +775,34 @@ describe('audience labelling', () => {
       await run(serverClient, 'api-b', transactionStore);
 
       expect(audiences()).toEqual(['api-b', 'api-a']);
+      // The label matches the audience the stored token was issued for.
+      expect(stateStore.data!.tokenSets.map((t) => issuedAudience(t.accessToken))).toEqual(['api-b', 'api-a']);
     });
+  });
+
+  test('a magic link with an explicit audience: undefined sends and stores no audience, despite authParams', async () => {
+    const { serverClient, transactionStore, stateStore } = setup('');
+
+    await serverClient.startPasswordless({
+      connection: 'email',
+      send: 'link',
+      email: 'user@example.com',
+      redirectUri: `https://${domain}/callback`,
+      audience: undefined,
+      authParams: { audience: 'api-x' },
+    });
+
+    expect(passwordlessStarts[0]!.authParams).not.toHaveProperty('audience');
+    expect([...transactionStore.data.values()][0]!.audience).toBeUndefined();
+
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}/callback?code=123`));
+    expect(stateStore.data!.tokenSets.map((t) => t.audience)).toEqual(['default']);
+    expect(issuedAudience(stateStore.data!.tokenSets[0]!.accessToken)).toBe('default');
   });
 
   test('a magic link sends and stores the audience of authParams when the call and the client have none', async () => {
     // `setup(undefined)` would use its default, so a client without an audience is `''`, which means none.
-    const { serverClient, transactionStore, audiences } = setup('');
+    const { serverClient, transactionStore, stateStore, audiences } = setup('');
 
     await serverClient.startPasswordless({
       connection: 'email',
@@ -783,6 +817,7 @@ describe('audience labelling', () => {
 
     await serverClient.completeInteractiveLogin(new URL(`https://${domain}/callback?code=123`));
     expect(audiences()).toEqual(['api-x']);
+    expect(issuedAudience(stateStore.data!.tokenSets[0]!.accessToken)).toBe('api-x');
   });
 
   test("the session transfer actor refresh stores under the refresh token's audience when it is known", async () => {
