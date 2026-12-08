@@ -150,7 +150,8 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    *
    * Applies to the cached tokens served by `getAccessToken`, `getAccessTokenForConnection` and
    * `anonymous.getAccessToken`. Use it so a token does not expire between being served and
-   * reaching the API (latency, clock skew).
+   * reaching the API (latency, clock skew). It only moves a refresh earlier: without a refresh token
+   * (or, for a connection token, without a token to exchange), a cached token is served until it expires.
    */
   tokenRefreshBuffer?: number;
   /**
@@ -894,8 +895,9 @@ export interface AccessTokenForConnectionOptions {
   /**
    * The session token exchanged for the connection's access token:
    * - `urn:ietf:params:oauth:token-type:refresh_token` (default): the session refresh token.
-   * - `urn:ietf:params:oauth:token-type:access_token`: the session access token for the configured
-   *   audience. No refresh token is needed.
+   * - `urn:ietf:params:oauth:token-type:access_token`: a valid session access token for the configured
+   *   audience. No refresh token is needed. Auth0 accepts it only when the configured client is the one
+   *   linked to that token's API; otherwise it answers with `invalid_request`.
    */
   subjectTokenType?: 'urn:ietf:params:oauth:token-type:refresh_token' | 'urn:ietf:params:oauth:token-type:access_token';
 }
@@ -919,7 +921,8 @@ export interface GetAccessTokenOptions {
   /**
    * Optional scope for the requested access token.
    * Merged with the configured scope (`authorizationParams.scope`), without duplicates, unless
-   * `mergeScopes` is `false`. If not provided, the configured scope is used.
+   * `mergeScopes` is `false`. If not provided, the cached token is looked up by the configured scope, and a
+   * refresh sends no scope, so Auth0 answers with the scope of the grant.
    * Space-separated scope string.
    * @example 'read:data write:data'
    */

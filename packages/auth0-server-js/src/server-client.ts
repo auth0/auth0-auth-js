@@ -376,8 +376,9 @@ export class ServerClient<TStoreOptions = unknown> {
     this.#enableParallelTransactions = !!this.#options.enableParallelTransactions;
     this.#anonymousSessionIdentifier = this.#options.anonymousSessionIdentifier || '__a0_anon';
 
-    const tokenRefreshBuffer = this.#options.tokenRefreshBuffer ?? 0;
-    if (!Number.isFinite(tokenRefreshBuffer) || tokenRefreshBuffer < 0) {
+    // Only an omitted buffer defaults to 0: an explicit `null` (from JavaScript) is not a number and is rejected.
+    const tokenRefreshBuffer = this.#options.tokenRefreshBuffer === undefined ? 0 : this.#options.tokenRefreshBuffer;
+    if (typeof tokenRefreshBuffer !== 'number' || !Number.isFinite(tokenRefreshBuffer) || tokenRefreshBuffer < 0) {
       throw new InvalidConfigurationError('tokenRefreshBuffer must be a finite number >= 0');
     }
     this.#tokenRefreshBuffer = tokenRefreshBuffer;
@@ -2107,10 +2108,13 @@ export class ServerClient<TStoreOptions = unknown> {
       throw new SessionExpiredError();
     }
 
-    const tokenSetIndex = stateData ? findTokenSetIndex(stateData.tokenSets, audience, scope, this.#tokenRefreshBuffer) : -1;
+    // The buffer moves a refresh earlier, so it only applies when the session can refresh. Without a refresh token, a
+    // cached token is served until it expires, as `getAccessTokenForConnection()` and nextjs-auth0 do.
+    const refreshBuffer = stateData?.refreshToken ? this.#tokenRefreshBuffer : 0;
+    const tokenSetIndex = stateData ? findTokenSetIndex(stateData.tokenSets, audience, scope, refreshBuffer) : -1;
     const tokenSet = tokenSetIndex === -1 ? undefined : stateData?.tokenSets[tokenSetIndex];
 
-    if (tokenSet && tokenSet.expiresAt > Date.now() / 1000 + this.#tokenRefreshBuffer) {
+    if (tokenSet && tokenSet.expiresAt > Date.now() / 1000 + refreshBuffer) {
       // Cache bypass: fullResponse requires a live HTTP Response; cache hits cannot produce one.
       // `refresh` asks for a new token explicitly.
       if (!resolvedOptions?.fullResponse && !resolvedOptions?.refresh) {
@@ -2272,15 +2276,17 @@ export class ServerClient<TStoreOptions = unknown> {
       matchesConnectionTokenSet(tokenSet, options)
     );
 
+    const now = Date.now() / 1000;
     const useAccessToken = options.subjectTokenType === SUBJECT_TYPE_ACCESS_TOKEN;
     const subjectToken = useAccessToken
       ? stateData?.tokenSets.find(
-          // The token of the configured audience, under the label the logins store it under.
-          (tokenSet) => tokenSet.audience === audienceLabel(this.#options.authorizationParams?.audience)
+          // A valid token of the configured audience, under the label the logins store it under: Auth0 rejects an
+          // expired subject token, so an expired one is no token to exchange.
+          (tokenSet) =>
+            tokenSet.audience === audienceLabel(this.#options.authorizationParams?.audience) && tokenSet.expiresAt > now
         )?.accessToken
       : stateData?.refreshToken;
 
-    const now = Date.now() / 1000;
     // With no token to exchange, a cached token is still usable until it expires: the buffer only
     // moves an exchange earlier.
     const refreshAt = subjectToken ? now + this.#tokenRefreshBuffer : now;
@@ -2326,32 +2332,32 @@ export class ServerClient<TStoreOptions = unknown> {
       // The exchange failed, so an expired cached token for this account cannot be renewed: remove
       // it so the session does not keep carrying it. A token that is still valid (inside the buffer,
       // or with `fullResponse`) is kept. The exchange error is the one thrown, even if the save fails.
-      if (e instanceof TokenForConnectionError && connectionTokenSet && connectionTokenSet.expiresAt <= now) {
-        const remaining = stateData.connectionTokenSets!.filter((tokenSet) => tokenSet !== connectionTokenSet);
-        // eslint-disable-next-line @typescript-eslint/no-unused-vars
-        const { connectionTokenSets: _removed, ...rest } = stateData;
-        await this.#stateStore
-          .set(
-            this.#stateStoreIdentifier,
-            remaining.length ? { ...rest, connectionTokenSets: remaining } : rest,
-            false,
-            storeOptions
-          )
-          .catch(() => undefined);
+      if (e instanceof TokenForConnectionError && connectionTokenSet && connectionTokenSet.expiresAt <= Date.now() / 1000) {
+        try {
+          await this.#removeExpiredConnectionTokenSet(options, storeOptions);
+        } catch {
+          // A store that fails, also synchronously, must not replace the exchange error.
+        }
       }
       throw e;
     }
 
-    const updatedStateData = updateStateDataForConnectionTokenSet(
-      options,
-      {
-        ...stateData,
-        domain: stateData.domain ?? domainForSession,
-      },
-      tokenEndpointResponse
-    );
+    // Read the session again before saving: the exchange takes a while, and saving the copy read before it would undo
+    // a logout, or put back a refresh token that another call rotated meanwhile. No session now means a logout
+    // deleted it: return the token, but do not save a new session.
+    const currentStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
+    if (currentStateData) {
+      const updatedStateData = updateStateDataForConnectionTokenSet(
+        options,
+        {
+          ...currentStateData,
+          domain: currentStateData.domain ?? domainForSession,
+        },
+        tokenEndpointResponse
+      );
 
-    await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, storeOptions);
+      await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, storeOptions);
+    }
 
     const returnConnectionTokenSet: ConnectionTokenSet = {
       accessToken: tokenEndpointResponse.accessToken,
@@ -2912,6 +2918,39 @@ export class ServerClient<TStoreOptions = unknown> {
     }
 
     return url;
+  }
+
+  /**
+   * Removes the expired cached connection token of this account from the session as it is stored now, after a failed
+   * exchange. The session is read again, so a logout or another write during the exchange is kept, and a token that
+   * another call renewed meanwhile is not removed.
+   */
+  async #removeExpiredConnectionTokenSet(
+    options: AccessTokenForConnectionOptions,
+    storeOptions: TStoreOptions | undefined
+  ): Promise<void> {
+    const current = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
+    const tokenSets = current?.connectionTokenSets;
+    if (!current || !tokenSets) {
+      return;
+    }
+
+    const now = Date.now() / 1000;
+    const remaining = tokenSets.filter(
+      (tokenSet) => !(matchesConnectionTokenSet(tokenSet, options) && tokenSet.expiresAt <= now)
+    );
+    if (remaining.length === tokenSets.length) {
+      return;
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { connectionTokenSets: _removed, ...rest } = current;
+    await this.#stateStore.set(
+      this.#stateStoreIdentifier,
+      remaining.length ? { ...rest, connectionTokenSets: remaining } : rest,
+      false,
+      storeOptions
+    );
   }
 
   /**

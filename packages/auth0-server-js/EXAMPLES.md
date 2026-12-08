@@ -2572,7 +2572,7 @@ const accessToken = await serverClient.getAccessToken({
 > [!NOTE]
 > Downscoping (requesting fewer permissions) is always permitted. However, requesting scopes beyond those in the original grant depends on your application's refresh token policies.
 
-`mergeScopes: false` changes what the SDK sends to Auth0, not what a cached token carries. A token that is still valid and was saved for a wider scope than the one you pass covers it, so it is returned without a request, and it can carry more scopes than you asked for. Check `tokenSet.scope` to see what the token carries.
+`mergeScopes: false` changes what the SDK sends to Auth0, not what a cached token carries. A token that is still valid and was saved for a wider scope than the one you pass covers it, so it is returned without a request, and it can carry more scopes than you asked for. Check `tokenSet.scope`, or pass `refresh: true` to ask Auth0 for a new token with exactly the scope you pass.
 
 ### Granted scopes and the token cache
 
@@ -2624,6 +2624,9 @@ const tokenSet = await serverClient.getAccessToken({
 
 A refresh token is required; without one, `getAccessToken` throws `TokenByRefreshTokenError`.
 
+> [!WARNING]
+> Do not run forced refreshes in parallel for one session. Each call sends the same refresh token, and with refresh token rotation (and no reuse interval) the second one is answered with `invalid_grant`, Auth0 revokes the token family, and the user has to log in again.
+
 ### Refreshing before expiry
 
 By default, a cached access token is served until it expires, so a token with one second left can still be returned and then fail at the API. Set `tokenRefreshBuffer` to refresh it that many seconds early:
@@ -2641,6 +2644,8 @@ const serverClient = new ServerClient({
 ```
 
 The buffer applies to `getAccessToken`, `getAccessTokenForConnection` and `anonymous.getAccessToken`. It defaults to `0` and must be a finite number >= 0; any other value makes the constructor throw `InvalidConfigurationError`. Keep it well below your access token lifetime, otherwise every call refreshes.
+
+The buffer only moves a refresh earlier, so it applies only when there is something to refresh with. When the session has no refresh token, `getAccessToken` serves a cached token until it expires. When there is no token to exchange (no refresh token, or with the access token subject no valid access token), `getAccessTokenForConnection` does the same with a cached connection token.
 
 ### Passing `StoreOptions`
 
@@ -2681,6 +2686,8 @@ const accessTokenForGoogle = await serverClient.getAccessTokenForConnection({ co
 The SDK will cache the token internally, and return it from the cache when not expired. When no token is found in the cache, or the token is expired, calling `getAccessTokenForConnection()` will call Auth0 to retrieve a new token and update the cache.
 
 In order to do this, the SDK needs access to a Refresh Token. By default, the SDK is configured to request the `offline_access` scope. If you override the scopes, ensure to always include `offline_access` if you want to be able to retrieve and refresh an access token for a connection.
+
+To exchange the session's access token instead, pass `subjectTokenType: 'urn:ietf:params:oauth:token-type:access_token'`. The SDK then sends a valid access token of the configured `audience`, and needs no refresh token. Auth0 accepts an access token as the subject only when the client that makes the request is the one linked to that token's API. The SDK always uses the configured client, so this works only when your app's client is that client; otherwise Auth0 answers with `invalid_request` ("This client is not a resource server and cannot exchange access tokens"), and you should use the default refresh token subject.
 
 ### Passing `StoreOptions`
 
