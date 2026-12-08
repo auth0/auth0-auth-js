@@ -12,6 +12,8 @@ import {
   applySessionExpiryAtLogin,
   checkSessionExpiryAtLogin,
   SESSION_EXPIRY_LEEWAY,
+  fingerprintRefreshToken,
+  getRefreshTokenAudience,
 } from './utils.js';
 
 test('updateStateData - should add when state undefined', () => {
@@ -888,7 +890,13 @@ describe('updateStateData - the latest login goes first', () => {
 
     expect(state.tokenSets.map((t) => t.audience)).toEqual(['api-c', 'api-a', 'api-b']);
     expect(state.refreshToken).toBe('<rt_c>');
-    expect(state.internal).toEqual({ sid: '<sid>', createdAt: 1 });
+    // The login returned a refresh token, so its audience is recorded with it.
+    expect(state.internal).toEqual({
+      sid: '<sid>',
+      createdAt: 1,
+      refreshTokenAudience: 'api-c',
+      refreshTokenFingerprint: fingerprintRefreshToken('<rt_c>'),
+    });
   });
 
   test('a login replaces the token set with the same audience and scope, and moves it first', () => {
@@ -945,5 +953,118 @@ describe('updateStateData - the latest login goes first', () => {
 
     expect(state.tokenSets.map((t) => t.audience)).toEqual(['api-x']);
     expect(state.internal.sid).not.toBe('<sid>');
+  });
+});
+
+describe('updateStateData - the audience of the refresh token', () => {
+  const claims = { iss: '<iss>', aud: '<client_id>', sub: '<sub>', iat: 1_000, exp: Date.now() + 500 };
+  const tokenResponse = (accessToken: string, refreshToken?: string) =>
+    ({
+      idToken: '<id_token>',
+      accessToken,
+      refreshToken,
+      expiresAt: Date.now() / 1000 + 500,
+      scope: '<scope>',
+      claims,
+    }) as unknown as TokenResponse;
+  const session = (internal: Partial<StateData['internal']> = {}): StateData => ({
+    user: { sub: '<sub>', iss: '<iss>' },
+    idToken: '<id_token>',
+    refreshToken: '<rt_a>',
+    tokenSets: [{ audience: 'api-a', accessToken: '<a>', scope: '<scope>', expiresAt: Date.now() / 1000 + 500 }],
+    internal: { sid: '<sid>', createdAt: 1, ...internal },
+  });
+  const known = (audience: string, refreshToken = '<rt_a>') => ({
+    refreshTokenAudience: audience,
+    refreshTokenFingerprint: fingerprintRefreshToken(refreshToken),
+  });
+
+  test('a first login with a refresh token records its audience', () => {
+    const state = updateStateData('api-a', undefined, tokenResponse('<a>', '<rt_a>'), { login: true });
+
+    expect(getRefreshTokenAudience(state)).toBe('api-a');
+  });
+
+  test('a first login without a refresh token records nothing', () => {
+    const state = updateStateData('api-a', undefined, tokenResponse('<a>'), { login: true });
+
+    expect(state.internal.refreshTokenAudience).toBeUndefined();
+    expect(state.internal.refreshTokenFingerprint).toBeUndefined();
+  });
+
+  test('a login with a new refresh token replaces the recorded audience', () => {
+    const state = updateStateData('api-b', session(known('api-a')), tokenResponse('<b>', '<rt_b>'), { login: true });
+
+    expect(state.refreshToken).toBe('<rt_b>');
+    expect(getRefreshTokenAudience(state)).toBe('api-b');
+  });
+
+  test('a login without a refresh token keeps the refresh token and its audience', () => {
+    const state = updateStateData('api-b', session(known('api-a')), tokenResponse('<b>'), { login: true });
+
+    expect(state.tokenSets[0]!.audience).toBe('api-b');
+    expect(state.refreshToken).toBe('<rt_a>');
+    expect(getRefreshTokenAudience(state)).toBe('api-a');
+  });
+
+  test('a refresh that rotates the token keeps the audience it was given, whatever it is stored under', () => {
+    const state = updateStateData('api-c', session(known('api-a')), tokenResponse('<c>', '<rt_a2>'), {
+      refreshTokenAudience: 'api-a',
+    });
+
+    expect(state.refreshToken).toBe('<rt_a2>');
+    expect(getRefreshTokenAudience(state)).toBe('api-a');
+  });
+
+  test('a refresh without a known audience does not record the label it is stored under', () => {
+    // A session from before the audience was recorded: the label is only a guess, so it must not become the record.
+    const state = updateStateData('api-a', session(), tokenResponse('<a2>', '<rt_a2>'));
+
+    expect(state.refreshToken).toBe('<rt_a2>');
+    expect(state.internal.refreshTokenAudience).toBeUndefined();
+    expect(state.internal.refreshTokenFingerprint).toBeUndefined();
+  });
+
+  test('a write that cannot tell the audience of a new refresh token clears the old record', () => {
+    // As MFA verify does: not a login, and no known audience.
+    const state = updateStateData('api-x', session(known('api-a')), tokenResponse('<x>', '<rt_x>'));
+
+    expect(state.refreshToken).toBe('<rt_x>');
+    expect(getRefreshTokenAudience(state)).toBeUndefined();
+    expect(state.internal.refreshTokenAudience).toBeUndefined();
+  });
+
+  test('a refresh without a refresh token keeps the record', () => {
+    const state = updateStateData('api-a', session(known('api-a')), tokenResponse('<a2>'));
+
+    expect(getRefreshTokenAudience(state)).toBe('api-a');
+  });
+
+  test("another user's login records only the new login's audience", () => {
+    const response = { ...tokenResponse('<x>'), claims: { ...claims, sub: '<other_sub>' } } as unknown as TokenResponse;
+
+    const state = updateStateData('api-x', session(known('api-a')), response, { login: true });
+
+    expect(state.refreshToken).toBeUndefined();
+    expect(state.internal.refreshTokenAudience).toBeUndefined();
+  });
+
+  test('the record is ignored once the refresh token was replaced without it', () => {
+    // As an older SDK, `updateSession` or a hook would: a new refresh token, the old record.
+    const stateData = { ...session(known('api-a')), refreshToken: '<rt_from_elsewhere>' };
+
+    expect(getRefreshTokenAudience(stateData)).toBeUndefined();
+  });
+
+  test('getRefreshTokenAudience is undefined without a session, a refresh token or a record', () => {
+    expect(getRefreshTokenAudience(undefined)).toBeUndefined();
+    expect(getRefreshTokenAudience({ ...session(known('api-a')), refreshToken: undefined })).toBeUndefined();
+    expect(getRefreshTokenAudience(session())).toBeUndefined();
+  });
+
+  test('fingerprintRefreshToken is stable, short and differs between tokens', () => {
+    expect(fingerprintRefreshToken('<rt_a>')).toBe(fingerprintRefreshToken('<rt_a>'));
+    expect(fingerprintRefreshToken('<rt_a>')).toMatch(/^[0-9a-f]{8}$/);
+    expect(fingerprintRefreshToken('<rt_a>')).not.toBe(fingerprintRefreshToken('<rt_b>'));
   });
 });
