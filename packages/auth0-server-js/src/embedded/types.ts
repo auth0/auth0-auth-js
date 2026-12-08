@@ -7,6 +7,7 @@ import type {
   EmbeddedIdentifyOptions,
   EmbeddedReason,
   EmbeddedVerifyOtpOptions,
+  EmbeddedVerifyPasskeyOptions,
   EmbeddedVerifyPasswordOptions,
   EmbeddedVerifyRecoveryCodeOptions,
   NextAction,
@@ -63,6 +64,15 @@ export type EmbeddedVerifyOtpInput = Omit<EmbeddedVerifyOtpOptions, 'authSession
  * @category Embedded Authorization
  */
 export type EmbeddedVerifyPasswordInput = Omit<EmbeddedVerifyPasswordOptions, 'authSession'>;
+
+/**
+ * Options for `embedded.verifyPasskey()`: what the browser returned from `navigator.credentials.get()`, as JSON
+ * (`credential.toJSON()`).
+ *
+ * @interface
+ * @category Embedded Authorization
+ */
+export type EmbeddedVerifyPasskeyInput = Omit<EmbeddedVerifyPasskeyOptions, 'authSession'>;
 
 /**
  * Options for `embedded.verifyRecoveryCode()`: the recovery code the user typed.

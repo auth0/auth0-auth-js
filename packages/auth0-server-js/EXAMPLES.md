@@ -74,6 +74,7 @@
   - [Wrong input is not an error](#wrong-input-is-not-an-error)
   - [Second factors: push and recovery codes](#second-factors-push-and-recovery-codes)
   - [Enrolling a second factor](#enrolling-a-second-factor)
+  - [Signing in with a passkey](#signing-in-with-a-passkey)
   - [Signing a user up](#signing-a-user-up)
   - [Example: Server Routes](#example-server-routes)
   - [What happens to the stored login](#what-happens-to-the-stored-login)
@@ -1972,7 +1973,7 @@ Handle the errors as in the [`passkey.complete()` table](#handling-errors-and-re
 
 ## Login using Embedded Authorize
 
-Embedded Authorize lets your application show its own sign-in screens, while Auth0 decides which steps the user has to take. Your server calls `embedded.authorize()` to start, shows one of the actions Auth0 offers, and sends the user's input with the matching method (`identify()`, `challengeEmail()`, `challengePhone()`, `challengePush()`, `verifyOtp()`, `verifyPassword()`, `verifyOob()`, `verifyRecoveryCode()`, `confirmRecoveryCode()`, `enrollTotp()`, `confirmTotp()`, `enrollPhone()`, `enrollPush()`, `enrollRecoveryCode()`, `signup()`, `confirmSignup()`). When Auth0 has everything it needs, the SDK exchanges the authorization code for tokens, writes the session like any other login, and tells you the user is signed in.
+Embedded Authorize lets your application show its own sign-in screens, while Auth0 decides which steps the user has to take. Your server calls `embedded.authorize()` to start, shows one of the actions Auth0 offers, and sends the user's input with the matching method (`identify()`, `challengeEmail()`, `challengePhone()`, `challengePush()`, `verifyOtp()`, `verifyPassword()`, `verifyPasskey()`, `verifyOob()`, `verifyRecoveryCode()`, `confirmRecoveryCode()`, `enrollTotp()`, `confirmTotp()`, `enrollPhone()`, `enrollPush()`, `enrollRecoveryCode()`, `signup()`, `confirmSignup()`). When Auth0 has everything it needs, the SDK exchanges the authorization code for tokens, writes the session like any other login, and tells you the user is signed in.
 
 It uses `POST /e/authorize` instead of a redirect to Universal Login. Use it when you must keep the user on your own screens. Prefer [`startInteractiveLogin()`](#starting-interactive-login) when you can: Universal Login gets new sign-in methods and security features without a change in your application.
 
@@ -1997,6 +1998,7 @@ Every `embedded.*` method is one HTTP request of your application. It reads the 
 | `embedded.challengePush()` | `action:challenge:push:v1`: send a push notification to one of the user's devices |
 | `embedded.verifyOtp()` | `action:verify:otp:v1`: the code the user typed |
 | `embedded.verifyPassword()` | `action:verify:password:v1`: the password the user typed |
+| `embedded.verifyPasskey()` | `action:verify:passkey:v1`: the passkey the browser returned, as JSON |
 | `embedded.verifyOob()` | `action:verify:oob:v1`: ask whether the user approved the push. Call it again and again |
 | `embedded.verifyRecoveryCode()` | `action:verify:recovery-code:v1`: the recovery code the user typed |
 | `embedded.confirmRecoveryCode()` | `action:confirm:recovery-code:v1`: the user has saved the new recovery code |
@@ -2049,6 +2051,7 @@ Starting a login replaces the one in progress in the same browser. A login expir
   'action:challenge:push:v1',
   'action:verify:otp:v1',
   'action:verify:password:v1',
+  'action:verify:passkey:v1',
   'action:verify:oob:v1',
   'action:verify:recovery-code:v1',
   'action:confirm:recovery-code:v1',
@@ -2066,7 +2069,7 @@ The list is exported as `EMBEDDED_DEFAULT_CAPABILITIES`, so you can start from i
 
 The defaults can grow in later releases, when the SDK gets methods for more actions, and Auth0 then offers those actions to an application that did not change. **In production, pass an explicit list of the actions your screens show**: a list you write does not change when you upgrade. The defaults also include signup: on a tenant that has it, anyone who can reach your login screen can start creating an account. And they include enrollment: on a tenant that has it turned on, a user with no second factor is asked to enroll one (and can then have texts or calls sent to a number they choose) instead of getting `no_eligible_factors`. While you try it out, you can start from the defaults and remove what you do not need, for example `EMBEDDED_DEFAULT_CAPABILITIES.filter((action) => !action.startsWith('action:signup:'))`, but that list grows with the defaults.
 
-If nothing is left to offer, Auth0 ends the flow with `access_denied` and `reason: 'no_next_steps'`: usually your `capabilities` do not fit the connection. During an enrollment it can also mean an unexpected failure, for example a text message Auth0 could not send. `EMBEDDED_CAPABILITIES` in `@auth0/auth0-auth-js` lists every action the underlying client can send. This version of `ServerClient` has a method for each of them except `action:verify:passkey:v1`.
+If nothing is left to offer, Auth0 ends the flow with `access_denied` and `reason: 'no_next_steps'`: usually your `capabilities` do not fit the connection. During an enrollment it can also mean an unexpected failure, for example a text message Auth0 could not send. `EMBEDDED_CAPABILITIES` in `@auth0/auth0-auth-js` lists every action the underlying client can send. This version of `ServerClient` has a method for every one of them.
 
 ### Showing a step
 
@@ -2079,6 +2082,7 @@ If nothing is left to offer, Auth0 ends the flow with `access_denied` and `reaso
 | `action:challenge:phone:v1` | A "send me a code" button for `identifier` (masked), with a choice of `deliveryMethods` (`text`, `voice`) | `challengePhone({ index, deliveryMethod })` |
 | `action:verify:otp:v1` | A code field. `channel` says where the code went | `verifyOtp({ otp, type? })` |
 | `action:verify:password:v1` | A password field | `verifyPassword({ password })` |
+| `action:verify:passkey:v1` | A "Sign in with a passkey" button. `authnParamsPublicKey` goes to the browser | `verifyPasskey({ credential })` |
 | `action:challenge:push:v1` | A "send a notification to `name`" button | `challengePush({ index })` |
 | `action:verify:oob:v1` | A "waiting for approval" screen. Poll at `pollInMs`. In a push enrollment, also the QR code of `uri` | `verifyOob()` |
 | `action:verify:recovery-code:v1` | A field for a recovery code | `verifyRecoveryCode({ code })` |
@@ -2110,6 +2114,7 @@ When the input was not enough, Auth0 answers with a `next` step and a `reason`. 
 | `slow_down` | You polled before `pollInMs` had passed. Wait longer |
 | `enrollment_expired` | The push enrollment expired. The enroll items are offered again |
 | `invalid_identifier_or_password` | The username or password was rejected |
+| `invalid_passkey` | The passkey could not be verified. The `next` list has only a new passkey item, with a fresh `challenge` |
 | `invalid_password` | The connection's password policy rejected the signup password. Show `passwordComplexity` |
 | `password_required` | No password was sent, and the connection needs one. Show the password field |
 | `password_not_accepted` | A password was sent, and the connection does not collect one. Send `confirmSignup()` without a password |
@@ -2199,6 +2204,61 @@ if (item.action === 'action:confirm:totp:v1') {
 - **Time.** The whole login, enrollment included, has 15 minutes from `authorize()`. Installing an app and scanning a QR code takes part of it.
 
 When the enrollment is done, Auth0 goes on with the login: the step ends it, or returns another step.
+
+### Signing in with a passkey
+
+A login can start with a passkey: the first `next` has an `action:verify:passkey:v1` item next to the identify items, and the user types no identifier. Auth0 offers it only when your `capabilities` include it, the connection has passkeys turned on for login, **and the request is for one of the tenant's custom domains**: the passkey is tied to the domain it was created for (`rpId`), and Auth0 leaves the item out when there is none. Set `domain` to the custom domain.
+
+**Where the page runs.** The page that calls `navigator.credentials.get()` must be served over HTTPS from the host in `rpId` or from a subdomain of it: this is a browser rule, and a page on `app.example.com` cannot use `rpId: 'login.example.com'`. Auth0 also checks the origin that the authenticator signed. By default it accepts the custom domain and its relying party identifier, so an embedded login with a passkey belongs on a page of that domain.
+
+The browser does the passkey step, so your server and your page share it. Send `authnParamsPublicKey` of the item to the page, and the page sends the credential back:
+
+```ts
+// Server. `getNext()` returns the current options again after a reload.
+fastify.get('/login/passkey/options', async (request, reply) => {
+  for (const item of (await serverClient.embedded.getNext({ request, reply })) ?? []) {
+    if (item.action === 'action:verify:passkey:v1') {
+      return { authnParamsPublicKey: item.authnParamsPublicKey };
+    }
+  }
+  return reply.code(404).send();
+});
+
+fastify.post('/login/passkey', async (request, reply) => {
+  try {
+    const result = await serverClient.embedded.verifyPasskey(
+      { credential: (request.body as { credential: PasskeyCredentialResponse }).credential },
+      { request, reply },
+      { headers: { 'auth0-forwarded-for': request.ip } }
+    );
+    return result.status === 'authenticated' ? { status: 'complete' } : { status: 'next', next: result.next, reason: result.reason };
+  } catch (error) {
+    if (error instanceof MissingTransactionError) {
+      // No login, it expired, or the credential was made for an older challenge (another tab): reload.
+      return reply.code(409).send({ status: 'restart' });
+    }
+    if (error instanceof MissingRequiredArgumentError || error instanceof TypeError) {
+      // Not the JSON of a credential, and nothing was sent to Auth0. Log the error: a TypeError can also be a bug in your own code.
+      return reply.code(400).send({ status: 'invalid' });
+    }
+    throw error;
+  }
+});
+```
+
+```ts
+// Page. `PublicKeyCredential.parseRequestOptionsFromJSON()` decodes the base64url fields where the browser has it.
+const { authnParamsPublicKey } = await (await fetch('/login/passkey/options')).json();
+const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(authnParamsPublicKey);
+const credential = (await navigator.credentials.get({ publicKey })) as PublicKeyCredential;
+await fetch('/login/passkey', { method: 'POST', body: JSON.stringify({ credential: credential.toJSON() }) });
+```
+
+Where `parseRequestOptionsFromJSON()` is not available, decode `challenge` (and the `id` of each `allowCredentials` entry) from base64url to bytes yourself. Send `credential.toJSON()`. Where the browser has no `toJSON()`, encode the binary fields with the [base64url helper](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/passkeys.md#exchanging-a-credential-for-tokens) of the auth-js documentation. `verifyPasskey()` keeps only the fields Auth0 accepts, so a field that a browser or library adds is dropped (this differs from `passkey.complete()`). It throws a `TypeError` before it sends anything when the credential is not that JSON, for example the `PublicKeyCredential` itself, whose binary fields are `ArrayBuffer`s. Auth0 requires the `userHandle` of the response: a passkey that is not discoverable has none, and the step fails with `invalid_request`.
+
+Before it calls Auth0, `verifyPasskey()` checks that the credential names the challenge of the stored item. A credential made for an older challenge (another tab, before a newer start replaced the login) gives a `MissingTransactionError` without a request, and the stored login is kept: reload the page to get the current options.
+
+A passkey that cannot be verified gives a `next` step with `reason: 'invalid_passkey'`. Its list has **only** a new passkey item with a fresh `challenge`, and the stored login now holds it. After it there is no identify item on this login: to offer a password or a code instead, call `authorize()` again. If the user cancels the browser prompt, nothing was sent, and the first step is still valid until the stored login expires (15 minutes after the start).
 
 ### Signing a user up
 
@@ -2336,7 +2396,8 @@ Protect your own step routes against CSRF: anyone who can make the user's browse
 
 | Error | When |
 |-------|------|
-| `MissingTransactionError` | No login in progress, it expired, or part of it is gone. Nothing was sent to Auth0. Start again. |
+| `MissingTransactionError` | No login in progress, it expired, or part of it is gone. Nothing was sent to Auth0. Start again. Also `verifyPasskey()` with a credential made for another challenge than the stored one: the login is kept, reload with `getNext()`. |
+| `MissingRequiredArgumentError`, `TypeError` | The input of a step is missing or is not what the SDK needs (for example a passkey credential that is not the `toJSON()` JSON). Nothing was sent to Auth0, and the login is kept. |
 | `EmbeddedAuthorizeError` | Auth0 rejected the step, or could not be reached. Read `error`, `reason`, `statusCode`, `headers` (`Set-Cookie` removed) and `isRetryable`. `error: 'feature_disabled'` means the tenant does not have Embedded Authorize turned on. |
 | `TokenByCodeError` | The final exchange of the code failed. The login is already deleted: start again. |
 | `SessionExpiredError` | The ID token's `session_expiry` is already in the past. Nothing is persisted. |
@@ -3719,6 +3780,7 @@ The `database`, `passkey`, `embedded` and `mfa` sub-clients accept `requestOptio
 | `embedded.challengePhone` | `(options, storeOptions?, requestOptions?)` |
 | `embedded.verifyOtp` | `(options, storeOptions?, requestOptions?)` |
 | `embedded.verifyPassword` | `(options, storeOptions?, requestOptions?)` |
+| `embedded.verifyPasskey` | `(options, storeOptions?, requestOptions?)` |
 | `embedded.challengePush` | `(options, storeOptions?, requestOptions?)` |
 | `embedded.verifyOob` | `(storeOptions?, requestOptions?)` |
 | `embedded.verifyRecoveryCode` | `(options, storeOptions?, requestOptions?)` |

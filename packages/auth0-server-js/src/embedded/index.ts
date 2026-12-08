@@ -3,6 +3,7 @@ export type {
   EmbeddedAuthorizeOptions,
   EmbeddedIdentifyInput,
   EmbeddedVerifyOtpInput,
+  EmbeddedVerifyPasskeyInput,
   EmbeddedVerifyPasswordInput,
   EmbeddedVerifyRecoveryCodeInput,
   EmbeddedChallengeInput,
