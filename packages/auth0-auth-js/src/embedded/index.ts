@@ -16,5 +16,6 @@ export type {
   EmbeddedIdentifyOptions,
   EmbeddedChallengeOptions,
   EmbeddedVerifyOtpOptions,
+  EmbeddedVerifyPasswordOptions,
   EmbeddedGetTokenOptions,
 } from './types.js';

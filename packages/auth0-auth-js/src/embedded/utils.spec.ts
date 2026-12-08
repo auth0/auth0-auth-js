@@ -13,6 +13,8 @@ describe('parseNextAction', () => {
   describe('actions without fields', () => {
     test.each([
       'action:identify:email:v1',
+      'action:identify:username:v1',
+      'action:verify:password:v1',
     ])('%s is parsed to itself', (action) => {
       expect(parseNextAction({ action })).toEqual({ action });
     });

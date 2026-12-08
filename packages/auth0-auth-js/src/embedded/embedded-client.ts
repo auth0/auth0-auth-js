@@ -23,6 +23,7 @@ import type {
   EmbeddedStartStep,
   EmbeddedStep,
   EmbeddedVerifyOtpOptions,
+  EmbeddedVerifyPasswordOptions,
 } from './types.js';
 import type { GrantRequestFn } from '../passkey/types.js';
 import { parseAuthorizationCode, parseErrorBody, parseInsufficientAuthorization, parseJson } from './utils.js';
@@ -32,6 +33,7 @@ const EMBEDDED_GRANT_TYPE = 'authorization_code';
 
 const IDENTIFY_ACTIONS: ReadonlyMap<EmbeddedIdentifierType, string> = new Map([
   ['email', 'action:identify:email:v1'],
+  ['username', 'action:identify:username:v1'],
 ]);
 
 /**
@@ -324,17 +326,17 @@ export class EmbeddedClient {
   }
 
   /**
-   * Sends the email address the user typed.
+   * Sends the email address or username the user typed.
    *
    * @param options - The latest `authSession`, the identifier and what kind it is
    * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
-   * @throws {TypeError} When `type` is not `email`
+   * @throws {TypeError} When `type` is not `email` or `username`
    * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
    */
   async identify(options: EmbeddedIdentifyOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
     const action = IDENTIFY_ACTIONS.get(options.type);
     if (!action) {
-      throw new TypeError("identify: 'type' must be 'email'.");
+      throw new TypeError("identify: 'type' must be 'email' or 'username'.");
     }
     return this.#step(options.authSession, action, { [options.type]: options.identifier }, requestOptions);
   }
@@ -367,6 +369,23 @@ export class EmbeddedClient {
       { otp: options.otp, type: 'oob' },
       requestOptions
     );
+  }
+
+  /**
+   * Sends the password the user typed.
+   *
+   * A wrong password is not an error: the result is a `next` step with `reason` set to
+   * `invalid_identifier_or_password`.
+   *
+   * @param options - The latest `authSession` and the password
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
+   */
+  async verifyPassword(
+    options: EmbeddedVerifyPasswordOptions,
+    requestOptions?: RequestOptions
+  ): Promise<EmbeddedStep> {
+    return this.#step(options.authSession, 'action:verify:password:v1', { password: options.password }, requestOptions);
   }
 
   /**

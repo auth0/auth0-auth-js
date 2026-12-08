@@ -21,12 +21,19 @@ type ActionParser = (raw: JsonObject) => NextAction | undefined;
 /**
  * Builds a parser for an action that carries no fields.
  */
-function bare(action: 'action:identify:email:v1'): ActionParser {
+function bare(
+  action:
+    | 'action:identify:email:v1'
+    | 'action:identify:username:v1'
+    | 'action:verify:password:v1'
+): ActionParser {
   return () => ({ action });
 }
 
 const ACTION_PARSERS: ReadonlyMap<string, ActionParser> = new Map<string, ActionParser>([
   ['action:identify:email:v1', bare('action:identify:email:v1')],
+  ['action:identify:username:v1', bare('action:identify:username:v1')],
+  ['action:verify:password:v1', bare('action:verify:password:v1')],
   [
     'action:challenge:email:v1',
     (raw) =>
