@@ -15,8 +15,10 @@ import type { GrantRequestFn } from '../passkey/types.js';
  */
 export const EMBEDDED_CAPABILITIES = Object.freeze([
   'action:identify:email:v1',
+  'action:identify:username:v1',
   'action:challenge:email:v1',
   'action:verify:otp:v1',
+  'action:verify:password:v1',
 ] as const);
 
 /**
@@ -31,7 +33,7 @@ export type EmbeddedCapability = (typeof EMBEDDED_CAPABILITIES)[number];
  *
  * @category Embedded Authorization
  */
-export type EmbeddedIdentifierType = 'email';
+export type EmbeddedIdentifierType = 'email' | 'username';
 
 /**
  * The retryable reasons the server sends with a `next` step, for example after a wrong code.
@@ -45,6 +47,7 @@ export type EmbeddedIdentifierType = 'email';
 export type EmbeddedReason =
   | 'invalid_identifier_or_code'
   | 'invalid_code'
+  | 'invalid_identifier_or_password'
   | 'unknown_error'
   | (string & {});
 
@@ -66,7 +69,10 @@ export type EmbeddedReason =
  */
 export type NextAction =
   | {
-      action: 'action:identify:email:v1';
+      action:
+        | 'action:identify:email:v1'
+        | 'action:identify:username:v1'
+        | 'action:verify:password:v1';
     }
   | {
       action: 'action:challenge:email:v1';
@@ -182,7 +188,7 @@ export interface EmbeddedStepOptions {
  * @category Embedded Authorization
  */
 export interface EmbeddedIdentifyOptions extends EmbeddedStepOptions {
-  /** The email address the user typed. */
+  /** The email address or username the user typed. */
   identifier: string;
   /** What `identifier` is. It must match an `identify` action in the current `next` list. */
   type: EmbeddedIdentifierType;
@@ -206,6 +212,16 @@ export interface EmbeddedChallengeOptions extends EmbeddedStepOptions {
 export interface EmbeddedVerifyOtpOptions extends EmbeddedStepOptions {
   /** The digits the user typed. */
   otp: string;
+}
+
+/**
+ * Options for {@link EmbeddedClient.verifyPassword}.
+ *
+ * @category Embedded Authorization
+ */
+export interface EmbeddedVerifyPasswordOptions extends EmbeddedStepOptions {
+  /** The password the user typed. It is a credential: never log it. */
+  password: string;
 }
 
 /**

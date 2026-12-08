@@ -91,6 +91,7 @@ Examples are split by feature. Each file below is self-contained.
 - [Steps](./examples/embedded.md#steps)
   - [Identify](./examples/embedded.md#identify)
   - [Email codes](./examples/embedded.md#email-codes)
+  - [Password](./examples/embedded.md#password)
 - [Finishing: exchanging the code](./examples/embedded.md#finishing-exchanging-the-code)
 - [Reasons: when the input was not enough](./examples/embedded.md#reasons-when-the-input-was-not-enough)
 - [Error handling](./examples/embedded.md#error-handling)

@@ -9,6 +9,7 @@
 - [Steps](#steps)
     - [Identify](#identify)
     - [Email codes](#email-codes)
+    - [Password](#password)
 - [Finishing: exchanging the code](#finishing-exchanging-the-code)
 - [Reasons: when the input was not enough](#reasons-when-the-input-was-not-enough)
 - [Error handling](#error-handling)
@@ -38,7 +39,7 @@ Store both on the server, in something encrypted or server-side only, and delete
 - **Tenant:** Embedded Authorize must be turned on for your tenant. If it is not, `/e/authorize` answers `404` and the SDK throws an `EmbeddedAuthorizeError` with `error: 'feature_disabled'`.
 - **Application:** a first-party application with Embedded Authorize enabled, OIDC conformant, and not set to require an organization.
 - **Client authentication:** the application must be **confidential**, with a `clientSecret`. (`useMtls` is accepted: the SDK sends no secret and your `customFetch` presents the certificate. Whether `/e/authorize` accepts it on your domain is not verified, so prefer `clientSecret`.) A public client, and a client that only has a `clientAssertionSigningKey` (private key JWT), cannot start a flow with this SDK: `authorize()` throws `MissingClientAuthError` or `NotSupportedError` before it sends anything.
-- **Connection:** a database connection enabled for the application, with the sign-in method your first step needs (an email one-time code).
+- **Connection:** a database connection enabled for the application, with the sign-in method your first step needs (an email one-time code, or a password).
 - **Steps that depend on your tenant:** some steps are offered only when your tenant has them turned on. Pass every action your screens can show as `capabilities`. Auth0 never offers an action that is not in that list.
 
 ```ts
@@ -81,9 +82,10 @@ const step = await authClient.embedded.authorize({
 
 | `action` | Show | Send with |
 |----------|------|-----------|
-| `action:identify:email:v1` | A field for the email address | `identify({ authSession, identifier, type })` |
+| `action:identify:email:v1`, `…username…` | A field for that identifier | `identify({ authSession, identifier, type })` |
 | `action:challenge:email:v1` | A "send me a code" button for `identifier` (masked) | `challengeEmail({ authSession, index })` |
 | `action:verify:otp:v1` | A code field. `channel` says where the code went | `verifyOtp({ authSession, otp })` |
+| `action:verify:password:v1` | A password field | `verifyPassword({ authSession, password })` |
 | `unknown` | Nothing. Fall back to a redirect login | n/a |
 
 `index` is the `index` of the item the user picked. It selects which of the user's email addresses to use.
@@ -92,7 +94,7 @@ const step = await authClient.embedded.authorize({
 
 **`unknown`** means the server offered something this SDK does not model, or a known action with a field this SDK could not read (then `rawAction` is a known action name). `NextAction` gets new members over time. A `switch` that ends in a `never` check stops compiling after an upgrade that adds one, so handle it: add the case or fall back to a redirect login.
 
-`capabilities` and `next` must fit together. Auth0 offers an identify action only when you declared every action one of its sign-in methods needs, for example `identify`, `challenge` and `verify` for a code. Declare the whole set for each method your screens support. If no action is left, the start fails with `access_denied` and `reason: 'no_next_steps'`.
+`capabilities` and `next` must fit together. Auth0 offers an identify action only when you declared every action one of its sign-in methods needs, for example `identify`, `challenge` and `verify` for a code, or `identify` and `verify:password`. Declare the whole set for each method your screens support. If no action is left, the start fails with `access_denied` and `reason: 'no_next_steps'`.
 
 Every method returns an `EmbeddedStep`:
 
@@ -121,9 +123,10 @@ Send what the user typed, and say what it is. `type` must match an `identify` it
 
 ```ts
 await authClient.embedded.identify({ authSession, identifier: 'jane@example.com', type: 'email' });
+await authClient.embedded.identify({ authSession, identifier: 'jane', type: 'username' });
 ```
 
-If `type` is not `'email'`, `identify()` throws a `TypeError` and sends nothing.
+If `type` is not one of the two, `identify()` throws a `TypeError` and sends nothing.
 
 Auth0 does not say whether the identifier belongs to a user. A wrong identifier and a wrong code look the same, on purpose. Do not try to tell them apart in your screens.
 
@@ -142,6 +145,14 @@ if (sent.status === 'next') {
 A wrong code is **not** an error. You get a `next` step with a `reason` (`invalid_identifier_or_code` or `invalid_code`, see [Reasons](#reasons-when-the-input-was-not-enough)). Show the same screen with a message. After too many wrong codes the flow ends with an `EmbeddedAuthorizeError` (`access_denied`, reason `too_many_wrong_otp_attempts`).
 
 A code can fail to arrive without any sign. Offer a "send again" button that calls `challengeEmail` again.
+
+### Password
+
+```ts
+await authClient.embedded.verifyPassword({ authSession, password });
+```
+
+A wrong password gives `reason: 'invalid_identifier_or_password'`. Do not log or store the password.
 
 ## Finishing: exchanging the code
 
@@ -174,6 +185,7 @@ A `next` step can carry a `reason`. These are not errors. Show the screen again 
 |----------|---------|
 | `invalid_identifier_or_code` | The identifier or code was rejected (on purpose, the same for a wrong code and an unknown user) |
 | `invalid_code` | A code was wrong |
+| `invalid_identifier_or_password` | The username or password was rejected |
 | `unknown_error` | Something unexpected. Try again |
 
 The server adds values over time. Treat a reason you do not know as a generic "try again". The `EmbeddedReason` type includes a plain `string` for that reason.
@@ -223,7 +235,7 @@ The error's message, `cause` and fields never contain the `authSession`, a passw
 
 ## Security
 
-- **`authSession`, `codeVerifier`, the authorization code and one-time codes are credentials.** Keep them on the server. Never put them in a URL, a log or an error report, and never send the `authSession` or `codeVerifier` to the browser.
+- **`authSession`, `codeVerifier`, the authorization code, passwords and one-time codes are credentials.** Keep them on the server. Never put them in a URL, a log or an error report, and never send the `authSession` or `codeVerifier` to the browser.
 - **Always send the latest `authSession`.** Each call returns a new one. Auth0 can reject a session that was already used (`invalid_grant`). Never resend a step automatically after a failure: start again, or ask the user to try again.
 - **One request at a time per flow.** Two calls with the same `authSession` at once race, and the loser fails. Disable the button while a call is running.
 - **Protect your own step routes against CSRF.** Anyone who can make the user's browser post to your step route can push input into their flow.

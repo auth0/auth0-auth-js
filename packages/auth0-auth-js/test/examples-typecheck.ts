@@ -207,6 +207,8 @@ async function typeCheckEmbedded() {
 function renderItem(item: NextAction): string {
   switch (item.action) {
     case 'action:identify:email:v1':
+    case 'action:identify:username:v1':
+    case 'action:verify:password:v1':
       return item.action;
     case 'action:challenge:email:v1':
       return `${item.index} ${item.identifier}`;

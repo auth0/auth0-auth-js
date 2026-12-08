@@ -230,6 +230,11 @@ describe('steps', () => {
       { action: 'action:identify:email:v1', email: 'jane@example.com' },
     ],
     [
+      'identify (username)',
+      (c: EmbeddedClient) => c.identify({ authSession, identifier: 'jane', type: 'username' }),
+      { action: 'action:identify:username:v1', username: 'jane' },
+    ],
+    [
       'challengeEmail',
       (c: EmbeddedClient) => c.challengeEmail({ authSession, index: 1 }),
       { action: 'action:challenge:email:v1', index: 1 },
@@ -238,6 +243,11 @@ describe('steps', () => {
       'verifyOtp (always type oob)',
       (c: EmbeddedClient) => c.verifyOtp({ authSession, otp: '123456' }),
       { action: 'action:verify:otp:v1', otp: '123456', type: 'oob' },
+    ],
+    [
+      'verifyPassword',
+      (c: EmbeddedClient) => c.verifyPassword({ authSession, password: 'correct horse' }),
+      { action: 'action:verify:password:v1', password: 'correct horse' },
     ],
   ])('%s sends exactly the action fields, with no client credential', async (_name, call, fields) => {
     const { embedded, fetchMock } = setup();
