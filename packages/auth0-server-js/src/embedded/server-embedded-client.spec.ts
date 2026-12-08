@@ -7,6 +7,7 @@ import {
   MissingClientAuthError,
   NotSupportedError,
 } from '@auth0/auth0-auth-js';
+import type { RequestOptions } from '@auth0/auth0-auth-js';
 import { ServerClient } from '../server-client.js';
 import { CookieTransactionStore } from '../store/cookie-transaction-store.js';
 import type { CookieHandler, CookieSerializeOptions } from '../store/cookie-handler.js';
@@ -219,10 +220,14 @@ describe('embedded.authorize', () => {
       connection: 'Username-Password-Authentication',
       capabilities: [
         'action:identify:email:v1',
+        'action:identify:phone:v1',
         'action:identify:username:v1',
         'action:challenge:email:v1',
+        'action:challenge:phone:v1',
         'action:verify:otp:v1',
         'action:verify:password:v1',
+        'action:signup:v1',
+        'action:signup:confirm:v1',
       ],
       scope: 'openid profile email offline_access',
       code_challenge: expect.any(String),
@@ -509,37 +514,82 @@ describe('embedded steps', () => {
   const steps = [
     {
       name: 'identify (email)',
-      call: (sc: ServerClient<Browser>, browser: Browser) =>
-        sc.embedded.identify({ identifier: 'jane@example.com', type: 'email' }, browser),
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.identify({ identifier: 'jane@example.com', type: 'email' }, browser, requestOptions),
       fields: { action: 'action:identify:email:v1', email: 'jane@example.com' },
     },
     {
       name: 'identify (username)',
-      call: (sc: ServerClient<Browser>, browser: Browser) =>
-        sc.embedded.identify({ identifier: 'jane', type: 'username' }, browser),
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.identify({ identifier: 'jane', type: 'username' }, browser, requestOptions),
       fields: { action: 'action:identify:username:v1', username: 'jane' },
     },
     {
+      name: 'identify (phone)',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.identify({ identifier: '+14155550100', type: 'phone' }, browser, requestOptions),
+      fields: { action: 'action:identify:phone:v1', phone: '+14155550100' },
+    },
+    {
       name: 'challengeEmail',
-      call: (sc: ServerClient<Browser>, browser: Browser) => sc.embedded.challengeEmail({ index: 1 }, browser),
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) => sc.embedded.challengeEmail({ index: 1 }, browser, requestOptions),
       fields: { action: 'action:challenge:email:v1', index: 1 },
     },
     {
+      name: 'challengePhone (text)',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.challengePhone({ index: 0, deliveryMethod: 'text' }, browser, requestOptions),
+      fields: { action: 'action:challenge:phone:v1', index: 0, delivery_method: 'text' },
+    },
+    {
+      name: 'challengePhone (voice)',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.challengePhone({ index: 2, deliveryMethod: 'voice' }, browser, requestOptions),
+      fields: { action: 'action:challenge:phone:v1', index: 2, delivery_method: 'voice' },
+    },
+    {
       name: 'verifyOtp (default type)',
-      call: (sc: ServerClient<Browser>, browser: Browser) => sc.embedded.verifyOtp({ otp: '123456' }, browser),
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) => sc.embedded.verifyOtp({ otp: '123456' }, browser, requestOptions),
       fields: { action: 'action:verify:otp:v1', otp: '123456', type: 'oob' },
     },
     {
       name: 'verifyOtp (totp)',
-      call: (sc: ServerClient<Browser>, browser: Browser) =>
-        sc.embedded.verifyOtp({ otp: '123456', type: 'totp' }, browser),
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.verifyOtp({ otp: '123456', type: 'totp' }, browser, requestOptions),
       fields: { action: 'action:verify:otp:v1', otp: '123456', type: 'totp' },
     },
     {
       name: 'verifyPassword',
-      call: (sc: ServerClient<Browser>, browser: Browser) =>
-        sc.embedded.verifyPassword({ password: 'correct horse' }, browser),
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.verifyPassword({ password: 'correct horse' }, browser, requestOptions),
       fields: { action: 'action:verify:password:v1', password: 'correct horse' },
+    },
+    {
+      name: 'signup',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) => sc.embedded.signup(browser, requestOptions),
+      fields: { action: 'action:signup:v1' },
+    },
+    {
+      name: 'confirmSignup (with a password)',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.confirmSignup({ password: 'a new password' }, browser, requestOptions),
+      fields: { action: 'action:signup:confirm:v1', password: 'a new password' },
+    },
+    {
+      name: 'confirmSignup (no options)',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) => sc.embedded.confirmSignup(undefined, browser, requestOptions),
+      fields: { action: 'action:signup:confirm:v1' },
+    },
+    {
+      name: 'confirmSignup (empty password)',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) => sc.embedded.confirmSignup({ password: '' }, browser, requestOptions),
+      fields: { action: 'action:signup:confirm:v1' },
+    },
+    {
+      name: 'confirmSignup (with a password and custom fields)',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.confirmSignup({ password: 'a new password', customFields: { plan: 'pro' } }, browser, requestOptions),
+      fields: { action: 'action:signup:confirm:v1', password: 'a new password', custom_fields: { plan: 'pro' } },
     },
   ];
 
@@ -554,6 +604,24 @@ describe('embedded steps', () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]!.body).toStrictEqual({ client_id: clientId, auth_session: 'session-1', ...fields });
     expect(requests[0]!.headers.get('auth0-client')).toBeTruthy();
+  });
+
+  test.each(steps)('$name passes the per-request options to the request and to the token exchange', async ({ call }) => {
+    const exchangeHeaders: Headers[] = [];
+    server.use(
+      http.post(`https://${domain}/oauth/token`, ({ request }) => {
+        exchangeHeaders.push(request.headers);
+        return HttpResponse.json(buildTokenResponse());
+      })
+    );
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    const requests = onAuthorize(() => HttpResponse.json({ authorization_code: 'code-123' }));
+
+    await call(sc, browser, { headers: { 'x-trace-id': 'trace-9' } });
+
+    expect(requests[0]!.headers.get('x-trace-id')).toBe('trace-9');
+    expect(exchangeHeaders[0]!.get('x-trace-id')).toBe('trace-9');
   });
 
   test('sends only the fields of the action, even when the caller passes more', async () => {
@@ -900,6 +968,167 @@ describe('what happens to the stored flow after a failed step', () => {
     answerWith(passwordNext);
     await sc.embedded.authorize({ connection: 'db' }, staleTab);
     expect(await sc.embedded.getNext(staleTab)).toEqual(passwordNext);
+  });
+});
+
+describe('signup and phone', () => {
+  const signupNext = [
+    {
+      action: 'action:signup:v1',
+      identifiers: { email: { required: true } },
+      authentication_methods: { password: { required: true } },
+    },
+    { action: 'action:identify:email:v1' },
+  ];
+  const parsedSignupNext = [
+    { action: 'action:signup:v1', identifiers: [{ type: 'email', required: true }], authenticationMethods: { password: { required: true } } },
+    { action: 'action:identify:email:v1' },
+  ];
+  const phoneNext = [
+    { action: 'action:challenge:phone:v1', index: 0, identifier: '+1******0100', delivery_methods: ['text', 'voice'] },
+  ];
+
+  test('signs a new user up: signup, identify, code, then confirmSignup with a password, which ends the login', async () => {
+    const tokenBodies = tokenSuccess();
+    const sc = makeClient();
+    const requests = onAuthorize((_request, index) => {
+      switch (index) {
+        case 0:
+          return HttpResponse.json(nextBody('s0', signupNext), { status: 403 });
+        case 1:
+          return HttpResponse.json(nextBody('s1', [{ action: 'action:identify:email:v1' }]), { status: 403 });
+        case 2:
+          // Identifying an identifier at signup sends the code. `challenge` is only the resend.
+          return HttpResponse.json(
+            nextBody('s2', [...otpNext, { action: 'action:challenge:email:v1', index: 0, identifier: 'n***@example.com' }]),
+            { status: 403 }
+          );
+        case 3:
+          return HttpResponse.json(
+            nextBody('s3', [
+              {
+                action: 'action:signup:confirm:v1',
+                password_complexity_options: { min_length: 8, character_types: ['lowercase'] },
+              },
+            ]),
+            { status: 403 }
+          );
+        default:
+          return HttpResponse.json({ authorization_code: 'code-123' });
+      }
+    });
+    const browser = newBrowser();
+
+    expect((await sc.embedded.authorize({ connection: 'db' }, browser)).status).toBe('next');
+    expect(await sc.embedded.getNext(browser)).toEqual(parsedSignupNext);
+    await sc.embedded.signup(browser);
+    await sc.embedded.identify({ identifier: 'new@example.com', type: 'email' }, browser);
+    const confirm = await sc.embedded.verifyOtp({ otp: '123456' }, browser);
+    expect(confirm).toMatchObject({
+      status: 'next',
+      next: [{ action: 'action:signup:confirm:v1', passwordComplexity: { minLength: 8, characterTypes: ['lowercase'] } }],
+    });
+
+    expect(await sc.embedded.confirmSignup({ password: 'a new password' }, browser)).toStrictEqual({ status: 'authenticated' });
+
+    expect(requests.slice(1).map((r) => r.body.action)).toEqual([
+      'action:signup:v1',
+      'action:identify:email:v1',
+      'action:verify:otp:v1',
+      'action:signup:confirm:v1',
+    ]);
+    expect(requests.slice(1).map((r) => r.body.auth_session)).toEqual(['s0', 's1', 's2', 's3']);
+    expect(tokenBodies).toHaveLength(1);
+    expect(browser.cookies.size).toBe(0);
+    expect((await sc.getUser(browser))?.sub).toBe('sub_123');
+  });
+
+  test.each(['invalid_password', 'password_required', 'password_not_accepted', 'password_leaked', 'custom_fields_max_size_exceeded'])(
+    'input that confirmSignup does not accept (%s) is a next step, and keeps the flow',
+    async (reason) => {
+      const sc = makeClient();
+      const { browser } = await startFlow(sc, [{ action: 'action:signup:confirm:v1' }]);
+      answerWith([{ action: 'action:signup:confirm:v1' }], reason);
+
+      const result = await sc.embedded.confirmSignup({ password: 'weak' }, browser);
+
+      expect(result).toEqual({ status: 'next', next: [{ action: 'action:signup:confirm:v1' }], reason });
+      expect(await sc.embedded.getNext(browser)).toEqual([{ action: 'action:signup:confirm:v1' }]);
+    }
+  );
+
+  test("a pre-user-registration Action's validation error is a next step with its code and message, and keeps the flow", async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc, [{ action: 'action:signup:confirm:v1' }]);
+    onAuthorize(() =>
+      HttpResponse.json(
+        {
+          ...nextBody('session-2', [{ action: 'action:signup:confirm:v1' }], 'validation_error'),
+          custom_error_code: 'domain_not_allowed',
+          custom_error_message: 'Use your work email.',
+        },
+        { status: 403 }
+      )
+    );
+
+    const result = await sc.embedded.confirmSignup({ password: 'pw', customFields: { plan: 'pro' } }, browser);
+
+    expect(result).toStrictEqual({
+      status: 'next',
+      next: [{ action: 'action:signup:confirm:v1' }],
+      reason: 'validation_error',
+      customErrorCode: 'domain_not_allowed',
+      customErrorMessage: 'Use your work email.',
+    });
+    expect(await sc.embedded.getNext(browser)).toEqual([{ action: 'action:signup:confirm:v1' }]);
+  });
+
+  test('signup when Auth0 does not offer it is an invalid_request from Auth0, and the flow is kept', async () => {
+    const sc = makeClient();
+    const { browser } = await startFlow(sc);
+    const before = snapshot(browser);
+    onAuthorize(() => HttpResponse.json({ error: 'invalid_request' }, { status: 400 }));
+
+    await expect(sc.embedded.signup(browser)).rejects.toMatchObject({ error: 'invalid_request', isRetryable: false });
+    expect(snapshot(browser)).toBe(before);
+  });
+
+  test('logs a user in with a phone: identify, challengePhone, then the code from the text message', async () => {
+    tokenSuccess();
+    const sc = makeClient();
+    const requests = onAuthorize((_request, index) => {
+      switch (index) {
+        case 0:
+          return HttpResponse.json(nextBody('p0', [{ action: 'action:identify:phone:v1' }]), { status: 403 });
+        case 1:
+          return HttpResponse.json(nextBody('p1', phoneNext), { status: 403 });
+        case 2:
+          return HttpResponse.json(
+            nextBody('p2', [{ action: 'action:verify:otp:v1', channel: 'sms', identifier: '+1******0100' }]),
+            { status: 403 }
+          );
+        default:
+          return HttpResponse.json({ authorization_code: 'code-123' });
+      }
+    });
+    const browser = newBrowser();
+
+    await sc.embedded.authorize({ connection: 'db' }, browser);
+    const challenge = await sc.embedded.identify({ identifier: '+14155550100', type: 'phone' }, browser);
+    expect(challenge).toMatchObject({ status: 'next', next: [{ action: 'action:challenge:phone:v1', deliveryMethods: ['text', 'voice'] }] });
+    const code = await sc.embedded.challengePhone({ index: 0, deliveryMethod: 'text' }, browser);
+    expect(code).toMatchObject({ status: 'next', next: [{ action: 'action:verify:otp:v1', channel: 'sms' }] });
+
+    expect(await sc.embedded.verifyOtp({ otp: '123456' }, browser)).toStrictEqual({ status: 'authenticated' });
+
+    expect(requests[2]!.body).toStrictEqual({
+      client_id: clientId,
+      auth_session: 'p1',
+      action: 'action:challenge:phone:v1',
+      index: 0,
+      delivery_method: 'text',
+    });
+    expect(requests[1]!.body).toMatchObject({ action: 'action:identify:phone:v1', phone: '+14155550100' });
   });
 });
 

@@ -1,5 +1,7 @@
 import type {
   EmbeddedCapability,
+  EmbeddedChallengePhoneOptions,
+  EmbeddedConfirmSignupOptions,
   EmbeddedIdentifyOptions,
   EmbeddedReason,
   EmbeddedVerifyOtpOptions,
@@ -70,6 +72,25 @@ export interface EmbeddedChallengeInput {
 }
 
 /**
+ * Options for `embedded.challengePhone()`: the `index` of the `action:challenge:phone:v1` item the user picked, and
+ * how to deliver the code. Pick `deliveryMethod` from the `deliveryMethods` of that item.
+ *
+ * @interface
+ * @category Embedded Authorization
+ */
+export type EmbeddedChallengePhoneInput = Omit<EmbeddedChallengePhoneOptions, 'authSession'>;
+
+/**
+ * Options for `embedded.confirmSignup()`: the new password, when the connection collects one, and the custom fields
+ * for the tenant's pre-user-registration Action. Send the password when the `action:signup:confirm:v1` item has
+ * `passwordComplexity`, or after `reason: 'password_required'`.
+ *
+ * @interface
+ * @category Embedded Authorization
+ */
+export type EmbeddedConfirmSignupInput = Omit<EmbeddedConfirmSignupOptions, 'authSession'>;
+
+/**
  * The login is not finished: show `next`.
  *
  * @category Embedded Authorization
@@ -85,6 +106,15 @@ export interface EmbeddedNext {
    * are not errors: show the screen again with a message.
    */
   reason?: EmbeddedReason;
+  /**
+   * The error code a pre-user-registration Action set when it rejected the signup input
+   * (`reason: 'validation_error'`).
+   */
+  customErrorCode?: string;
+  /**
+   * The message that Action set, for the user. It is text the tenant wrote: show it as text.
+   */
+  customErrorMessage?: string;
 }
 
 /**
