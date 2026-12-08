@@ -2479,6 +2479,8 @@ const accessToken = await serverClient.getAccessToken({
 > [!NOTE]
 > Downscoping (requesting fewer permissions) is always permitted. However, requesting scopes beyond those in the original grant depends on your application's refresh token policies.
 
+`mergeScopes: false` changes what the SDK sends to Auth0, not what a cached token carries. A token that is still valid and was saved for a wider scope than the one you pass covers it, so it is returned without a request, and it can carry more scopes than you asked for. Check `tokenSet.scope` to see what the token carries.
+
 ### Granted scopes and the token cache
 
 Auth0 can grant fewer scopes than were asked for without returning an error. For example, it leaves out `offline_access` for an API that does not allow offline access. The `scope` of the returned token set is always what Auth0 granted, so check it before using the token:

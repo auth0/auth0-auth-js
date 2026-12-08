@@ -1093,6 +1093,54 @@ describe('requested scope', () => {
       expect(updated).toHaveLength(2);
       expect(updated[1]!.audience).toBe('<other_audience>');
     });
+
+    test('replaces the token set saved for exactly this ask, not a valid wider one that also covers it', () => {
+      // E1 was saved for `a c` and has expired; E2 was saved for `a b c` and is still valid.
+      const tokenSets = [
+        tokenSet({ accessToken: '<e1>', scope: 'a c', expiresAt: now() - 10 }),
+        tokenSet({ accessToken: '<e2>', scope: 'a b c' }),
+      ];
+
+      const updated = upsertTokenSet(tokenSets, '<audience>', response({ accessToken: '<new>', scope: 'a c' }), 'a c');
+
+      expect(updated.map((t) => [t.accessToken, t.scope])).toEqual([
+        ['<new>', 'a c'],
+        ['<e2>', 'a b c'],
+      ]);
+      expect(findTokenSetIndex(updated, '<audience>', 'a b c')).toBe(1);
+    });
+
+    test('a refresh for the configured scope does not overwrite a valid token saved for a wider scope', () => {
+      // As the session-transfer actor refresh saves: keyed on the configured scope, granted the configured scope.
+      const tokenSets = [
+        tokenSet({ accessToken: '<base>', scope: 'base', expiresAt: now() - 10 }),
+        tokenSet({ accessToken: '<base_x>', scope: 'base x' }),
+      ];
+
+      const updated = upsertTokenSet(tokenSets, '<audience>', response({ accessToken: '<new>', scope: 'base' }), 'base');
+
+      expect(updated.map((t) => t.accessToken)).toEqual(['<new>', '<base_x>']);
+    });
+
+    test('among token sets saved for exactly this ask, replaces the valid one', () => {
+      const tokenSets = [
+        tokenSet({ accessToken: '<expired>', scope: 'a c', expiresAt: now() - 10 }),
+        tokenSet({ accessToken: '<valid>', scope: 'a c' }),
+      ];
+
+      const updated = upsertTokenSet(tokenSets, '<audience>', response({ accessToken: '<new>', scope: 'a c' }), 'a c');
+
+      expect(updated.map((t) => t.accessToken)).toEqual(['<expired>', '<new>']);
+    });
+
+    test('without a granted scope in the response, a narrower ask does not keep the wider key', () => {
+      // An issuer that does not report what it granted: the ask `a b c d`, then the ask `a`.
+      const first = upsertTokenSet([], '<audience>', response({ accessToken: '<t1>', scope: undefined }), 'a b c d');
+      const second = upsertTokenSet(first, '<audience>', response({ accessToken: '<t2>', scope: undefined }), 'a');
+
+      expect(second.map(({ accessToken, requestedScope }) => [accessToken, requestedScope])).toEqual([['<t2>', 'a']]);
+      expect(findTokenSetIndex(second, '<audience>', 'b')).toBe(-1);
+    });
   });
 
   test('updateStateData - saves the requested scope with the token, for a new and an existing session', () => {

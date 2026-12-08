@@ -329,7 +329,8 @@ export interface TokenSet {
   /**
    * @internal Cache key only, on token sets held in the session. The scope that was asked for when the
    * token was saved, present when it differs from the granted `scope`. Never set on the token set that
-   * `getAccessToken()` returns. `scope` is authoritative for what the token actually carries.
+   * `getAccessToken()` returns, but `getSession()` returns the token sets as they are stored, so it shows this field
+   * there; it is not part of the typed API. `scope` is authoritative for what the token actually carries.
    */
   requestedScope?: string;
 }

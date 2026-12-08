@@ -148,10 +148,21 @@ export function upsertTokenSet(
   const replaceAt = (index: number, tokenSet: TokenSet) => tokenSets.map((existing, i) => (i === index ? tokenSet : existing));
 
   if (requestedScope) {
-    const index = findTokenSetIndex(tokenSets, audience, requestedScope);
+    // The token set saved for exactly this ask is the one to replace. Only without one is the best token set that
+    // covers the ask replaced: picking that first would let a narrower token overwrite a valid wider one.
+    const sameKey = tokenSets.filter(
+      (tokenSet) =>
+        tokenSet.audience === audience && compareScopes(cacheKeyScope(tokenSet), requestedScope, { strict: true })
+    );
+    const index =
+      sameKey.length > 0
+        ? tokenSets.indexOf(sameKey[findTokenSetIndex(sameKey, audience, undefined)]!)
+        : findTokenSetIndex(tokenSets, audience, requestedScope);
     if (index !== -1) {
       const existing = tokenSets[index]!;
-      const keptScopes = compareScopes(response.scope, existing.scope);
+      // Without a granted scope in the response there is nothing to tell that the new token kept the old one's scopes,
+      // so its key is only what was asked now.
+      const keptScopes = !!response.scope && compareScopes(response.scope, existing.scope);
       return replaceAt(index, withKey(keptScopes ? mergeScopes(cacheKeyScope(existing), requestedScope) : requestedScope));
     }
   }
