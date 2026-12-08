@@ -8,6 +8,8 @@ export type {
   EmbeddedChallengeInput,
   EmbeddedChallengePhoneInput,
   EmbeddedConfirmSignupInput,
+  EmbeddedConfirmTotpInput,
+  EmbeddedEnrollPhoneInput,
   EmbeddedNext,
   EmbeddedAuthenticated,
   EmbeddedResult,

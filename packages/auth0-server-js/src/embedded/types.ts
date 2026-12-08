@@ -2,6 +2,8 @@ import type {
   EmbeddedCapability,
   EmbeddedChallengePhoneOptions,
   EmbeddedConfirmSignupOptions,
+  EmbeddedConfirmTotpOptions,
+  EmbeddedEnrollPhoneOptions,
   EmbeddedIdentifyOptions,
   EmbeddedReason,
   EmbeddedVerifyOtpOptions,
@@ -99,6 +101,24 @@ export type EmbeddedChallengePhoneInput = Omit<EmbeddedChallengePhoneOptions, 'a
  * @category Embedded Authorization
  */
 export type EmbeddedConfirmSignupInput = Omit<EmbeddedConfirmSignupOptions, 'authSession'>;
+
+/**
+ * Options for `embedded.confirmTotp()`: the code the user typed from the authenticator app they are enrolling.
+ *
+ * @interface
+ * @category Embedded Authorization
+ */
+export type EmbeddedConfirmTotpInput = Omit<EmbeddedConfirmTotpOptions, 'authSession'>;
+
+/**
+ * Options for `embedded.enrollPhone()`: the phone number the user typed, in international format with the country
+ * code, and how to deliver the code. Pick `deliveryMethod` from the `deliveryMethods` of the
+ * `action:enroll:phone:v1` item.
+ *
+ * @interface
+ * @category Embedded Authorization
+ */
+export type EmbeddedEnrollPhoneInput = Omit<EmbeddedEnrollPhoneOptions, 'authSession'>;
 
 /**
  * The login is not finished: show `next`.

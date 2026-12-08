@@ -73,6 +73,7 @@
   - [Showing a step](#showing-a-step)
   - [Wrong input is not an error](#wrong-input-is-not-an-error)
   - [Second factors: push and recovery codes](#second-factors-push-and-recovery-codes)
+  - [Enrolling a second factor](#enrolling-a-second-factor)
   - [Signing a user up](#signing-a-user-up)
   - [Example: Server Routes](#example-server-routes)
   - [What happens to the stored login](#what-happens-to-the-stored-login)
@@ -1971,7 +1972,7 @@ Handle the errors as in the [`passkey.complete()` table](#handling-errors-and-re
 
 ## Login using Embedded Authorize
 
-Embedded Authorize lets your application show its own sign-in screens, while Auth0 decides which steps the user has to take. Your server calls `embedded.authorize()` to start, shows one of the actions Auth0 offers, and sends the user's input with the matching method (`identify()`, `challengeEmail()`, `challengePhone()`, `challengePush()`, `verifyOtp()`, `verifyPassword()`, `verifyOob()`, `verifyRecoveryCode()`, `confirmRecoveryCode()`, `signup()`, `confirmSignup()`). When Auth0 has everything it needs, the SDK exchanges the authorization code for tokens, writes the session like any other login, and tells you the user is signed in.
+Embedded Authorize lets your application show its own sign-in screens, while Auth0 decides which steps the user has to take. Your server calls `embedded.authorize()` to start, shows one of the actions Auth0 offers, and sends the user's input with the matching method (`identify()`, `challengeEmail()`, `challengePhone()`, `challengePush()`, `verifyOtp()`, `verifyPassword()`, `verifyOob()`, `verifyRecoveryCode()`, `confirmRecoveryCode()`, `enrollTotp()`, `confirmTotp()`, `enrollPhone()`, `enrollPush()`, `enrollRecoveryCode()`, `signup()`, `confirmSignup()`). When Auth0 has everything it needs, the SDK exchanges the authorization code for tokens, writes the session like any other login, and tells you the user is signed in.
 
 It uses `POST /e/authorize` instead of a redirect to Universal Login. Use it when you must keep the user on your own screens. Prefer [`startInteractiveLogin()`](#starting-interactive-login) when you can: Universal Login gets new sign-in methods and security features without a change in your application.
 
@@ -1999,6 +2000,11 @@ Every `embedded.*` method is one HTTP request of your application. It reads the 
 | `embedded.verifyOob()` | `action:verify:oob:v1`: ask whether the user approved the push. Call it again and again |
 | `embedded.verifyRecoveryCode()` | `action:verify:recovery-code:v1`: the recovery code the user typed |
 | `embedded.confirmRecoveryCode()` | `action:confirm:recovery-code:v1`: the user has saved the new recovery code |
+| `embedded.enrollTotp()` | `action:enroll:totp:v1`: start enrolling an authenticator app |
+| `embedded.confirmTotp()` | `action:confirm:totp:v1`: the code from the new authenticator app |
+| `embedded.enrollPhone()` | `action:enroll:phone:v1`: start enrolling a phone, by text or by voice |
+| `embedded.enrollPush()` | `action:enroll:push:v1`: start enrolling a device for push notifications |
+| `embedded.enrollRecoveryCode()` | `action:enroll:recovery-code:v1`: create the recovery code Auth0 asks for after the first enrollment |
 | `embedded.signup()` | `action:signup:v1`: the user chose "Sign up" |
 | `embedded.confirmSignup()` | `action:signup:confirm:v1`: finish a signup, with the new password when the connection collects one |
 | `embedded.getNext()` | Show the current step again after a page reload. No request to Auth0. It can delete the entries of a login that has expired or is not complete. |
@@ -2046,6 +2052,11 @@ Starting a login replaces the one in progress in the same browser. A login expir
   'action:verify:oob:v1',
   'action:verify:recovery-code:v1',
   'action:confirm:recovery-code:v1',
+  'action:enroll:totp:v1',
+  'action:confirm:totp:v1',
+  'action:enroll:phone:v1',
+  'action:enroll:push:v1',
+  'action:enroll:recovery-code:v1',
   'action:signup:v1',
   'action:signup:confirm:v1',
 ];
@@ -2053,9 +2064,9 @@ Starting a login replaces the one in progress in the same browser. A login expir
 
 The list is exported as `EMBEDDED_DEFAULT_CAPABILITIES`, so you can start from it and remove what your screens do not show.
 
-The defaults can grow in later releases, when the SDK gets methods for more actions, and Auth0 then offers those actions to an application that did not change. **In production, pass an explicit list of the actions your screens show**: a list you write does not change when you upgrade. The defaults also include signup: on a tenant that has it, anyone who can reach your login screen can start creating an account. While you try it out, you can start from the defaults and remove what you do not need, for example `EMBEDDED_DEFAULT_CAPABILITIES.filter((action) => !action.startsWith('action:signup:'))`, but that list grows with the defaults.
+The defaults can grow in later releases, when the SDK gets methods for more actions, and Auth0 then offers those actions to an application that did not change. **In production, pass an explicit list of the actions your screens show**: a list you write does not change when you upgrade. The defaults also include signup: on a tenant that has it, anyone who can reach your login screen can start creating an account. And they include enrollment: on a tenant that has it turned on, a user with no second factor is asked to enroll one (and can then have texts or calls sent to a number they choose) instead of getting `no_eligible_factors`. While you try it out, you can start from the defaults and remove what you do not need, for example `EMBEDDED_DEFAULT_CAPABILITIES.filter((action) => !action.startsWith('action:signup:'))`, but that list grows with the defaults.
 
-If nothing is left to offer, Auth0 ends the flow with `access_denied` and `reason: 'no_next_steps'`: your `capabilities` do not fit the connection. `EMBEDDED_CAPABILITIES` in `@auth0/auth0-auth-js` lists every action the underlying client can send. This version of `ServerClient` has a method for each of them except the enrollment actions (`action:enroll:*` and `action:confirm:totp:v1`) and `action:verify:passkey:v1`.
+If nothing is left to offer, Auth0 ends the flow with `access_denied` and `reason: 'no_next_steps'`: usually your `capabilities` do not fit the connection. During an enrollment it can also mean an unexpected failure, for example a text message Auth0 could not send. `EMBEDDED_CAPABILITIES` in `@auth0/auth0-auth-js` lists every action the underlying client can send. This version of `ServerClient` has a method for each of them except `action:verify:passkey:v1`.
 
 ### Showing a step
 
@@ -2069,14 +2080,19 @@ If nothing is left to offer, Auth0 ends the flow with `access_denied` and `reaso
 | `action:verify:otp:v1` | A code field. `channel` says where the code went | `verifyOtp({ otp, type? })` |
 | `action:verify:password:v1` | A password field | `verifyPassword({ password })` |
 | `action:challenge:push:v1` | A "send a notification to `name`" button | `challengePush({ index })` |
-| `action:verify:oob:v1` | A "waiting for approval" screen. Poll at `pollInMs` | `verifyOob()` |
+| `action:verify:oob:v1` | A "waiting for approval" screen. Poll at `pollInMs`. In a push enrollment, also the QR code of `uri` | `verifyOob()` |
 | `action:verify:recovery-code:v1` | A field for a recovery code | `verifyRecoveryCode({ code })` |
 | `action:confirm:recovery-code:v1` | The `newCode`, to save, and a "I saved it" button | `confirmRecoveryCode()` |
+| `action:enroll:totp:v1` | "Use an authenticator app" | `enrollTotp()` |
+| `action:confirm:totp:v1` | The QR code of `uri`, and a code field | `confirmTotp({ otp })` |
+| `action:enroll:phone:v1` | A phone number field, with a choice of `deliveryMethods` | `enrollPhone({ phone, deliveryMethod })` |
+| `action:enroll:push:v1` | "Use push notifications", with the app to install (`appName`, `appleAppLink`, `googleAppLink`) | `enrollPush()` |
+| `action:enroll:recovery-code:v1` | "Create a recovery code" | `enrollRecoveryCode()` |
 | `action:signup:v1` | A "Sign up" choice. `identifiers` and `authenticationMethods` say what the connection collects | `signup()` |
 | `action:signup:confirm:v1` | A new password field, when `passwordComplexity` is present | `confirmSignup({ password?, customFields? })` |
 | `unknown` | Nothing. Fall back to a redirect login | n/a |
 
-`index` is the `index` of the item the user picked. It selects which of the user's email addresses, phones or push devices to use. `identifier` comes from Auth0: render it as text.
+`index` is the `index` of the item the user picked. It selects which of the user's email addresses, phones or push devices to use. `identifier`, `name`, `newCode` and `appName` come from Auth0: render them as text.
 
 `unknown` means Auth0 offered an action this version of the SDK does not know, or a known one with a field the SDK could not read. `NextAction` gets new members over time, so a `switch` that ends in a `never` check stops compiling after an upgrade that adds one. Handle `unknown`, for example with a link to `startInteractiveLogin()`.
 
@@ -2092,6 +2108,7 @@ When the input was not enough, Auth0 answers with a `next` step and a `reason`. 
 | `invalid_code` | A one-time code or a recovery code was wrong, once the user is known |
 | `authorization_pending` | The push has not been approved yet. Poll again after `pollInMs` |
 | `slow_down` | You polled before `pollInMs` had passed. Wait longer |
+| `enrollment_expired` | The push enrollment expired. The enroll items are offered again |
 | `invalid_identifier_or_password` | The username or password was rejected |
 | `invalid_password` | The connection's password policy rejected the signup password. Show `passwordComplexity` |
 | `password_required` | No password was sent, and the connection needs one. Show the password field |
@@ -2099,7 +2116,9 @@ When the input was not enough, Auth0 answers with a `next` step and a `reason`. 
 | `password_leaked` | The signup password was found in a data breach. Ask for another one |
 | `custom_fields_max_size_exceeded` | The signup `customFields` are over a limit of Auth0 |
 | `validation_error` | A pre-user-registration Action rejected the signup input. Show `customErrorMessage` |
-| `unknown_error` | Something unexpected. Try again |
+| `invalid_phone` | Auth0 did not accept the phone number |
+| `too_many_requests` | Too many codes were sent to the phone. Show the screen again, do not retry in a loop. (This is a `reason` on a `next` step, not the `too_many_requests` error of attack protection.) |
+| `unknown_error` | Something unexpected. Try again (on a push poll: keep polling) |
 
 Auth0 adds reasons over time, and `EmbeddedReason` includes a plain `string` for that: treat a reason you do not know as a generic "try again". Do not try to tell a wrong identifier from a wrong code: Auth0 hides it on purpose.
 
@@ -2107,7 +2126,7 @@ A code can fail to arrive without any sign, so offer a "send again" button that 
 
 ### Second factors: push and recovery codes
 
-When the user has to prove a second factor, Auth0 offers the factors the user has and your `capabilities` allow. A user whose factors Auth0 cannot offer (none enrolled, or none that you declared) gets `access_denied` with `reason: 'no_eligible_factors'`. This version of the SDK has no method to enroll a factor, so fall back to a redirect login with `startInteractiveLogin()`.
+When the user has to prove a second factor, Auth0 offers the factors the user has and your `capabilities` allow. A user who has no factor yet is asked to enroll one, see [Enrolling a second factor](#enrolling-a-second-factor). A user whose factors Auth0 cannot offer or enroll (none that you declared, or none the tenant turned on) gets `access_denied` with `reason: 'no_eligible_factors'`: fall back to a redirect login with `startInteractiveLogin()`.
 
 **Push.** For an `action:challenge:push:v1` item, call `challengePush({ index })`. The next step is an `action:verify:oob:v1` item with `pollInMs`. Your page then asks your server, and your server calls `verifyOob()` once per request. The SDK does not wait or loop.
 
@@ -2147,6 +2166,39 @@ With `CookieTransactionStore`, every answer rewrites the cookies of the login (a
 **Recovery code.** For an `action:verify:recovery-code:v1` item, call `verifyRecoveryCode({ code })`. A wrong code is a `next` step with `reason: 'invalid_code'`, and after too many wrong codes the login ends with `access_denied` and `reason: 'too_many_wrong_otp_attempts'`. A right code is replaced by a new one: the next step is an `action:confirm:recovery-code:v1` item with `newCode`. Show it on that screen, ask the user to save it, and call `confirmRecoveryCode()`. The new code is part of the stored login until then, so `getNext()` shows it again after a reload.
 
 **Auth0 has already replaced the old recovery code when `verifyRecoveryCode()` succeeds.** If the stored login is lost before `confirmRecoveryCode()` (you call `authorize()` again, the cookies are cleared, or the 15 minutes pass), the user has no valid recovery code left, and a user who needs a recovery code often cannot use another factor. Do not offer "start over" on the confirmation screen.
+
+### Enrolling a second factor
+
+When the login requires MFA and the user has no second factor yet, Auth0 can ask the user to enroll one (enrollment must be turned on for your tenant). The `next` list then has one item per factor the user can enroll, and the user picks one:
+
+| Factor | `next` item | Start with | Finish with |
+|--------|-------------|------------|-------------|
+| Authenticator app (TOTP) | `action:enroll:totp:v1` | `enrollTotp()` | `confirmTotp({ otp })` for `action:confirm:totp:v1` |
+| Phone (text or voice) | `action:enroll:phone:v1` | `enrollPhone({ phone, deliveryMethod })` | `verifyOtp({ otp })` for `action:verify:otp:v1` |
+| Push notifications | `action:enroll:push:v1` | `enrollPush()` | poll `verifyOob()` for `action:verify:oob:v1`, as in [push](#second-factors-push-and-recovery-codes) |
+
+Auth0 offers a factor only when the tenant has it turned on, `capabilities` include both its start and its finish action (the defaults do), and the user did not sign in with it (a user who signed in with a phone code is not offered phone). If none is left, the login ends with `access_denied` and `reason: 'no_eligible_factors'`. To leave enrollment out, remove the three enroll actions from `capabilities`: a user with no second factor then gets `no_eligible_factors`.
+
+The enroll methods go through the same step route as the others, see [Example: Server Routes](#example-server-routes). The screen for the TOTP item:
+
+```ts
+// In the function that renders a step, for each item of `next`:
+if (item.action === 'action:confirm:totp:v1') {
+  // Draw `item.uri` as a QR code yourself (never with a QR image service), next to a code field that sends
+  // `confirmTotp({ otp })` with digits only. For manual entry, the key is its `secret` parameter:
+  const secret = new URL(item.uri).searchParams.get('secret');
+}
+```
+
+- **Phone.** `enrollPhone({ phone, deliveryMethod })` takes the number in international format (`+14155550100`) and a `deliveryMethod` from the `deliveryMethods` of the item. Auth0 answers another method with `invalid_request`, and with replay protection on the stored `auth_session` is then used up: the next step fails with `invalid_grant`. So render only the methods of the item, and give every step screen a "Start over" button that posts to `/login`. The code is then sent with `verifyOtp({ otp })`.
+- **Push.** `enrollPush()` returns an `action:verify:oob:v1` item with the `uri` to show as a QR code. Link to the app from the `action:enroll:push:v1` item with `appleAppLink` and `googleAppLink`: the SDK keeps them only when they are `https://` links. Then poll `verifyOob()` exactly as for a push approval. An expired enrollment gives `reason: 'enrollment_expired'` and the enroll items again.
+- **TOTP.** Finish with `confirmTotp()`. `verifyOtp({ type: 'totp' })` is only for an authenticator the user already has. During an enrollment Auth0 rejects it with `invalid_request`, and the `auth_session` may then be used up.
+- **Start over.** While an enrollment waits, `next` has its finish item first, then the enroll items again, so the user can start over or pick another factor. When you send a step while an enrollment waits and the answer has only the enroll items and no `reason`, Auth0 dropped the enrollment: let the user pick a factor again. (`getNext()` does not keep the `reason`, so this check works only on the answer of a step.)
+- **Recovery code.** After the first enrollment, Auth0 can ask for a recovery code: the `next` list has only `action:enroll:recovery-code:v1`, and the user cannot skip it. Call `enrollRecoveryCode()`, show the `newCode` of the `action:confirm:recovery-code:v1` step, and call `confirmRecoveryCode()` when the user saved it. Auth0 asks for it only when the tenant has recovery codes turned on and `capabilities` include `action:enroll:recovery-code:v1` and `action:confirm:recovery-code:v1`.
+- **Errors that end the login.** `access_denied` with `reason` `too_many_authenticators` (the user has too many authenticators, unconfirmed ones included), `too_many_wrong_otp_attempts`, `no_eligible_factors`, or `no_next_steps` (an unexpected failure, for example a text message Auth0 could not send, or any failure in the recovery code steps). The stored login is deleted: fall back to a redirect login with `startInteractiveLogin()`.
+- **Time.** The whole login, enrollment included, has 15 minutes from `authorize()`. Installing an app and scanning a QR code takes part of it.
+
+When the enrollment is done, Auth0 goes on with the login: the step ends it, or returns another step.
 
 ### Signing a user up
 
@@ -2220,6 +2272,13 @@ fastify.post('/login/step', async (request, reply) => {
     challengePush: () => e.challengePush({ index: Number(body.index) }, store),
     verifyRecoveryCode: () => e.verifyRecoveryCode({ code: body.code }, store),
     confirmRecoveryCode: () => e.confirmRecoveryCode(store),
+    enrollTotp: () => e.enrollTotp(store),
+    confirmTotp: () => e.confirmTotp({ otp: body.otp }, store),
+    // Render only the `deliveryMethods` of the item, so the form posts one of them.
+    enrollPhone: () =>
+      e.enrollPhone({ phone: body.phone, deliveryMethod: body.deliveryMethod === 'voice' ? 'voice' : 'text' }, store),
+    enrollPush: () => e.enrollPush(store),
+    enrollRecoveryCode: () => e.enrollRecoveryCode(store),
   };
 
   if (!Object.hasOwn(steps, body.step)) {
@@ -2311,7 +2370,8 @@ Like the other methods, every `embedded.*` method that reads or writes a store t
 - `authSession`, the PKCE verifier, the authorization code, passwords, one-time codes, recovery codes and the client secret are never logged, never in error messages and never in the browser's JavaScript. Do not log the bodies of your own step routes.
 - PKCE is always on. The SDK sends an `S256` challenge and uses the verifier only in the final token request.
 - **A recovery code is a credential.** The new recovery code that `confirmRecoveryCode()` waits for is kept in the stored login until the user continues, and `getNext()` returns it. With `CookieTransactionStore` it is encrypted in the cookies. A custom Transaction Store receives it as plain text, so keep it on your server, and delete the entries when the login ends. A copy of the cookies taken before the user confirmed still returns it until the login expires: that is how cookie-backed state works. Show the code on the confirmation screen only, over HTTPS, with `Cache-Control: no-store`, and keep it out of logs, URLs, caches and session-replay or error-monitoring captures.
-- **Sending a code or a push costs money, and can be abused.** `challengeEmail()`, `challengePhone()` and `challengePush()` send an email, a text, a voice call or a notification to the user's device every time they are called, from a route that anonymous users can reach. Limit them per user, per address or number and per IP in your own routes, and rate-limit the "send again" button. An attacker who has the user's first factor can use `challengePush()` to flood the user's device with prompts, so also cap the pushes per login. Auth0 has send limits of its own, but only on tenants that turned them on. When one is hit, Auth0 ends the login with `access_denied` and `reason: 'too_many_resend_attempts'`, and the stored login is deleted.
+- **An enrollment `uri` is a credential.** The `uri` of `action:confirm:totp:v1` holds the TOTP key, and the `uri` of `action:verify:oob:v1` in a push enrollment is the enrollment link. They are kept in the stored login until the enrollment ends, and `getNext()` returns them. With `CookieTransactionStore` they are encrypted in the cookies. A custom Transaction Store receives them as plain text, so keep them on your server, and delete the entries when the login ends. Show them to this user only, over HTTPS, with `Cache-Control: no-store` (the `GET /login` page included), and keep them out of logs, URLs, caches and session-replay or error-monitoring captures. Draw the QR code yourself, on your server or in the page: a QR image service would get the key.
+- **Sending a code or a push costs money, and can be abused.** `challengeEmail()`, `challengePhone()`, `challengePush()` and `enrollPhone()` send an email, a text, a voice call or a notification to the user's device every time they are called, from a route that anonymous users can reach. Limit them per user, per address or number and per IP in your own routes, and rate-limit the "send again" button. An attacker who has the user's first factor can use `challengePush()` to flood the user's device with prompts, so also cap the pushes per login. Auth0 has send limits of its own, but only on tenants that turned them on. When one is hit, Auth0 ends the login with `access_denied` and `reason: 'too_many_resend_attempts'`, and the stored login is deleted. For `enrollPhone()` the limit is the `reason` `too_many_requests` on a `next` step instead, and the login is kept. With signup and phone enrollment both on, anyone can create an account and then have texts or calls sent to a number they choose: limit `enrollPhone()` per number and per IP too.
 - **Rate limits use your server's IP.** Auth0 sees the address of the server that calls `/e/authorize`, not the user's. IP-based limits therefore count all your users together, and one abusive user can lock out the others. Rate-limit your own step routes per user and per IP, and tell your Auth0 contact if this matters to you.
 - **No Auth0 session in the browser.** The login runs from your server and the SDK never passes Auth0's cookies to the browser, so the user has no single sign-on session at Auth0 after it. An application that uses a redirect login will ask them to sign in again. `logout()` clears your application's session.
 - **Anti-enumeration is Auth0's job.** A wrong code and an unknown user look the same. Do not add a signal in your screens or your own error handling.
@@ -3663,6 +3723,11 @@ The `database`, `passkey`, `embedded` and `mfa` sub-clients accept `requestOptio
 | `embedded.verifyOob` | `(storeOptions?, requestOptions?)` |
 | `embedded.verifyRecoveryCode` | `(options, storeOptions?, requestOptions?)` |
 | `embedded.confirmRecoveryCode` | `(storeOptions?, requestOptions?)` |
+| `embedded.enrollTotp` | `(storeOptions?, requestOptions?)` |
+| `embedded.confirmTotp` | `(options, storeOptions?, requestOptions?)` |
+| `embedded.enrollPhone` | `(options, storeOptions?, requestOptions?)` |
+| `embedded.enrollPush` | `(storeOptions?, requestOptions?)` |
+| `embedded.enrollRecoveryCode` | `(storeOptions?, requestOptions?)` |
 | `embedded.signup` | `(storeOptions?, requestOptions?)` |
 | `embedded.confirmSignup` | `(options?, storeOptions?, requestOptions?)` |
 | `embedded.getNext` | `(storeOptions?)`: sends no request |
