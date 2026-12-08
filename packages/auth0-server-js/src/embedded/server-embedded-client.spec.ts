@@ -231,6 +231,11 @@ describe('embedded.authorize', () => {
         'action:verify:oob:v1',
         'action:verify:recovery-code:v1',
         'action:confirm:recovery-code:v1',
+        'action:enroll:totp:v1',
+        'action:confirm:totp:v1',
+        'action:enroll:phone:v1',
+        'action:enroll:push:v1',
+        'action:enroll:recovery-code:v1',
         'action:signup:v1',
         'action:signup:confirm:v1',
       ],
@@ -242,15 +247,8 @@ describe('embedded.authorize', () => {
   });
 
   // Actions that auth0-auth-js can send and that this version has no method for, on purpose. Add an action
-  // here only after deciding that the SDK does not offer it yet (for example MFA enrollment).
-  const NOT_YET_SUPPORTED: string[] = [
-    'action:enroll:totp:v1',
-    'action:confirm:totp:v1',
-    'action:enroll:phone:v1',
-    'action:enroll:push:v1',
-    'action:enroll:recovery-code:v1',
-    'action:verify:passkey:v1',
-  ];
+  // here only after deciding that the SDK does not offer it yet.
+  const NOT_YET_SUPPORTED: string[] = ['action:verify:passkey:v1'];
 
   test('declares the actions it has a method for, and exports the list it declares', async () => {
     const requests = answerWith(identifyNext);
@@ -621,6 +619,42 @@ describe('embedded steps', () => {
       call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
         sc.embedded.confirmRecoveryCode(browser, requestOptions),
       fields: { action: 'action:confirm:recovery-code:v1' },
+    },
+    {
+      name: 'enrollTotp',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.enrollTotp(browser, requestOptions),
+      fields: { action: 'action:enroll:totp:v1' },
+    },
+    {
+      name: 'confirmTotp',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.confirmTotp({ otp: '123456' }, browser, requestOptions),
+      fields: { action: 'action:confirm:totp:v1', otp: '123456' },
+    },
+    {
+      name: 'enrollPhone (text)',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.enrollPhone({ phone: '+14155550100', deliveryMethod: 'text' }, browser, requestOptions),
+      fields: { action: 'action:enroll:phone:v1', phone: '+14155550100', delivery_method: 'text' },
+    },
+    {
+      name: 'enrollPhone (voice)',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.enrollPhone({ phone: '+14155550100', deliveryMethod: 'voice' }, browser, requestOptions),
+      fields: { action: 'action:enroll:phone:v1', phone: '+14155550100', delivery_method: 'voice' },
+    },
+    {
+      name: 'enrollPush',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.enrollPush(browser, requestOptions),
+      fields: { action: 'action:enroll:push:v1' },
+    },
+    {
+      name: 'enrollRecoveryCode',
+      call: (sc: ServerClient<Browser>, browser: Browser, requestOptions?: RequestOptions) =>
+        sc.embedded.enrollRecoveryCode(browser, requestOptions),
+      fields: { action: 'action:enroll:recovery-code:v1' },
     },
     {
       name: 'signup',
@@ -1316,6 +1350,152 @@ describe('multi-factor steps', () => {
     expect(requests[1]!.body.code).toBe('WRONG');
     expect(tokenBodies).toHaveLength(1);
     expect(browser.cookies.size).toBe(0);
+  });
+
+  describe('enrollment', () => {
+    const offers = [
+      { action: 'action:enroll:push:v1', app_name: 'Auth0 Guardian', apple_app_link: 'https://apps.apple.com/x', google_app_link: 'https://play.google.com/x' },
+      { action: 'action:enroll:totp:v1' },
+      { action: 'action:enroll:phone:v1', delivery_methods: ['text', 'voice'] },
+    ];
+    const parsedOffers = [
+      { action: 'action:enroll:push:v1', appName: 'Auth0 Guardian', appleAppLink: 'https://apps.apple.com/x', googleAppLink: 'https://play.google.com/x' },
+      { action: 'action:enroll:totp:v1' },
+      { action: 'action:enroll:phone:v1', deliveryMethods: ['text', 'voice'] },
+    ];
+    const totpUri = 'otpauth://totp/acme:jane%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=acme';
+
+    test('enrolls an authenticator app: the uri survives a reload, a wrong code is a next step, then the recovery code ends the login', async () => {
+      const tokenBodies = tokenSuccess();
+      const sc = makeClient();
+      const pending = [{ action: 'action:confirm:totp:v1', uri: totpUri }, ...offers];
+      const requests = onAuthorize((_request, index) => {
+        switch (index) {
+          case 0:
+            return HttpResponse.json(nextBody('e0', offers), { status: 403 });
+          case 1:
+            return HttpResponse.json(nextBody('e1', pending), { status: 403 });
+          case 2:
+            return HttpResponse.json(nextBody('e2', pending, 'invalid_code'), { status: 403 });
+          case 3:
+            return HttpResponse.json(nextBody('e3', [{ action: 'action:enroll:recovery-code:v1' }]), { status: 403 });
+          case 4:
+            return HttpResponse.json(nextBody('e4', [{ action: 'action:confirm:recovery-code:v1', new_code: 'RC-1' }]), {
+              status: 403,
+            });
+          default:
+            return HttpResponse.json({ authorization_code: 'code-123' });
+        }
+      });
+      const browser = newBrowser();
+
+      expect(await sc.embedded.authorize({ connection: 'db' }, browser)).toEqual({ status: 'next', next: parsedOffers });
+      const confirm = await sc.embedded.enrollTotp(browser);
+      expect(confirm).toEqual({ status: 'next', next: [{ action: 'action:confirm:totp:v1', uri: totpUri }, ...parsedOffers] });
+      // The uri holds the TOTP key: it is stored with the login, encrypted, so a reload can show the QR code again.
+      expect([...browser.cookies.values()].some((cookie) => cookie.value.includes('JBSWY3DPEHPK3PXP'))).toBe(false);
+      expect((await sc.embedded.getNext(browser))?.[0]).toEqual({ action: 'action:confirm:totp:v1', uri: totpUri });
+
+      expect(await sc.embedded.confirmTotp({ otp: '000000' }, browser)).toMatchObject({ status: 'next', reason: 'invalid_code' });
+      expect(await sc.embedded.confirmTotp({ otp: '123456' }, browser)).toEqual({
+        status: 'next',
+        next: [{ action: 'action:enroll:recovery-code:v1' }],
+      });
+      expect(await sc.embedded.enrollRecoveryCode(browser)).toEqual({
+        status: 'next',
+        next: [{ action: 'action:confirm:recovery-code:v1', newCode: 'RC-1' }],
+      });
+      expect(await sc.embedded.confirmRecoveryCode(browser)).toStrictEqual({ status: 'authenticated' });
+
+      expect(requests.slice(1).map((r) => r.body.action)).toEqual([
+        'action:enroll:totp:v1',
+        'action:confirm:totp:v1',
+        'action:confirm:totp:v1',
+        'action:enroll:recovery-code:v1',
+        'action:confirm:recovery-code:v1',
+      ]);
+      expect(requests[3]!.body.otp).toBe('123456');
+      expect(tokenBodies).toHaveLength(1);
+      expect(browser.cookies.size).toBe(0);
+    });
+
+    test('enrolls a phone: enrollPhone sends the number and the delivery method, and verifyOtp ends the login', async () => {
+      tokenSuccess();
+      const sc = makeClient();
+      const requests = onAuthorize((_request, index) => {
+        switch (index) {
+          case 0:
+            return HttpResponse.json(nextBody('p0', offers), { status: 403 });
+          case 1:
+            return HttpResponse.json(nextBody('p1', offers, 'invalid_phone'), { status: 403 });
+          case 2:
+            return HttpResponse.json(nextBody('p2', [{ action: 'action:verify:otp:v1', channel: 'voice', identifier: '********0100' }, ...offers]), {
+              status: 403,
+            });
+          default:
+            return HttpResponse.json({ authorization_code: 'code-123' });
+        }
+      });
+      const browser = newBrowser();
+
+      await sc.embedded.authorize({ connection: 'db' }, browser);
+      expect(await sc.embedded.enrollPhone({ phone: '+1555', deliveryMethod: 'text' }, browser)).toEqual({
+        status: 'next',
+        next: parsedOffers,
+        reason: 'invalid_phone',
+      });
+      const code = await sc.embedded.enrollPhone({ phone: '+14155550100', deliveryMethod: 'voice' }, browser);
+      expect(code).toEqual({
+        status: 'next',
+        next: [{ action: 'action:verify:otp:v1', channel: 'voice', identifier: '********0100' }, ...parsedOffers],
+      });
+      expect(await sc.embedded.verifyOtp({ otp: '123456' }, browser)).toStrictEqual({ status: 'authenticated' });
+
+      expect(requests[2]!.body).toMatchObject({ action: 'action:enroll:phone:v1', phone: '+14155550100', delivery_method: 'voice' });
+      expect(requests[3]!.body).toMatchObject({ action: 'action:verify:otp:v1', otp: '123456', type: 'oob' });
+    });
+
+    test('enrolls push: verifyOob polls with the uri until done, and an expired enrollment offers the enroll items again', async () => {
+      tokenSuccess();
+      const sc = makeClient();
+      const scan = [{ action: 'action:verify:oob:v1', poll_in_ms: 2000, uri: 'otpauth://guardian?t=1' }, ...offers];
+      const requests = onAuthorize((_request, index) => {
+        switch (index) {
+          case 0:
+            return HttpResponse.json(nextBody('u0', offers), { status: 403 });
+          case 1:
+            return HttpResponse.json(nextBody('u1', scan), { status: 403 });
+          case 2:
+            return HttpResponse.json(nextBody('u2', offers, 'enrollment_expired'), { status: 403 });
+          case 3:
+            return HttpResponse.json(nextBody('u3', scan), { status: 403 });
+          case 4:
+            return HttpResponse.json(nextBody('u4', scan, 'authorization_pending'), { status: 403 });
+          default:
+            return HttpResponse.json({ authorization_code: 'code-123' });
+        }
+      });
+      const browser = newBrowser();
+
+      await sc.embedded.authorize({ connection: 'db' }, browser);
+      expect(await sc.embedded.enrollPush(browser)).toEqual({
+        status: 'next',
+        next: [{ action: 'action:verify:oob:v1', pollInMs: 2000, uri: 'otpauth://guardian?t=1' }, ...parsedOffers],
+      });
+      expect(await sc.embedded.verifyOob(browser)).toEqual({ status: 'next', next: parsedOffers, reason: 'enrollment_expired' });
+      await sc.embedded.enrollPush(browser);
+      expect(await sc.embedded.verifyOob(browser)).toMatchObject({ status: 'next', reason: 'authorization_pending' });
+      expect(await sc.embedded.verifyOob(browser)).toStrictEqual({ status: 'authenticated' });
+
+      expect(requests.slice(1).map((r) => r.body.action)).toEqual([
+        'action:enroll:push:v1',
+        'action:verify:oob:v1',
+        'action:enroll:push:v1',
+        'action:verify:oob:v1',
+        'action:verify:oob:v1',
+      ]);
+      expect(requests.slice(1).map((r) => r.body.auth_session)).toEqual(['u0', 'u1', 'u2', 'u3', 'u4']);
+    });
   });
 
   test('a user with no factor Auth0 can offer gets no_eligible_factors, which ends the flow: fall back to a redirect login', async () => {
