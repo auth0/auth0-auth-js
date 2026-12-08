@@ -2420,6 +2420,7 @@ Every login that saves a session takes a fourth argument with a `beforeSessionSa
 - The state it returns is saved exactly as returned.
 - If it throws, the error reaches you unchanged and nothing is saved: no session is written and the anonymous session is kept. The code, OTP, passkey assertion, MFA token, backchannel request or subject token is already spent, so the user has to start a new login.
 - It is not called when the login is rejected before the session is built, for example with `SessionExpiredError`.
+- It does not run on a refresh. A refresh writes the claims of the new ID token to `user`, so a claim the hook removed comes back. To keep the change, pass the same change as the `beforeSessionSaved` hook of `getAccessToken()` and `requestSessionTransferToken()`.
 
 ```ts
 await serverClient.completePasswordless(
@@ -2446,14 +2447,15 @@ await serverClient.getUser();
 
 ### Keeping the user up to date
 
-`getUser()` returns the claims of the ID token that the SDK received at login. When the SDK refreshes the tokens, which `getAccessToken()` does when it needs a new access token, the user follows the claims of the new ID token. A change to the profile in Auth0, for example a new name, then shows up after the next refresh. The user does not need to log in again.
+`getUser()` returns the claims of the ID token that the SDK received at login. When the SDK refreshes the tokens, which `getAccessToken()` does when it needs a new access token, each claim of the new ID token is written to the user. A change to the profile in Auth0, for example a new name, then shows up after the next refresh. The user does not need to log in again.
 
 A few things to know:
 
 - The claims about the login that started the session keep their values from that login: `sid`, `auth_time`, `amr`, `acr`, `nonce`, `session_expiry` and `act`. A refresh is not a new login, and Auth0 does not repeat all of these claims in the ID token of a refresh. A refresh never adds one that the login did not have.
 - `iat` and `exp` belong to the latest ID token, so they move forward with every refresh. Use `auth_time`, when it is present, for the time of the login.
-- The ID token of a refresh only has the claims that Auth0 returns for the refresh, and a claim that is not in it is removed from the user. Claims that a Post-Login Action adds are only in `getUser()` after a refresh if the Action also sets them on a refresh. In an Action, `event.transaction.protocol` is `oauth2-refresh-token` during a refresh. If your app relies on a custom claim, make sure the Action sets it on a refresh too.
-- Only the refresh of the token set of the login changes the user. That is the token set that the latest login saved, under the audience of that login. A call to `getAccessToken()` with another `audience`, or with a `scope` that leaves out part of the scope the login asked for, does not, because the claims in an ID token follow the scope of the request. The scope of the login is the one the session saved with it, so a scope passed to `startInteractiveLogin()` counts, not only the scope of the client. A call without a `scope` and `audience` always refreshes the token set of the login.
+- A claim that the ID token of a refresh does not carry keeps its value in the user. The claims of an ID token follow the scope of the request: a refresh with `getAccessToken({ scope: 'openid', mergeScopes: false })` gets an ID token with `sub` only, because `profile` and `email` were not asked for. So a refresh for another `audience`, or for less scope than the login, updates the claims it carries and never removes one.
+- That also means a claim that is removed in Auth0, for example a custom claim that a Post-Login Action no longer sets or a profile field that was cleared, stays in `getUser()` until the user logs in again. A changed value does show up. In an Action, `event.transaction.protocol` is `oauth2-refresh-token` during a refresh, so an Action can set a custom claim on a refresh too.
+- What a login `beforeSessionSaved` hook did to `user` is not repeated on a refresh: a claim it removed comes back when the ID token of a refresh carries it. To keep that change, pass the same change as the `beforeSessionSaved` hook of `getAccessToken()` (see [Updating the session after a refresh](#updating-the-session-after-a-refresh)) and of `requestSessionTransferToken()`. A field the hook added that is not a claim of the ID token is kept.
 - A refresh normally happens only when the SDK needs a new access token, for example because the current one has expired. Until then the user does not change. There are two exceptions. `getAccessToken({ fullResponse: true })` always calls Auth0. And `requestSessionTransferToken()` refreshes the agent session when its ID token has expired, even while the access token is still valid, and the user follows that refresh too, so it can change before `getAccessToken()` needs a new access token. If Auth0 refuses the refresh, for example because the user is blocked, `getAccessToken()` throws and the user stays as it is.
 - When the refresh returns no ID token, which happens when the `openid` scope is not part of it, the user stays as it is.
 - To read the latest profile right away, call `getUserInfo()` with an access token (see [Retrieving User Information](#retrieving-user-information), and pass `expectedSubject: user.sub`), or log the user in again. A login takes the user from the new ID token, also when the user did not log out first (see [Logging in again without logging out](#logging-in-again-without-logging-out)).
@@ -2502,7 +2504,7 @@ const accessToken = await serverClient.getAccessToken();
 
 The SDK will cache the token internally, and return it from the cache when not expired. When no token is found in the cache, or the token is expired, calling `getAccessToken()` will call Auth0 to retrieve a new token and update the cache.
 
-When the call refreshes the token set of the login, the user that `getUser()` returns is updated as well. Read more in [Keeping the user up to date](#keeping-the-user-up-to-date).
+When the call refreshes, the user that `getUser()` returns is updated from the new ID token as well. Read more in [Keeping the user up to date](#keeping-the-user-up-to-date).
 
 In order to do this, the SDK needs access to a Refresh Token. By default, the SDK is configured to request the `offline_access` scope. If you override the scopes, ensure to always include `offline_access` if you want to be able to retrieve and refresh an access token.
 
@@ -2510,10 +2512,12 @@ In order to do this, the SDK needs access to a Refresh Token. By default, the SD
 
 Without an `audience`, `getAccessToken()` returns the access token of the latest login, even when that login asked for a different audience than the one configured on the client.
 
-When that token has expired, the SDK refreshes it without requesting an audience, so Auth0 issues the new token for the audience of the session's refresh token. Usually that is the latest login's audience.
+When that token has expired, the SDK refreshes it without requesting an audience, so Auth0 issues the new token for the audience of the session's refresh token. The SDK records that audience when a login returns a refresh token, so it knows whether the refresh will give the latest login's API a new token.
 
-> [!WARNING]
-> If the latest login returned no refresh token (for example, it did not request `offline_access`), the session keeps the refresh token of an earlier login. Once the latest login's token expires, Auth0 issues the refreshed token for that earlier login's audience, but the SDK still returns it under the latest login's audience. Request `offline_access` on every login, or pass `audience` to get a token for a specific API, as below.
+> [!NOTE]
+> If the latest login returned no refresh token (for example, it did not request `offline_access`), the session keeps the refresh token of an earlier login, which Auth0 would refresh for that earlier login's audience. Once the latest login's token expires, `getAccessToken()` without an `audience` throws a `TokenByRefreshTokenError` without sending a refresh, as it does when the session has no refresh token at all. It never returns a token for another API. Request `offline_access` on every login, or pass `audience` to get a token for a specific API, as below.
+>
+> A session saved by an earlier version of the SDK, or whose refresh token was replaced outside the SDK, has no recorded audience until the next login that returns a refresh token. Until then, the SDK cannot tell, so a refresh without an `audience` is sent and stored under the latest login's audience, as before. The recorded audience can also be wrong once, when a tenant moves from reusable to rotating refresh tokens and the first refresh after the move passes an `audience`: Auth0 then issues the new refresh token for that audience, and the SDK cannot tell.
 
 ### Using Multi-Resource Refresh Tokens (MRRT)
 
@@ -2564,6 +2568,8 @@ const accessToken = await serverClient.getAccessToken({
 > [!NOTE]
 > Downscoping (requesting fewer permissions) is always permitted. However, requesting scopes beyond those in the original grant depends on your application's refresh token policies.
 
+`mergeScopes: false` changes what the SDK sends to Auth0, not what a cached token carries. A token that is still valid and was saved for a wider scope than the one you pass covers it, so it is returned without a request, and it can carry more scopes than you asked for. Check `tokenSet.scope` to see what the token carries.
+
 ### Granted scopes and the token cache
 
 Auth0 can grant fewer scopes than were asked for without returning an error. For example, it leaves out `offline_access` for an API that does not allow offline access. The `scope` of the returned token set is always what Auth0 granted, so check it before using the token:
@@ -2582,7 +2588,7 @@ The SDK caches each token under the scope it asked for, not only under the scope
 
 `getAccessToken` accepts a fourth argument with a `beforeSessionSaved` hook. It runs only when the SDK called Auth0 for a new token: after the new tokens are merged into the session and before it is saved. The state it returns is saved exactly as returned. It is not called when a cached token is served.
 
-For the refresh of the token set of the login, the SDK already updates `user` from the new ID token (see [Keeping the user up to date](#keeping-the-user-up-to-date)). Use the hook to change that, or to set `user` after a refresh that the SDK does not sync, for example one for another `audience`. For example, to keep a claim of the new ID token that is not in `user`:
+The SDK already writes the claims of the new ID token to `user` (see [Keeping the user up to date](#keeping-the-user-up-to-date)). Use the hook to change that, for example to repeat what a login `beforeSessionSaved` hook does, or to remove a claim. For example, to copy a claim of the new ID token into `user` under another name:
 
 ```ts
 import type { StateData } from '@auth0/auth0-server-js';
@@ -2598,6 +2604,8 @@ const tokenSet = await serverClient.getAccessToken({ audience: 'https://api.exam
 
 > [!WARNING]
 > If the hook throws, the error reaches the caller and nothing is saved. With refresh token rotation, Auth0 has already issued a new refresh token at that point, and it is lost. The next refresh uses the old refresh token, which Auth0 can reject, so the user may have to log in again. Avoid throwing from this hook unless you also end the session.
+
+The hook can be async. If the session changes while it runs, for example a logout or a login in another tab, or another refresh that rotated the refresh token, the SDK does not save the state the hook returned, so the logout is not undone and the newer session is not replaced. `getAccessToken` still returns the new token.
 
 
 ### Passing `StoreOptions`

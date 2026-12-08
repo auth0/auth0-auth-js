@@ -533,6 +533,61 @@ describe('ServerMfaClient', () => {
       expect(capturedBody!.get('scope')).toBeNull();
     });
 
+    describe('mergeScopes: false, as the getAccessToken() call that raised mfa_required used', () => {
+      const configured = () =>
+        new ServerClient({
+          domain,
+          clientId,
+          clientSecret,
+          authorizationParams: { scope: 'openid profile email offline_access' },
+          transactionStore: new DefaultTransactionStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+          stateStore: new DefaultStateStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+        });
+
+      test('saves the token for the scope alone, not also for the configured scope', async () => {
+        const client = configured();
+
+        await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456', scope: 'transfer:funds', mergeScopes: false });
+
+        const session = await client.getSession();
+        expect(session!.tokenSets[0]!.requestedScope).toBe('transfer:funds');
+      });
+
+      test('mergeScopes: true or omitted still merges with the configured scope', async () => {
+        for (const mergeScopes of [true, undefined]) {
+          const client = configured();
+
+          await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456', scope: 'transfer:funds', mergeScopes });
+
+          const session = await client.getSession();
+          expect(session!.tokenSets[0]!.requestedScope).toBe('openid profile email offline_access transfer:funds');
+        }
+      });
+
+      test('does not send mergeScopes or the scope to Auth0', async () => {
+        let capturedBody: FormData | undefined;
+        server.use(
+          http.post(`https://${domain}/custom/token`, async ({ request }) => {
+            capturedBody = await request.formData();
+            return HttpResponse.json({
+              access_token: 'mfa-access-token',
+              id_token: idToken,
+              token_type: 'Bearer',
+              expires_in: 86400,
+              scope: 'transfer:funds',
+            });
+          })
+        );
+        const client = createServerClient();
+
+        await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456', scope: 'transfer:funds', mergeScopes: false });
+
+        expect(capturedBody!.get('scope')).toBeNull();
+        expect(capturedBody!.get('mergeScopes')).toBeNull();
+        expect(capturedBody!.get('merge_scopes')).toBeNull();
+      });
+    });
+
     test('should include client_secret in token request', async () => {
       let capturedBody: FormData | undefined;
 

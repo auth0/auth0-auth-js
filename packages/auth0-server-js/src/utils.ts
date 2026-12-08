@@ -7,10 +7,11 @@ export const DEFAULT_SCOPES = 'openid profile email offline_access';
  * string all mean no audience, so the token is stored under the synthetic `'default'` key. What is sent is unchanged:
  * auth-js sends an empty `audience` on the authorize and CIBA requests, and drops it everywhere else.
  *
- * @param audience An audience as passed by a caller or configured on the client
+ * @param audience An audience as passed by a caller or configured on the client. Anything other than a non-empty string,
+ * such as an untyped `authParams.audience`, means no audience.
  * @returns The audience, or `undefined` when it means no audience.
  */
-export const normalizeAudience = (audience: string | null | undefined): string | undefined =>
+export const normalizeAudience = (audience: unknown): string | undefined =>
   typeof audience === 'string' && audience !== '' ? audience : undefined;
 
 /**
