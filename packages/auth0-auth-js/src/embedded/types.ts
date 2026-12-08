@@ -15,10 +15,14 @@ import type { GrantRequestFn } from '../passkey/types.js';
  */
 export const EMBEDDED_CAPABILITIES = Object.freeze([
   'action:identify:email:v1',
+  'action:identify:phone:v1',
   'action:identify:username:v1',
   'action:challenge:email:v1',
+  'action:challenge:phone:v1',
   'action:verify:otp:v1',
   'action:verify:password:v1',
+  'action:signup:v1',
+  'action:signup:confirm:v1',
 ] as const);
 
 /**
@@ -33,7 +37,14 @@ export type EmbeddedCapability = (typeof EMBEDDED_CAPABILITIES)[number];
  *
  * @category Embedded Authorization
  */
-export type EmbeddedIdentifierType = 'email' | 'username';
+export type EmbeddedIdentifierType = 'email' | 'phone' | 'username';
+
+/**
+ * How a phone one-time code is delivered.
+ *
+ * @category Embedded Authorization
+ */
+export type EmbeddedDeliveryMethod = 'text' | 'voice';
 
 /**
  * The retryable reasons the server sends with a `next` step, for example after a wrong code.
@@ -48,6 +59,14 @@ export type EmbeddedReason =
   | 'invalid_identifier_or_code'
   | 'invalid_code'
   | 'invalid_identifier_or_password'
+  | 'password_required'
+  | 'password_not_accepted'
+  | 'invalid_password'
+  | 'password_leaked'
+  | 'custom_fields_max_size_exceeded'
+  | 'validation_error'
+  | 'invalid_phone'
+  | 'too_many_requests'
   | 'unknown_error'
   | (string & {});
 
@@ -71,6 +90,7 @@ export type NextAction =
   | {
       action:
         | 'action:identify:email:v1'
+        | 'action:identify:phone:v1'
         | 'action:identify:username:v1'
         | 'action:verify:password:v1';
     }
@@ -82,11 +102,32 @@ export type NextAction =
       identifier: string;
     }
   | {
+      action: 'action:challenge:phone:v1';
+      /** Which of the user's phone authenticators to send the code to. Pass it back as `index`. */
+      index: number;
+      /** The masked phone number, for display. */
+      identifier: string;
+      /** The delivery methods the user can pick from. */
+      deliveryMethods: EmbeddedDeliveryMethod[];
+    }
+  | {
       action: 'action:verify:otp:v1';
       /** Where the code was sent. */
-      channel: 'email';
+      channel: 'email' | 'sms' | 'voice';
       /** The masked address the code went to, when the server sends it. */
       identifier?: string;
+    }
+  | {
+      action: 'action:signup:v1';
+      /** The identifiers the connection collects at signup. */
+      identifiers: { type: 'email' | 'phone'; required: boolean }[];
+      /** The credentials the connection collects at signup. */
+      authenticationMethods?: { password?: { required: boolean } };
+    }
+  | {
+      action: 'action:signup:confirm:v1';
+      /** The password policy of the connection, when it collects a password. */
+      passwordComplexity?: { minLength: number; characterTypes: string[] };
     }
   | {
       action: 'unknown';
@@ -111,6 +152,15 @@ export interface EmbeddedNextStep {
   next: NextAction[];
   /** Why the previous input was not enough, for example `invalid_code`. Absent on the first step. */
   reason?: EmbeddedReason;
+  /**
+   * The error code a pre-user-registration Action set when it rejected the signup input
+   * (`reason: 'validation_error'`).
+   */
+  customErrorCode?: string;
+  /**
+   * The message that Action set, for the user. It is text the tenant wrote: show it as text.
+   */
+  customErrorMessage?: string;
 }
 
 /**
@@ -188,7 +238,7 @@ export interface EmbeddedStepOptions {
  * @category Embedded Authorization
  */
 export interface EmbeddedIdentifyOptions extends EmbeddedStepOptions {
-  /** The email address or username the user typed. */
+  /** The email address, phone number or username the user typed. */
   identifier: string;
   /** What `identifier` is. It must match an `identify` action in the current `next` list. */
   type: EmbeddedIdentifierType;
@@ -202,6 +252,16 @@ export interface EmbeddedIdentifyOptions extends EmbeddedStepOptions {
 export interface EmbeddedChallengeOptions extends EmbeddedStepOptions {
   /** The `index` of the `next` item the user picked. */
   index: number;
+}
+
+/**
+ * Options for {@link EmbeddedClient.challengePhone}.
+ *
+ * @category Embedded Authorization
+ */
+export interface EmbeddedChallengePhoneOptions extends EmbeddedChallengeOptions {
+  /** How to deliver the code. Pick from the `deliveryMethods` of the `next` item. */
+  deliveryMethod: EmbeddedDeliveryMethod;
 }
 
 /**
@@ -222,6 +282,27 @@ export interface EmbeddedVerifyOtpOptions extends EmbeddedStepOptions {
 export interface EmbeddedVerifyPasswordOptions extends EmbeddedStepOptions {
   /** The password the user typed. It is a credential: never log it. */
   password: string;
+}
+
+/**
+ * Options for {@link EmbeddedClient.confirmSignup}.
+ *
+ * @category Embedded Authorization
+ */
+export interface EmbeddedConfirmSignupOptions extends EmbeddedStepOptions {
+  /**
+   * The new password, when the `signup:confirm` item has `passwordComplexity` or the previous
+   * reason was `password_required`. It is a credential: never log it.
+   */
+  password?: string;
+  /**
+   * Custom signup fields for the tenant's pre-user-registration Action, which gets them as they are:
+   * never put a credential in them. Auth0 limits them, in UTF-16 code units: at most 100 fields, each
+   * value at most 1000, and at most 6000 in total, counted as 5 plus, for each field, the length of the
+   * key and of the value plus 8. Over a limit, the result is a `next` step with
+   * `reason: 'custom_fields_max_size_exceeded'`.
+   */
+  customFields?: Record<string, string>;
 }
 
 /**

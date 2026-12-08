@@ -22,9 +22,9 @@ export interface EmbeddedAuthorizeErrorDetails {
   statusCode?: number;
   /** Response headers, when a response was received. `Set-Cookie` is removed. */
   headers?: Headers;
-  /** `custom_error_code` from a post-login Action that denied the login. */
+  /** `custom_error_code` from a post-login or pre-user-registration Action that denied the flow. */
   customErrorCode?: string;
-  /** `custom_error_message` from a post-login Action that denied the login. */
+  /** `custom_error_message` from a post-login or pre-user-registration Action that denied the flow. */
   customErrorMessage?: string;
   /** Whether trying the same call again later can succeed. */
   isRetryable: boolean;
@@ -82,9 +82,9 @@ export class EmbeddedAuthorizeError extends Error {
    * removed. Read `Retry-After` from here on a rate limit.
    */
   public headers?: Headers;
-  /** `custom_error_code` set by a post-login Action that denied the login. */
+  /** `custom_error_code` set by a post-login or pre-user-registration Action that denied the flow. */
   public customErrorCode?: string;
-  /** `custom_error_message` set by a post-login Action that denied the login. */
+  /** `custom_error_message` set by a post-login or pre-user-registration Action that denied the flow. */
   public customErrorMessage?: string;
   /**
    * `true` when the same call can succeed later: a server error (5xx), a tenant-wide rate limit
