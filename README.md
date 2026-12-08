@@ -24,6 +24,7 @@ The following examples can be found in the examples directory:
 - [Express Web App Example](./examples/example-express-web/README.md)
 - [Database Connections Example](./examples/database-connections/README.md) — internal live-tenant harness for `signUp` / `changePassword`
 - [Express Passwordless Example](./examples/example-express-passwordless/README.md)
+- [Express Embedded Authorize Example](./examples/example-express-embedded/README.md): your own sign-in screens, with a demo server that needs no tenant
 
 Before running the examples, you need to install the dependencies for the monorepo and build all the packages.
 

@@ -1,0 +1,30 @@
+{
+    "name": "example-express-embedded",
+    "version": "1.0.0",
+    "description": "Embedded Authorize (your own sign-in screens) example using @auth0/auth0-server-js",
+    "type": "module",
+    "scripts": {
+        "start": "tsx src/index.ts",
+        "dev": "tsx watch src/index.ts",
+        "debug": "tsx --inspect src/index.ts",
+        "build": "tsc --project tsconfig.json"
+    },
+    "devDependencies": {
+        "@types/cookie-parser": "^1.4.8",
+        "@types/ejs": "^3.1.5",
+        "@types/express": "^5.0.1",
+        "@types/express-ejs-layouts": "^2.5.4",
+        "tsx": "^4.19.2",
+        "typescript": "~5.8.3"
+    },
+    "dependencies": {
+        "@auth0/auth0-server-js": "*",
+        "cookie-parser": "^1.4.7",
+        "dotenv": "^16.4.7",
+        "ejs": "^3.1.10",
+        "express": "^5.1.0",
+        "express-ejs-layouts": "^2.5.1",
+        "jose": "^6.0.8",
+        "uqr": "^0.1.3"
+    }
+}

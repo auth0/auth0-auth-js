@@ -1,0 +1,9 @@
+<h1><%= title %></h1>
+<p><%= message %></p>
+<form method="post" action="/login/start" class="d-inline">
+  <input type="hidden" name="_csrf" value="<%= locals.csrfToken %>" />
+  <button type="submit" class="btn btn-primary">Start again</button>
+</form>
+<% if (locals.showRedirect) { %>
+<a href="/login/redirect" class="btn btn-outline-secondary">Log in with the Auth0 login page</a>
+<% } %>

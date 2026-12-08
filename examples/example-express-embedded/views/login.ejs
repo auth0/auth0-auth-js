@@ -1,0 +1,273 @@
+<h1>Log in</h1>
+
+<% if (locals.demo) { %>
+<div class="alert alert-info" role="alert" style="max-width: 32rem">
+  <strong>Demo server.</strong> No tenant is used. Sign in as <code><%= demoUser.email %></code> (username
+  <code><%= demoUser.username %></code>, phone <code><%= demoUser.phone %></code>). The password is
+  <code><%= demoUser.password %></code> and every code is <code><%= demoUser.otp %></code>. For a second factor, use
+  <code><%= demoMfaUser.email %></code>: the demo approves the push after a few seconds, and the recovery code is
+  <code><%= demoMfaUser.recoveryCode %></code>. To set up a second factor, use <code><%= demoEnrollUser.email %></code>:
+  the demo forgets the setup when the login ends, so you can try each kind. Or choose "Create an account".
+</div>
+<% } %>
+
+<% if (locals.message) { %>
+<div class="alert alert-warning" role="alert" style="max-width: 32rem"><%= message %></div>
+<% } %>
+
+<% if (!screen) { %>
+<form method="post" action="/login/start" style="max-width: 32rem">
+  <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+  <p>Your sign-in options come from Auth0, so they can change without a change in this application.</p>
+  <button type="submit" class="btn btn-primary">Start</button>
+</form>
+<% } else { %>
+
+<% var resend = locals.resend; %>
+<% screen.cards.forEach(function (card) { %>
+<div class="card mb-3" style="max-width: 32rem">
+  <div class="card-body">
+
+    <% if (card.kind === 'identify') { %>
+    <form method="post" action="/login/step">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="identify" />
+      <input type="hidden" name="type" value="<%= card.type %>" />
+      <label for="identifier-<%= card.type %>" class="form-label">
+        <%= card.type === 'email' ? 'Email address' : card.type === 'phone' ? 'Phone number' : 'Username' %>
+      </label>
+      <input
+        id="identifier-<%= card.type %>"
+        name="identifier"
+        class="form-control mb-3"
+        type="<%= card.type === 'email' ? 'email' : card.type === 'phone' ? 'tel' : 'text' %>"
+        autocomplete="<%= card.type === 'email' ? 'email' : card.type === 'phone' ? 'tel' : 'username' %>"
+        required
+      />
+      <button type="submit" class="btn btn-primary">Continue</button>
+    </form>
+
+    <% } else if (card.kind === 'challenge-email') { %>
+    <form method="post" action="/login/step">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="challengeEmail" />
+      <input type="hidden" name="index" value="<%= card.index %>" />
+      <p class="mb-2">Get a one-time code by email at <strong><%= card.identifier %></strong>.</p>
+      <button type="submit" class="btn btn-primary">Email me a code</button>
+    </form>
+
+    <% } else if (card.kind === 'challenge-phone') { %>
+    <form method="post" action="/login/step">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="challengePhone" />
+      <input type="hidden" name="index" value="<%= card.index %>" />
+      <p class="mb-2">Get a one-time code on <strong><%= card.identifier %></strong>.</p>
+      <% card.deliveryMethods.forEach(function (method) { %>
+      <button type="submit" name="deliveryMethod" value="<%= method %>" class="btn btn-primary me-2">
+        <%= method === 'voice' ? 'Call me' : 'Text me' %>
+      </button>
+      <% }) %>
+    </form>
+
+    <% } else if (card.kind === 'challenge-push') { %>
+    <form method="post" action="/login/step">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="challengePush" />
+      <input type="hidden" name="index" value="<%= card.index %>" />
+      <p class="mb-2">Approve the login on <strong><%= card.name %></strong>.</p>
+      <button type="submit" class="btn btn-primary">Send a notification</button>
+    </form>
+
+    <% } else if (card.kind === 'otp') { %>
+    <form method="post" action="/login/step">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="verifyOtp" />
+      <input type="hidden" name="otpType" value="<%= card.otpType %>" />
+      <% if (resend) { %>
+      <input type="hidden" name="resendStep" value="<%= resend.step %>" />
+      <input type="hidden" name="resendIndex" value="<%= resend.index %>" />
+      <% if (resend.deliveryMethod) { %><input type="hidden" name="resendDeliveryMethod" value="<%= resend.deliveryMethod %>" /><% } %>
+      <% } %>
+      <label for="otp" class="form-label">
+        One-time code<% if (card.identifier) { %> sent to <strong><%= card.identifier %></strong><% } %>
+      </label>
+      <input
+        id="otp"
+        name="otp"
+        class="form-control mb-3"
+        inputmode="numeric"
+        autocomplete="one-time-code"
+        pattern="[0-9]*"
+        required
+      />
+      <button type="submit" class="btn btn-primary">Verify and log in</button>
+    </form>
+    <% if (resend) { %>
+    <form method="post" action="/login/step" class="mt-2">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="<%= resend.step %>" />
+      <input type="hidden" name="index" value="<%= resend.index %>" />
+      <% if (resend.deliveryMethod) { %><input type="hidden" name="deliveryMethod" value="<%= resend.deliveryMethod %>" /><% } %>
+      <button type="submit" class="btn btn-link p-0">Send the code again</button>
+    </form>
+    <% } %>
+
+    <% } else if (card.kind === 'password') { %>
+    <form method="post" action="/login/step">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="verifyPassword" />
+      <label for="password" class="form-label">Password</label>
+      <input id="password" name="password" class="form-control mb-3" type="password" autocomplete="current-password" required />
+      <button type="submit" class="btn btn-primary">Log in</button>
+    </form>
+
+    <% } else if (card.kind === 'passkey') { %>
+    <p class="mb-2">Use a passkey. No identifier needed.</p>
+    <button id="passkey" type="button" class="btn btn-primary" data-csrf="<%= csrfToken %>">Log in with a passkey</button>
+    <p id="passkey-message" class="form-text mt-2" aria-live="polite"></p>
+    <script src="/js/passkey.js"></script>
+
+    <% } else if (card.kind === 'oob') { %>
+    <% if (card.qrCode) { %>
+    <p class="mb-2">Scan this QR code with the app that gets your push notifications.</p>
+    <%# Drawn on this server (src/screens.ts), so the link it holds never goes to a QR service. %>
+    <img class="mb-2" src="<%= card.qrCode %>" alt="QR code for the push notification app" width="192" height="192" />
+    <% if (locals.demo) { %>
+    <p class="form-text">Demo: no app can scan this QR code. The demo confirms the setup after a few seconds.</p>
+    <% } %>
+    <% } %>
+    <p class="mb-2" id="oob" aria-live="polite" data-poll-in-ms="<%= card.pollInMs %>" data-csrf="<%= csrfToken %>">
+      <%= card.enrollment ? 'Waiting for the app to confirm' : 'Waiting for you to approve the login on your device' %>&hellip;
+    </p>
+    <script src="/js/poll.js"></script>
+
+    <% } else if (card.kind === 'recovery-code') { %>
+    <form method="post" action="/login/step">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="verifyRecoveryCode" />
+      <label for="code" class="form-label">Recovery code</label>
+      <input id="code" name="code" class="form-control mb-3" autocomplete="off" required />
+      <button type="submit" class="btn btn-primary">Use a recovery code</button>
+    </form>
+
+    <% } else if (card.kind === 'confirm-recovery-code') { %>
+    <form method="post" action="/login/step">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="confirmRecoveryCode" />
+      <p class="mb-2">Save this recovery code now. You need it if you lose your second factor, and any older one no longer works:</p>
+      <p><code class="fs-5"><%= card.newCode %></code></p>
+      <button type="submit" class="btn btn-primary">I saved it</button>
+    </form>
+
+    <% } else if (card.kind === 'enroll-totp') { %>
+    <form method="post" action="/login/step">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="enrollTotp" />
+      <p class="mb-2">Set up a second factor with an authenticator app.</p>
+      <button type="submit" class="btn btn-primary">Use an authenticator app</button>
+    </form>
+
+    <% } else if (card.kind === 'confirm-totp') { %>
+    <form method="post" action="/login/step">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="confirmTotp" />
+      <% if (card.qrCode) { %>
+      <p class="mb-2">Scan this QR code with your authenticator app.</p>
+      <%# Drawn on this server (src/screens.ts): the QR code holds the key, so it never goes to a QR service. %>
+      <img class="mb-2" src="<%= card.qrCode %>" alt="QR code for the authenticator app" width="192" height="192" />
+      <% } %>
+      <% if (card.secret) { %>
+      <p class="form-text">Or type this key into the app: <code><%= card.secret %></code></p>
+      <% } %>
+      <label for="totp" class="form-label">The code the app shows</label>
+      <input id="totp" name="otp" class="form-control mb-3" inputmode="numeric" autocomplete="one-time-code" required />
+      <button type="submit" class="btn btn-primary">Verify</button>
+    </form>
+
+    <% } else if (card.kind === 'enroll-phone') { %>
+    <form method="post" action="/login/step">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="enrollPhone" />
+      <label for="enroll-phone" class="form-label">Set up a second factor with your phone</label>
+      <input
+        id="enroll-phone"
+        name="phone"
+        class="form-control mb-1"
+        type="tel"
+        autocomplete="tel"
+        placeholder="+14155550100"
+        required
+      />
+      <p class="form-text mb-3">In international format, with the country code.</p>
+      <%# Only the delivery methods Auth0 offered: another one is refused, and can use up the step. %>
+      <% card.deliveryMethods.forEach(function (method) { %>
+      <button type="submit" name="deliveryMethod" value="<%= method %>" class="btn btn-primary me-2">
+        <%= method === 'voice' ? 'Call me' : 'Text me' %>
+      </button>
+      <% }) %>
+    </form>
+
+    <% } else if (card.kind === 'enroll-push') { %>
+    <form method="post" action="/login/step">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="enrollPush" />
+      <p class="mb-2">
+        Set up a second factor with push notifications<% if (card.appName) { %> in <strong><%= card.appName %></strong><% } %>.
+        <% if (card.appleAppLink || card.googleAppLink) { %>
+        Get the app:
+        <% if (card.appleAppLink) { %><a href="<%= card.appleAppLink %>" rel="noopener noreferrer" target="_blank">App Store</a><% } %>
+        <% if (card.googleAppLink) { %><a href="<%= card.googleAppLink %>" rel="noopener noreferrer" target="_blank">Google Play</a><% } %>
+        <% } %>
+      </p>
+      <button type="submit" class="btn btn-primary">Use push notifications</button>
+    </form>
+
+    <% } else if (card.kind === 'enroll-recovery-code') { %>
+    <form method="post" action="/login/step">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="enrollRecoveryCode" />
+      <p class="mb-2">
+        One more step: a recovery code lets you sign in if you lose your second factor. This step cannot be skipped.
+      </p>
+      <button type="submit" class="btn btn-primary">Create my recovery code</button>
+    </form>
+
+    <% } else if (card.kind === 'signup') { %>
+    <form method="post" action="/login/step">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="signup" />
+      <p class="mb-2">New here?</p>
+      <button type="submit" class="btn btn-outline-primary">Create an account</button>
+    </form>
+
+    <% } else if (card.kind === 'signup-confirm') { %>
+    <form method="post" action="/login/step">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+      <input type="hidden" name="step" value="confirmSignup" />
+      <% if (card.passwordComplexity) { %>
+      <label for="new-password" class="form-label">Choose a password</label>
+      <input id="new-password" name="password" class="form-control mb-1" type="password" autocomplete="new-password" required />
+      <p class="form-text mb-3">
+        At least <%= card.passwordComplexity.minLength %> characters<% if (card.passwordComplexity.characterTypes.length) { %>, with
+        <%= card.passwordComplexity.characterTypes.join(', ') %><% } %>.
+      </p>
+      <% } %>
+      <button type="submit" class="btn btn-primary">Create account</button>
+    </form>
+    <% } %>
+
+  </div>
+</div>
+<% }) %>
+
+<% if (screen.hasUnsupported && !locals.demo) { %>
+<p><a href="/login/redirect">Other ways to log in</a></p>
+<% } %>
+
+<% if (screen.canStartOver) { %>
+<form method="post" action="/login/start" style="max-width: 32rem">
+  <input type="hidden" name="_csrf" value="<%= csrfToken %>" />
+  <button type="submit" class="btn btn-link p-0">Start over</button>
+</form>
+<% } %>
+<% } %>
