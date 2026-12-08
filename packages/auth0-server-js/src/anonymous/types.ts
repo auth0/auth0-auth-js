@@ -22,8 +22,8 @@ export interface ServerAnonymousClientOptions<TStoreOptions = unknown> {
 export interface CreateAnonymousSessionOptions {
   /**
    * The API audience the anonymous access token should be scoped to.
-   * Defaults to `authorizationParams.audience` on the `ServerClient`. Passing the `audience` key with no value
-   * (`undefined` or `null`) requests no audience instead, and the default is not used.
+   * Defaults to `authorizationParams.audience` on the `ServerClient`. Passing the `audience` key as `undefined`
+   * requests no audience instead, and the default is not used.
    */
   audience?: string;
   /**
@@ -47,8 +47,8 @@ export interface CreateAnonymousSessionOptions {
 export interface GetAnonymousAccessTokenOptions {
   /**
    * The API audience the anonymous access token should be scoped to.
-   * Defaults to `authorizationParams.audience` on the `ServerClient`. Passing the `audience` key with no value
-   * (`undefined` or `null`) requests no audience instead, and the default is not used.
+   * Defaults to `authorizationParams.audience` on the `ServerClient`. Passing the `audience` key as `undefined`
+   * requests no audience instead, and the default is not used.
    */
   audience?: string;
   /**

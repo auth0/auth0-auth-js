@@ -45,8 +45,8 @@ import {
   TokenExchangeErrorCode,
 } from './errors.js';
 import {
-  isRefreshOfLogin,
   updateStateData,
+  getRefreshTokenAudience,
   updateStateDataForConnectionTokenSet,
   matchesConnectionTokenSet,
   isSessionExpiryReached,
@@ -762,7 +762,7 @@ export class ServerClient<TStoreOptions = unknown> {
     }
 
     try {
-      const identifier = this.#options.anonymousSessionIdentifier || '__a0_anon';
+      const identifier = this.#anonymousSessionIdentifier;
       const stateData = await this.#options.anonymousStore.get(identifier, storeOptions);
       if (!stateData?.sessionToken) {
         return false;
@@ -945,7 +945,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *   deleted.
    * @throws {OrganizationValidationError} When an organization was requested at login and the returned ID token's organization claim is missing or does not match; nothing is persisted.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. Also in Enterprise Connect mode.
-   * Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @throws {Error} Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object, containing the original appState (if present) and the authorizationDetails (when RAR was used).
    * In Enterprise Connect mode, also includes `idTokenClaims` and `user`, and, as nothing is stored in that mode, the issued
@@ -1154,7 +1154,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @throws {MissingTransactionError} When no transaction was found.
    * @throws {TokenByCodeError} If there was an issue requesting the access token.
-   * Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @throws {Error} Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object, containing the original appState (if present).
    *
@@ -1244,7 +1244,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @throws {MissingTransactionError} When no transaction was found.
    * @throws {TokenByCodeError} If there was an issue requesting the access token.
-   * Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @throws {Error} Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object, containing the original appState (if present).
    *
@@ -1278,7 +1278,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @throws {BackchannelAuthenticationError} If there was an issue when doing backchannel authentication.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
-   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object, containing the authorizationDetails (when RAR was used).
    *
@@ -1445,7 +1445,11 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const state = crypto.randomUUID();
     const scope = ensureOpenIdScope(options.scope ?? this.#options.authorizationParams?.scope);
-    const audience = resolveAudienceOption(options, this.#options.authorizationParams?.audience);
+    // One effective audience, sent in the link and stored in the transaction, so the token is filed under the audience
+    // Auth0 issues it for. A call without a top-level audience falls back to `authParams.audience`.
+    const audience =
+      resolveAudienceOption(options, this.#options.authorizationParams?.audience) ??
+      normalizeAudience(options.authParams?.audience);
 
     await authClient.passwordless.sendEmail(
       {
@@ -1457,7 +1461,7 @@ export class ServerClient<TStoreOptions = unknown> {
           redirect_uri: options.redirectUri,
           response_type: 'code',
           scope,
-          ...(audience ? { audience } : {}),
+          audience,
           state,
         },
       },
@@ -1499,7 +1503,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *   connection requires MFA, the server responds with `mfa_required`; narrow the thrown error
    *   with `isMfaRequiredError(error)` to read `cause.mfa_token`.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
-   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -1621,8 +1625,8 @@ export class ServerClient<TStoreOptions = unknown> {
    *   then deleted.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. The spent transaction is deleted
    *   first.
-   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted. The spent
-   * transaction is already deleted at that point.
+   * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted. The spent
+   *   transaction is already deleted at that point.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -1774,7 +1778,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *   connection requires a further factor, the server responds with `mfa_required`; narrow the thrown
    *   error with `isMfaRequiredError(error)` to read `cause.mfa_token` and continue via `serverClient.mfa`.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
-   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
    *
@@ -2004,9 +2008,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * (the configured scope, merged with `options.scope`), so a token is served again for the same ask even when Auth0
    * granted fewer scopes; the returned `scope` is always what Auth0 granted.
    *
-   * When the call refreshes the token set of the login, which is the case when it is for the audience of the latest
-   * login (or names none) and sends no scope, or a scope that covers the scope of the login, the user of the session
-   * also follows the claims of the refreshed ID token. See `getUser()`.
+   * When the call refreshes and Auth0 returns an ID token, each claim of it is written to the user of the session, and
+   * the claims it does not carry keep their values. See `getUser()`.
    *
    * When `options.fullResponse` is `true`, the method returns an {@link ApiResponse} envelope containing both
    * the token set and the raw {@link Response} from the token endpoint. The cache is bypassed in this case,
@@ -2029,9 +2032,9 @@ export class ServerClient<TStoreOptions = unknown> {
    * contains `audience`, `scope`, `fullResponse` or `refresh` keys, use the explicit two-argument form instead:
    * `getAccessToken({}, storeOptions)` to avoid call-site routing ambiguity.
    *
-   * @throws {TokenByRefreshTokenError} If the refresh token was not found or there was an issue requesting the access token. When the cause is `mfa_required`, use `isMfaRequiredError(error)` to narrow the error and read `cause.mfa_token`.
+   * @throws {TokenByRefreshTokenError} If the refresh token was not found, if no `audience` was passed and the session's refresh token belongs to another login than the latest (raised before any refresh), or there was an issue requesting the access token. When the cause is `mfa_required`, use `isMfaRequiredError(error)` to narrow the error and read `cause.mfa_token`.
    * @throws {SessionExpiredError} When the session's `session_expiry` ceiling has been reached; the session is cleared and no refresh is attempted — the user must re-authenticate.
-   * Any error thrown by `hooks.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @throws {Error} Any error thrown by `hooks.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns The Token Set when `fullResponse` is omitted, or an {@link ApiResponse} envelope when `fullResponse: true`.
    *
@@ -2065,6 +2068,9 @@ export class ServerClient<TStoreOptions = unknown> {
     // Only an explicit audience is sent to Auth0. Without one, the latest login's token set (`tokenSets[0]`) is
     // served, and a refresh requests no audience. `'default'` is only a synthetic cache key, never sent.
     const requestedAudience = resolveAudienceOption(resolvedOptions, undefined);
+    // Read from the session whose refresh token is sent below, so a login that lands during the refresh cannot change
+    // it. `undefined` when the session does not know it (a session from before it was recorded).
+    const refreshTokenAudience = getRefreshTokenAudience(stateData);
     const audience =
       requestedAudience ??
       stateData?.tokenSets[0]?.audience ??
@@ -2116,6 +2122,16 @@ export class ServerClient<TStoreOptions = unknown> {
       // Fall through to refresh-token call below.
     }
 
+    // A call without an audience asks for the latest login's token. A refresh that sends no audience is issued for the
+    // refresh token's audience, so when that is known to be another login's (the latest login returned no refresh
+    // token), the latest login's token cannot be refreshed. Fail as for a missing refresh token, rather than refresh
+    // and return another API's token. Only a session that does not know its refresh token's audience still refreshes.
+    if (!requestedAudience && refreshTokenAudience && refreshTokenAudience !== audience) {
+      throw new TokenByRefreshTokenError(
+        "The access token has expired and the session's refresh token belongs to another audience. Pass `audience` to get a token for a specific API, or the user needs to re-authenticate."
+      );
+    }
+
     if (!stateData?.refreshToken) {
       throw new TokenByRefreshTokenError(
         tokenSet
@@ -2149,27 +2165,33 @@ export class ServerClient<TStoreOptions = unknown> {
         await this.#getAuthClient(domainForSession).getTokenByRefreshToken(tokenByRefreshTokenOptions, requestOptions);
     }
 
-    // The user of the session follows this refresh only when it is the refresh of the token set of the login.
-    const refreshesLoginTokenSet = isRefreshOfLogin(stateData.tokenSets, audience, sentScope);
-
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, resolvedStoreOptions);
     // No session now means a logout deleted it during the refresh: return the tokens, but do not save
     // a new session, which would undo the logout.
     if (existingStateData) {
+      // A rotated refresh token keeps the audience of the one sent, so pass it on. When it is not known, the rotated
+      // token is stored without one, rather than with the guess above.
       let updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
         domain: domainForSession,
         requestedScope: scope,
-        syncUser: refreshesLoginTokenSet,
+        // The user takes the claims of the new ID token and keeps the ones it does not carry, so a refresh for
+        // another audience or for less scope than the login never removes a claim.
+        syncUser: true,
+        refreshTokenAudience,
       });
 
       // Not wrapped: an error thrown by the hook reaches the caller unchanged, and nothing is saved.
+      let save = true;
       if (hooks?.beforeSessionSaved) {
         updatedStateData = await hooks.beforeSessionSaved(updatedStateData, {
           idTokenClaims: tokenEndpointResponse.claims as Record<string, unknown> | undefined,
         });
+        save = await this.#isSessionUnchanged(existingStateData, resolvedStoreOptions);
       }
 
-      await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, resolvedStoreOptions);
+      if (save) {
+        await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, resolvedStoreOptions);
+      }
     }
 
     const returnTokenSet: TokenSet = {
@@ -2587,7 +2609,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {TokenExchangeError} If the exchange fails or the subject token is invalid.
    * @throws {MissingClientAuthError} If client credentials are not configured.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
-   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object containing `authorizationDetails` when RAR was used.
    *
@@ -2893,6 +2915,20 @@ export class ServerClient<TStoreOptions = unknown> {
   }
 
   /**
+   * Whether the stored session is still the one a refresh read before its `beforeSessionSaved` hook ran. The hook can
+   * be async, so a logout, a login (also of another user), or another refresh can land while it runs. Saving the state
+   * the hook returned would then undo the logout or replace the newer session, so the refresh does not save it.
+   *
+   * A logout removes the session, a login writes a new ID token, and a refresh that rotates writes a new refresh token,
+   * so comparing the two tells. A refresh that writes neither is not seen; saving over it loses only a token set that
+   * the next `getAccessToken()` refreshes again.
+   */
+  async #isSessionUnchanged(readBefore: StateData, storeOptions?: TStoreOptions): Promise<boolean> {
+    const current = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
+    return !!current && current.refreshToken === readBefore.refreshToken && current.idToken === readBefore.idToken;
+  }
+
+  /**
    * Resolves the actor token for a Session Transfer Token request.
    *
    * An explicit actor wins. Otherwise the agent session's ID token is used, refreshed when it has
@@ -2976,9 +3012,12 @@ export class ServerClient<TStoreOptions = unknown> {
 
     // Persist the refreshed tokens so the agent's own session stays coherent (refresh-token
     // rotation would otherwise invalidate the stored refresh token). This is a refresh of the
-    // agent session — it does not persist anything about the STT. It requests no audience, so it
-    // is stored under the latest login's audience, as a `getAccessToken()` refresh is.
+    // agent session — it does not persist anything about the STT. It requests no audience, so, as a
+    // `getAccessToken()` refresh is, it is stored under the refresh token's audience, and only when that is not
+    // known under the latest login's.
+    const refreshTokenAudience = getRefreshTokenAudience(stateData);
     const audience =
+      refreshTokenAudience ??
       stateData.tokenSets[0]?.audience ??
       normalizeAudience(this.#options.authorizationParams?.audience) ??
       DEFAULT_AUDIENCE_LABEL;
@@ -2986,25 +3025,29 @@ export class ServerClient<TStoreOptions = unknown> {
     // No session now means a logout deleted it during the refresh: do not save a new session, which
     // would undo the logout.
     if (existingStateData) {
-      // The refresh above sends no audience or scope, so Auth0 refreshes the grant of the login, and its ID token
-      // describes the same user: the user always follows it. If this refresh ever takes an audience or a scope, it needs
-      // the same check as `getAccessToken()` (`refreshesLoginTokenSet`) instead of `true`.
+      // The user takes the claims of the new ID token and keeps the ones it does not carry, as on a `getAccessToken()`
+      // refresh.
       // Nothing scope-wise is sent, so the token stays keyed on the configured scope, as `getAccessToken()` asks for,
       // rather than on what was granted.
       let updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
         domain: sessionDomain,
         requestedScope: this.#options.authorizationParams?.scope,
         syncUser: true,
+        refreshTokenAudience,
       });
 
       // Not wrapped: an error thrown by the hook reaches the caller unchanged, and nothing is saved.
+      let save = true;
       if (beforeSessionSaved) {
         updatedStateData = await beforeSessionSaved(updatedStateData, {
           idTokenClaims: tokenEndpointResponse.claims as Record<string, unknown> | undefined,
         });
+        save = await this.#isSessionUnchanged(existingStateData, storeOptions);
       }
 
-      await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, storeOptions);
+      if (save) {
+        await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, storeOptions);
+      }
     }
 
     return { token: tokenEndpointResponse.idToken, type: ID_TOKEN_TYPE };

@@ -1,4 +1,9 @@
-import { updateStateData, applySessionExpiryAtLogin, runBeforeSessionSaved } from '../state/utils.js';
+import {
+  updateStateData,
+  applySessionExpiryAtLogin,
+  runBeforeSessionSaved,
+  getRefreshTokenAudience,
+} from '../state/utils.js';
 import type { CompleteLoginOptions } from '../types.js';
 import { audienceLabel, mergeScopes, resolveAudienceOption } from '../utils.js';
 import type { ServerMfaClientOptions, MfaVerifyResponse, ServerMfaVerifyOptions } from './types.js';
@@ -100,7 +105,7 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    *   after any login: this token set goes first, `user`, `sid` and the session start time come from its ID token,
    *   and a different user or organization starts a fresh session.
    * - `'refresh'` (the default): this completes the step-up of a session that already exists (`getAccessToken()`), so
-   *   the `user`, `sid` and session start time of that session are kept, like on a refresh.
+   *   the `user`, `sid`, session start time and `session_expiry` ceiling of that session are kept, like on a refresh.
    *
    * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify. Pass `origin`
    *   (see {@link ServerMfaVerifyOptions}), and the `scope` of the `getAccessToken()` call that Auth0 answered with
@@ -113,7 +118,7 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    *   see {@link CompleteLoginOptions}.
    * @returns The tokens returned by Auth0 after successful verification
    * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code)
-   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    */
   async verify(
     options: ServerMfaVerifyOptions,
@@ -146,15 +151,34 @@ export class ServerMfaClient<TStoreOptions = unknown> {
           existingStateData?.tokenSets[0]?.audience ??
           this.#options.defaultAudience);
 
+    const builtStateData = updateStateData(audience, existingStateData, tokenResponse, {
+      domain,
+      login: options.origin === 'login',
+      // Keyed on the scope the call that raised `mfa_required` asked for, as `getAccessToken()` computes it:
+      // merged with the configured scope, or alone with `mergeScopes: false`, so the key never claims a scope the
+      // token lacks.
+      requestedScope: options.scope
+        ? options.mergeScopes === false
+          ? options.scope
+          : mergeScopes(this.#options.defaultScope, options.scope)
+        : undefined,
+      // A step-up refresh keeps the grant of the refresh token it was raised for, so the audience recorded for it
+      // stays. A login records its own audience. Without `origin`, the step-up is only assumed, so the record is not
+      // carried over: it is never a guess.
+      refreshTokenAudience: options.origin === 'refresh' ? getRefreshTokenAudience(existingStateData) : undefined,
+    });
+
+    // A step-up continues the session it was raised for, so it keeps that session's `session_expiry` ceiling, as a
+    // refresh does: the ceiling is set once, at login. Only a login, or a response that starts a fresh session (no
+    // session before, or another user), sets it from the new ID token.
+    const continuesSession =
+      options.origin !== 'login' &&
+      !!existingStateData &&
+      builtStateData.internal.sid === existingStateData.internal.sid &&
+      builtStateData.internal.createdAt === existingStateData.internal.createdAt;
+
     const updatedStateData = await runBeforeSessionSaved(
-      applySessionExpiryAtLogin(
-        updateStateData(audience, existingStateData, tokenResponse, {
-          domain,
-          login: options.origin === 'login',
-          requestedScope: options.scope ? mergeScopes(this.#options.defaultScope, options.scope) : undefined,
-        }),
-        tokenResponse.claims
-      ),
+      continuesSession ? builtStateData : applySessionExpiryAtLogin(builtStateData, tokenResponse.claims),
       tokenResponse,
       loginOptions
     );

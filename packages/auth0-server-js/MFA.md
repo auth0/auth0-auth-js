@@ -330,7 +330,7 @@ await serverClient.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, st
 | `origin` | Auth0 answered `mfa_required` to | What `verify()` saves |
 |---|---|---|
 | `'login'` | a login method: `completePasswordless()`, `completePasswordlessMagicLink()`, `passkey.getToken()`, `passkey.complete()` or `loginWithCustomTokenExchange()` | The session of a login: this token set goes first, `user`, `sid` and the session start time come from its ID token, and a different user or organization starts a fresh session. |
-| `'refresh'` (default) | `getAccessToken()`, which is a step-up of the session you already have | The session keeps its `user`, `sid` and start time, and the token set is added after the ones it has. Without an `audience`, the token is stored under the audience of the latest login, as `getAccessToken()` stores a refresh, so pass the `audience` of the `getAccessToken()` call when it had one. |
+| `'refresh'` (default) | `getAccessToken()`, which is a step-up of the session you already have | The session keeps its `user`, `sid`, start time and `session_expiry` ceiling, and the token set is added after the ones it has. Without an `audience`, the token is stored under the audience of the latest login, as `getAccessToken()` stores a refresh, so pass the `audience` of the `getAccessToken()` call when it had one. |
 
 ```ts
 try {
@@ -370,6 +370,16 @@ await serverClient.mfa.verify(
     audience: 'https://api.example.com',
     scope: 'read:orders', // as in getAccessToken({ audience: 'https://api.example.com', scope: 'read:orders' })
   },
+  storeOptions
+);
+```
+
+If that call used `mergeScopes: false`, pass `mergeScopes: false` to `verify` too. Auth0 then issues the token for that `scope` alone, and the SDK saves it for that `scope` alone. Without it, the token would be saved for the configured scope as well, and a later `getAccessToken()` for the configured scope could be served this narrower token:
+
+```ts
+// The step-up came from getAccessToken({ scope: 'transfer:funds', mergeScopes: false })
+await serverClient.mfa.verify(
+  { mfaToken, factorType: 'otp', otp: '123456', scope: 'transfer:funds', mergeScopes: false },
   storeOptions
 );
 ```

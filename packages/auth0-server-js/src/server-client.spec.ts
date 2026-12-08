@@ -4229,11 +4229,11 @@ describe('getAccessToken - user claims on refresh', () => {
     try {
       await serverClient.getAccessToken();
 
-      // The profile change shows up without a new login, and claims the new ID token no longer has are gone.
-      await expect(serverClient.getUser()).resolves.toStrictEqual(refreshedClaims);
+      // The profile change shows up without a new login, and a claim the new ID token does not carry (`locale`) is kept.
+      await expect(serverClient.getUser()).resolves.toStrictEqual({ ...oldUser, ...refreshedClaims });
       const session = await serverClient.getSession();
       expect(session?.idToken).toBe('<id_token_2>');
-      expect(session?.user).toStrictEqual(refreshedClaims);
+      expect(session?.user).toStrictEqual({ ...oldUser, ...refreshedClaims });
     } finally {
       refreshSpy.mockRestore();
     }
@@ -4268,8 +4268,8 @@ describe('getAccessToken - user claims on refresh', () => {
       auth_time: 1_700_000_000,
       amr: ['pwd', 'mfa'],
     });
-    expect(user).not.toHaveProperty('nickname');
-    expect(user).not.toHaveProperty('locale');
+    // Claims the new ID token does not carry keep their stored values.
+    expect(user).toMatchObject({ nickname: 'old', locale: 'en' });
   });
 
   test('should keep the user when the refresh response has no ID token', async () => {
@@ -4289,8 +4289,8 @@ describe('getAccessToken - user claims on refresh', () => {
     }
   });
 
-  // Only the refresh of the token set that the login created says something about the user of the session. The claims
-  // of the ID token follow the scope of the request, so a refresh that asks for something else must not change it.
+  // Every refresh with an ID token updates the user. The claims of an ID token follow the scope of the request, so a
+  // claim the new ID token does not carry keeps its stored value, whatever the refresh asked for.
   const refreshWith = async (options: Record<string, unknown> | undefined) => {
     const stateStore = await createStoreWithExpiredSession({
       tokenSet: { audience: loginAudience, scope: loginScope },
@@ -4323,79 +4323,51 @@ describe('getAccessToken - user claims on refresh', () => {
     { call: 'the audience of the login', options: { audience: loginAudience } },
     { call: 'a scope that includes the scope of the login', options: { scope: `${loginScope} read:orders` } },
     { call: 'fullResponse', options: { fullResponse: true } },
-  ])('should update the user when it refreshes the token set of the login with $call', async ({ options }) => {
-    const serverClient = await refreshWith(options);
-
-    await expect(serverClient.getUser()).resolves.toStrictEqual(refreshedClaims);
-  });
-
-  test.each([
     { call: 'another audience', options: { audience: '<other_audience>' } },
     { call: 'a scope that leaves out part of the scope of the login', options: { scope: 'openid read:orders', mergeScopes: false } },
     { call: 'another audience and a narrower scope', options: { audience: '<other_audience>', scope: 'openid' } },
-  ])('should keep the user when it refreshes with $call', async ({ options }) => {
+  ])('should update the user and keep the claims the new ID token does not carry, with $call', async ({ options }) => {
     const serverClient = await refreshWith(options);
 
-    // The refresh is stored, but the claims of its ID token do not describe the user of the session.
-    await expect(serverClient.getUser()).resolves.toStrictEqual(oldUser);
+    await expect(serverClient.getUser()).resolves.toStrictEqual({ ...oldUser, ...refreshedClaims });
     expect((await serverClient.getSession())?.idToken).toBe('<id_token_2>');
   });
 
-  // The login can ask for more than the client is configured with (a per-login scope in startInteractiveLogin()). The
-  // session stores what the login asked for, and a refresh only counts as the refresh of the login when it covers that.
-  describe('when the login asked for more than the client is configured with', () => {
-    const configuredScope = 'openid profile offline_access';
-    const loginScopeWithEmail = 'openid profile email offline_access';
-
-    const refreshWithLoginScope = async (options: Record<string, unknown> | undefined) => {
-      const stateStore = await createStoreWithExpiredSession({
-        tokenSet: { audience: loginAudience, scope: 'openid profile', requestedScope: loginScopeWithEmail },
-      });
-      const serverClient = createServerClient(stateStore, { audience: loginAudience, scope: configuredScope });
-      const tokenResponse = new TokenResponse(
-        accessToken,
-        Math.floor(Date.now() / 1000) + 3600,
-        '<id_token_2>',
-        '<refresh_token_2>',
-        '<scope>',
-        asIdTokenClaims(refreshedClaims)
+  test('a refresh that asks for less than the login never removes a claim, also after an earlier narrower refresh', async () => {
+    // The login asked for `email`. A refresh for `openid` alone comes back with `sub` only, and #367 saves it in place
+    // of the login token set, so its key becomes `openid`. A later refresh for `openid profile` must still not remove
+    // `email`, which it did not ask for.
+    const loginUser = { sub: 'user_123', iss: issuer, name: 'Name', email: 'user@example.com', email_verified: true };
+    const stateStore = await createStoreWithExpiredSession({
+      user: loginUser,
+      tokenSet: { audience: loginAudience, scope: loginScope },
+    });
+    const serverClient = createServerClient(stateStore, { audience: loginAudience, scope: loginScope });
+    const refreshSpy = vi
+      .spyOn(AuthClient.prototype, 'getTokenByRefreshToken')
+      .mockResolvedValueOnce(
+        new TokenResponse(accessToken, 0, '<id_token_2>', undefined, 'openid', asIdTokenClaims({ sub: 'user_123', iss: issuer }))
+      )
+      .mockResolvedValueOnce(
+        new TokenResponse(
+          accessToken,
+          Math.floor(Date.now() / 1000) + 3600,
+          '<id_token_3>',
+          undefined,
+          'openid profile',
+          asIdTokenClaims({ sub: 'user_123', iss: issuer, name: 'New Name' })
+        )
       );
-      const refreshSpy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(tokenResponse);
 
-      try {
-        await serverClient.getAccessToken(options);
-      } finally {
-        refreshSpy.mockRestore();
-      }
+    try {
+      await serverClient.getAccessToken({ scope: 'openid', mergeScopes: false });
+      await serverClient.getAccessToken({ scope: 'openid profile', mergeScopes: false });
 
-      return serverClient;
-    };
-
-    test('should keep the user when the refresh asks for a scope narrower than the login', async () => {
-      // The call's scope is sent merged with the configured one, which is narrower than the scope of the login.
-      const serverClient = await refreshWithLoginScope({ audience: loginAudience, scope: 'profile' });
-
-      await expect(serverClient.getUser()).resolves.toStrictEqual(oldUser);
-    });
-
-    test('should update the user when the refresh sends no scope, although the configured scope is narrower than the login', async () => {
-      // Only what the caller passes is sent, so the configured scope is not asked for and Auth0 returns the login's grant.
-      const serverClient = await refreshWithLoginScope({ audience: loginAudience });
-
-      await expect(serverClient.getUser()).resolves.toStrictEqual(refreshedClaims);
-    });
-
-    test('should update the user when the refresh asks for the whole scope of the login', async () => {
-      const serverClient = await refreshWithLoginScope({ audience: loginAudience, scope: 'email' });
-
-      await expect(serverClient.getUser()).resolves.toStrictEqual(refreshedClaims);
-    });
-
-    test('should update the user when the refresh asks for nothing, so Auth0 returns the grant of the login', async () => {
-      const serverClient = await refreshWithLoginScope(undefined);
-
-      await expect(serverClient.getUser()).resolves.toStrictEqual(refreshedClaims);
-    });
+      expect(refreshSpy).toHaveBeenCalledTimes(2);
+      await expect(serverClient.getUser()).resolves.toStrictEqual({ ...loginUser, name: 'New Name' });
+    } finally {
+      refreshSpy.mockRestore();
+    }
   });
 });
 
@@ -10346,6 +10318,44 @@ describe('requestSessionTransferToken - beforeSessionSaved on the actor refresh'
       undefined
     );
   });
+
+  test.each([
+    ['a logout', () => undefined],
+    [
+      'a login of another user',
+      async () => sessionStateWith(await generateToken(domain, 'agent_456', '<client_id>'), '<refresh_token_other>'),
+    ],
+    [
+      'another refresh that rotated the refresh token',
+      async () =>
+        sessionStateWith(
+          await generateToken(domain, 'agent_123', '<client_id>', undefined, undefined, '-1h'),
+          '<refresh_token_other_tab>'
+        ),
+    ],
+  ])(
+    '%s while the hook runs: the hook state is not saved, and the refreshed ID token is the actor',
+    async (_, written) => {
+      const stateStore = await expiredSession();
+      const freshIdToken = await generateToken(domain, 'agent_123', '<client_id>');
+      vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(
+        new TokenResponse('<at>', Date.now() / 1000 + 3600, freshIdToken, '<new_refresh_token>')
+      );
+      const exchangeSpy = vi.spyOn(AuthClient.prototype, 'exchangeToken');
+      const writtenSession = await written();
+      const beforeSessionSaved = vi.fn(async (stateData: StateData) => {
+        // Another request (another tab) writes the session while the hook runs.
+        stateStore.get.mockResolvedValue(writtenSession);
+        return stateData;
+      });
+
+      await createClient(stateStore).requestSessionTransferToken({ ...sttOptions, beforeSessionSaved });
+
+      expect(beforeSessionSaved).toHaveBeenCalledOnce();
+      expect(stateStore.set).not.toHaveBeenCalled();
+      expect(exchangeSpy).toHaveBeenCalledWith(expect.objectContaining({ actorToken: freshIdToken }), undefined);
+    }
+  );
 
   test('a throwing beforeSessionSaved saves nothing and requests no STT', async () => {
     const stateStore = await expiredSession();
@@ -16838,8 +16848,12 @@ describe('completeInteractiveLogin - anonymousSessionLinked', () => {
   const callbackUrl = () => new URL(`https://${domain}?code=123`);
   const sha256Hex = (value: string) => createHash('sha256').update(value).digest('hex');
 
-  const seedAnonymousSession = (store: AnonymousStore, sessionToken = '<anon_session_token>') =>
-    store.set(anonymousSessionIdentifier, {
+  const seedAnonymousSession = (
+    store: AnonymousStore,
+    sessionToken = '<anon_session_token>',
+    identifier = anonymousSessionIdentifier
+  ) =>
+    store.set(identifier, {
       sessionToken,
       sub: 'anon@2f1c1b7e',
       createdAt: Math.floor(Date.now() / 1000),
@@ -16854,7 +16868,9 @@ describe('completeInteractiveLogin - anonymousSessionLinked', () => {
       )
     );
 
-  const setup = (options: { anonymousStore?: AnonymousStore; enterpriseConnect?: true } = {}) => {
+  const setup = (
+    options: { anonymousStore?: AnonymousStore; enterpriseConnect?: true; anonymousSessionIdentifier?: string } = {}
+  ) => {
     const transactionStore = new DefaultTransactionStore({ secret: '<secret>' });
     const transactionStoreSet = vi.spyOn(transactionStore, 'set');
     const serverClient = new ServerClient({
@@ -16866,6 +16882,7 @@ describe('completeInteractiveLogin - anonymousSessionLinked', () => {
         ? { enterpriseConnect: true }
         : { stateStore: new DefaultStateStore({ secret: '<secret>' }) }),
       ...(options.anonymousStore && { anonymousStore: options.anonymousStore }),
+      ...(options.anonymousSessionIdentifier && { anonymousSessionIdentifier: options.anonymousSessionIdentifier }),
     });
     return { serverClient, savedTransaction: () => transactionStoreSet.mock.calls[0]![1] };
   };
@@ -16949,6 +16966,20 @@ describe('completeInteractiveLogin - anonymousSessionLinked', () => {
     expect(anonymousSubInHook).toBe('anon@2f1c1b7e');
     expect(result.anonymousSessionLinked).toBe(true);
     expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('reads the anonymous session under a custom anonymousSessionIdentifier', async () => {
+    mockTicket();
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    // Only the custom identifier holds a session: a check that reads the default one finds nothing and reports false.
+    await seedAnonymousSession(anonymousStore, '<anon_session_token>', 'custom_anon');
+    const { serverClient } = setup({ anonymousStore, anonymousSessionIdentifier: 'custom_anon' });
+
+    await serverClient.startInteractiveLogin(loginOptions);
+    const result = await serverClient.completeInteractiveLogin(callbackUrl());
+
+    expect(result.anonymousSessionLinked).toBe(true);
+    expect(await anonymousStore.get('custom_anon')).toBeUndefined();
   });
 
   test.each([
@@ -17589,6 +17620,73 @@ describe('getAccessToken - beforeSessionSaved', () => {
 
       expect(beforeSessionSaved).toHaveBeenCalledOnce();
       expect(result.response).toBe(response);
+    });
+
+    describe('the session changes while the hook runs', () => {
+      const otherSession = (overrides: Partial<StateData>): StateData => ({
+        ...session([cachedTokenSet(3600)]),
+        ...overrides,
+      });
+
+      test.each([
+        ['a logout', undefined],
+        [
+          'a login of another user',
+          otherSession({
+            user: { sub: 'user_456', iss: `https://${domain}/` },
+            idToken: '<id_token_other_user>',
+            refreshToken: '<refresh_token_other_user>',
+          }),
+        ],
+        ['a login of the same user without a refresh token', otherSession({ idToken: '<id_token_new_login>' })],
+        ['another refresh that rotated the refresh token', otherSession({ refreshToken: '<refresh_token_other_tab>' })],
+      ])('%s: the state the hook returned is not saved, and the token is returned', async (_, written) => {
+        vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(
+          refreshResponse({ refreshToken: '<refresh_token_rotated>' })
+        );
+        const { serverClient, stateStore, saved } = setup({ stored: session([cachedTokenSet(-10)]) });
+        const beforeSessionSaved = vi.fn(async (stateData: StateData) => {
+          // Another request (another tab) writes the session while the hook runs.
+          await stateStore.set('__a0_session', written as StateData);
+          return stateData;
+        });
+
+        const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data' }, {}, undefined, {
+          beforeSessionSaved,
+        });
+
+        expect(tokenSet.accessToken).toBe('<access_token_refreshed>');
+        // Only the other request's write: the refresh did not save over it.
+        expect(stateStore.set).toHaveBeenCalledOnce();
+        expect(saved()).toBe(written);
+      });
+
+      test('an unchanged session is saved as the hook returned it', async () => {
+        vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse());
+        const { serverClient, saved } = setup({ stored: session([cachedTokenSet(-10)]) });
+
+        await serverClient.getAccessToken({ audience, scope: 'read:data' }, {}, undefined, {
+          beforeSessionSaved: async (stateData) => ({
+            ...stateData,
+            user: { ...stateData.user!, department: 'support' },
+          }),
+        });
+
+        expect(saved()!.user!.department).toBe('support');
+      });
+
+      test('without a hook, the session is not read again', async () => {
+        vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse());
+        const withHook = setup({ stored: session([cachedTokenSet(-10)]) });
+        const withoutHook = setup({ stored: session([cachedTokenSet(-10)]) });
+
+        await withHook.serverClient.getAccessToken({ audience, scope: 'read:data' }, {}, undefined, {
+          beforeSessionSaved: (stateData) => stateData,
+        });
+        await withoutHook.serverClient.getAccessToken({ audience, scope: 'read:data' });
+
+        expect(withHook.stateStore.get.mock.calls.length).toBe(withoutHook.stateStore.get.mock.calls.length + 1);
+      });
     });
   });
 });

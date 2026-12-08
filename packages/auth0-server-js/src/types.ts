@@ -292,8 +292,8 @@ export interface UserClaims {
 export interface AuthorizationParameters {
   scope?: string;
   /**
-   * The API audience of the access token. A call that passes the `audience` key with no value (`undefined` or
-   * `null`) requests no audience, and the audience set on the client is not used.
+   * The API audience of the access token. A call that passes the `audience` key as `undefined` requests no audience,
+   * and the audience set on the client is not used.
    */
   audience?: string;
   redirect_uri?: string;
@@ -341,7 +341,8 @@ export interface TokenSet {
   /**
    * @internal Cache key only, on token sets held in the session. The scope that was asked for when the
    * token was saved, present when it differs from the granted `scope`. Never set on the token set that
-   * `getAccessToken()` returns. `scope` is authoritative for what the token actually carries.
+   * `getAccessToken()` returns, but `getSession()` returns the token sets as they are stored, so it shows this field
+   * there; it is not part of the typed API. `scope` is authoritative for what the token actually carries.
    */
   requestedScope?: string;
 }
@@ -442,6 +443,17 @@ export interface AnonymousStateData extends AnonymousSessionData {
 export interface InternalStateData {
   sid: string;
   createdAt: number;
+  /**
+   * The audience label of the session's refresh token: the audience the login that issued it was stored under. Auth0
+   * issues a refresh that sends no audience for this audience, and rotation does not change it. Set only when it is
+   * known, so it is absent on sessions from before it existed and after a write that could not tell.
+   */
+  refreshTokenAudience?: string;
+  /**
+   * A fingerprint of the refresh token `refreshTokenAudience` describes. When it no longer matches `refreshToken`,
+   * something replaced the token without updating the audience, and the audience is ignored.
+   */
+  refreshTokenFingerprint?: string;
 }
 
 export interface StateData extends SessionData {
@@ -796,7 +808,7 @@ export interface StartPasswordlessEmailLinkOptions {
   scope?: string;
   /**
    * Audience for the resulting access token. Defaults to `authorizationParams.audience` on the `ServerClient`.
-   * Passing the `audience` key with no value (`undefined` or `null`) requests no audience instead.
+   * Passing the `audience` key as `undefined` requests no audience instead.
    */
   audience?: string;
   /**
@@ -896,9 +908,10 @@ export interface GetAccessTokenOptions {
   /**
    * Optional audience for the requested access token. It is sent to Auth0 when a refresh is needed.
    *
-   * If not provided, the access token of the latest login is returned, and refreshed when it has expired. That
-   * refresh requests no audience, so Auth0 issues the token for the audience of the session's refresh token,
-   * which is the latest login's unless that login returned no refresh token.
+   * If not provided, the access token of the latest login is returned while it is valid. Once it has expired, the
+   * SDK refreshes without requesting an audience, so Auth0 issues the token for the audience of the session's refresh
+   * token. When that is known to belong to an earlier login (the latest login returned no refresh token), the latest
+   * login's token cannot be refreshed, and a `TokenByRefreshTokenError` is thrown without sending a refresh.
    * @example 'https://api.example.com'
    */
   audience?: string;
@@ -937,14 +950,17 @@ export interface GetAccessTokenHooks {
    * token is served.
    *
    * The context carries only `idTokenClaims`: the claims of the new ID token, or `undefined` when
-   * the refresh returned no ID token. For the refresh of the token set of the login, the state
-   * already has `user` updated from the new ID token when the hook runs; change it here if you
-   * want something else. A refresh that the SDK does not sync, for example one for another
-   * `audience`, keeps `user` as it is; set the new claims on `user` here if you want them there.
+   * the refresh returned no ID token. When the hook runs, the state already has the claims of the
+   * new ID token written to `user`, and the claims it does not carry kept as they were; change it
+   * here if you want something else, for example to repeat what a login hook did to `user`.
    *
    * If the hook throws, the error reaches the caller unchanged and nothing is saved. With refresh
    * token rotation, Auth0 has already issued a new refresh token at that point, and it is lost;
    * the next refresh uses the old one, which Auth0 can reject, so the user may have to log in again.
+   *
+   * If the session changes while the hook runs (a logout, a login, or another refresh that rotated
+   * the refresh token), the state the hook returned is not saved, so it cannot undo the logout or
+   * replace the newer session. The refreshed token is still returned.
    */
   beforeSessionSaved?: (stateData: StateData, context: BeforeSessionSavedContext) => StateData | Promise<StateData>;
 }
@@ -1225,11 +1241,17 @@ export interface RequestSessionTransferTokenOptions {
    * the actor, after the new tokens are merged into the session and before it is saved. The same
    * hook as {@link GetAccessTokenHooks.beforeSessionSaved}: the returned state is saved exactly as
    * returned, and the context carries the new ID token's `idTokenClaims`. The state already has
-   * `user` updated from the new ID token when the hook runs; change it here if you want something
-   * else. Not called when no refresh happens.
+   * the claims of the new ID token written to `user` when the hook runs; change it here if you
+   * want something else. Not called when no refresh happens.
    *
    * If the hook throws, the error reaches the caller unchanged, nothing is saved, and no session
-   * transfer token is requested.
+   * transfer token is requested. With refresh token rotation, Auth0 has already issued a new refresh
+   * token at that point, and it is lost; the next refresh uses the old one, which Auth0 can reject, so
+   * the agent may have to log in again.
+   *
+   * If the session changes while the hook runs (a logout, a login, or another refresh that rotated
+   * the refresh token), the state the hook returned is not saved, as for
+   * {@link GetAccessTokenHooks.beforeSessionSaved}. The refreshed ID token is still used as the actor.
    */
   beforeSessionSaved?: GetAccessTokenHooks['beforeSessionSaved'];
 }
