@@ -351,23 +351,34 @@ describe('parseNextAction', () => {
       expect(signup({ identifiers: {} })).toEqual({ action: 'action:signup:v1', identifiers: [] });
     });
 
-    test('reads the password requirement', () => {
+    test('reads the password and passkey entries', () => {
       expect(
         signup({
           identifiers: { email: { required: true } },
-          authentication_methods: { password: { required: true }, passkey: { required: false } },
+          authentication_methods: { password: { required: true }, passkey: { required: false }, magic: {} },
         })
       ).toEqual({
         action: 'action:signup:v1',
         identifiers: [{ type: 'email', required: true }],
-        authenticationMethods: { password: { required: true } },
+        authenticationMethods: { password: { required: true }, passkey: { required: false } },
       });
     });
 
-    test('leaves authenticationMethods out when there is no password entry', () => {
+    test('reads a passkey entry on its own', () => {
       expect(
         signup({ identifiers: { email: { required: true } }, authentication_methods: { passkey: { required: false } } })
-      ).toEqual({ action: 'action:signup:v1', identifiers: [{ type: 'email', required: true }] });
+      ).toEqual({
+        action: 'action:signup:v1',
+        identifiers: [{ type: 'email', required: true }],
+        authenticationMethods: { passkey: { required: false } },
+      });
+    });
+
+    test('leaves authenticationMethods out when it has no entry this SDK knows', () => {
+      expect(signup({ identifiers: { email: { required: true } }, authentication_methods: {} })).toEqual({
+        action: 'action:signup:v1',
+        identifiers: [{ type: 'email', required: true }],
+      });
     });
 
     test.each([
@@ -377,6 +388,7 @@ describe('parseNextAction', () => {
       ['an identifier entry without a boolean required', { identifiers: { email: { required: 'yes' } } }],
       ['authentication_methods not an object', { identifiers: {}, authentication_methods: 'password' }],
       ['a password entry without a boolean required', { identifiers: {}, authentication_methods: { password: {} } }],
+      ['a passkey entry that is not an object', { identifiers: {}, authentication_methods: { passkey: true } }],
     ])('%s becomes unknown', (_name, fields) => {
       expect(signup(fields)).toEqual(unknown('action:signup:v1'));
     });
@@ -418,6 +430,99 @@ describe('parseNextAction', () => {
       ['character_types that is not an array', { password_complexity_options: { min_length: 8, character_types: 'a' } }],
     ])('%s becomes unknown', (_name, fields) => {
       expect(confirm(fields)).toEqual(unknown('action:signup:confirm:v1'));
+    });
+
+    describe('passkey creation options', () => {
+      const creation = {
+        challenge: 'Y2hhbGxlbmdl',
+        rp: { id: 'login.example.com', name: 'Example' },
+        user: { id: 'dXNlcg', name: 'jane@example.com', displayName: 'jane@example.com' },
+        pubKeyCredParams: [
+          { type: 'public-key', alg: -7 },
+          { type: 'public-key', alg: -257 },
+        ],
+        authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' },
+        timeout: 900000,
+      };
+
+      test('are read, with the password policy', () => {
+        expect(
+          confirm({ authn_params_public_key: creation, password_complexity_options: { min_length: 8 } })
+        ).toEqual({
+          action: 'action:signup:confirm:v1',
+          passwordComplexity: { minLength: 8, characterTypes: [] },
+          authnParamsPublicKey: creation,
+        });
+      });
+
+      test('are read without a password policy', () => {
+        expect(confirm({ authn_params_public_key: creation })).toEqual({
+          action: 'action:signup:confirm:v1',
+          authnParamsPublicKey: creation,
+        });
+      });
+
+      test("keep only the fields of Auth0's closed schema", () => {
+        expect(
+          confirm({
+            authn_params_public_key: {
+              ...creation,
+              extra: 'x',
+              rp: { ...creation.rp, icon: 'x' },
+              user: { ...creation.user, icon: 'x' },
+              pubKeyCredParams: [{ type: 'public-key', alg: -7, extra: 1 }],
+              authenticatorSelection: { requireResidentKey: true },
+              timeout: undefined,
+            },
+          })
+        ).toEqual({
+          action: 'action:signup:confirm:v1',
+          authnParamsPublicKey: {
+            challenge: creation.challenge,
+            rp: creation.rp,
+            user: creation.user,
+            pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+            authenticatorSelection: {},
+          },
+        });
+      });
+
+      test('without authenticatorSelection', () => {
+        const rest = { ...creation, authenticatorSelection: undefined };
+        expect(confirm({ authn_params_public_key: rest })).toEqual({
+          action: 'action:signup:confirm:v1',
+          authnParamsPublicKey: rest,
+        });
+      });
+
+      test.each([
+        ['options that are not an object', 'x'],
+        ['no challenge', { ...creation, challenge: undefined }],
+        ['no rp', { ...creation, rp: undefined }],
+        ['an rp without a name', { ...creation, rp: { id: 'login.example.com' } }],
+        ['an rp id that is not a string', { ...creation, rp: { id: 1, name: 'Example' } }],
+        ['no user', { ...creation, user: undefined }],
+        ['a user without an id', { ...creation, user: { name: 'n', displayName: 'd' } }],
+        ['a user name that is not a string', { ...creation, user: { ...creation.user, name: 1 } }],
+        ['a user without a displayName', { ...creation, user: { id: 'u', name: 'n' } }],
+        ['no pubKeyCredParams', { ...creation, pubKeyCredParams: undefined }],
+        ['an empty pubKeyCredParams', { ...creation, pubKeyCredParams: [] }],
+        ['a param without a type', { ...creation, pubKeyCredParams: [{ alg: -7 }] }],
+        ['a param with a fractional alg', { ...creation, pubKeyCredParams: [{ type: 'public-key', alg: 1.5 }] }],
+        ['a param that is not an object', { ...creation, pubKeyCredParams: ['es256'] }],
+        ['authenticatorSelection that is not an object', { ...creation, authenticatorSelection: 'required' }],
+        ['a residentKey that is not a string', { ...creation, authenticatorSelection: { residentKey: true } }],
+        ['a userVerification that is not a string', { ...creation, authenticatorSelection: { userVerification: 1 } }],
+        ['a negative timeout', { ...creation, timeout: -1 }],
+      ])('%s make the item unknown', (_name, options) => {
+        expect(confirm({ authn_params_public_key: options })).toEqual(unknown('action:signup:confirm:v1'));
+      });
+
+      test('a bad password policy still makes the item unknown', () => {
+        expect(confirm({ authn_params_public_key: creation, password_complexity_options: 8 })).toEqual(
+          unknown('action:signup:confirm:v1')
+        );
+      });
     });
   });
 

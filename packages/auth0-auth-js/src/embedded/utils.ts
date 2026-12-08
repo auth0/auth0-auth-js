@@ -1,3 +1,4 @@
+import type { PasskeyCreationOptions } from '../passkey/types.js';
 import type { EmbeddedDeliveryMethod, NextAction } from './types.js';
 
 type JsonObject = Record<string, unknown>;
@@ -133,17 +134,69 @@ function parseSignup(raw: JsonObject): NextAction | undefined {
   }
   if (!isObject(raw.authentication_methods)) return undefined;
 
-  if (raw.authentication_methods.password === undefined) {
-    return { action: 'action:signup:v1', identifiers };
+  const methods: { password?: { required: boolean }; passkey?: { required: boolean } } = {};
+  for (const name of ['password', 'passkey'] as const) {
+    if (raw.authentication_methods[name] === undefined) continue;
+    const entry = readRequired(raw.authentication_methods[name]);
+    if (!entry) return undefined;
+    methods[name] = entry;
   }
-  const password = readRequired(raw.authentication_methods.password);
-  if (!password) return undefined;
-  return { action: 'action:signup:v1', identifiers, authenticationMethods: { password } };
+  return {
+    action: 'action:signup:v1',
+    identifiers,
+    ...(Object.keys(methods).length > 0 && { authenticationMethods: methods }),
+  };
+}
+
+/**
+ * Reads the WebAuthn creation options of a `signup:confirm` item. Only the fields of Auth0's closed schema are kept, so
+ * a field Auth0 adds later is dropped. Returns `undefined` when a required field is missing or has the wrong type.
+ */
+function parseCreationOptions(options: unknown): PasskeyCreationOptions | undefined {
+  if (!isObject(options) || !isString(options.challenge)) return undefined;
+  const { rp, user, pubKeyCredParams: params, authenticatorSelection: selection } = options;
+  if (!isObject(rp) || !isString(rp.id) || !isString(rp.name)) return undefined;
+  if (!isObject(user) || !isString(user.id) || !isString(user.name) || !isString(user.displayName)) return undefined;
+  if (
+    !Array.isArray(params) ||
+    params.length === 0 ||
+    !params.every((param) => isObject(param) && isString(param.type) && Number.isInteger(param.alg))
+  ) {
+    return undefined;
+  }
+  if (
+    selection !== undefined &&
+    (!isObject(selection) || !isStringOrUndefined(selection.residentKey) || !isStringOrUndefined(selection.userVerification))
+  ) {
+    return undefined;
+  }
+  if (!isNonNegativeIntegerOrUndefined(options.timeout)) return undefined;
+
+  return {
+    challenge: options.challenge,
+    rp: { id: rp.id, name: rp.name },
+    user: { id: user.id, name: user.name, displayName: user.displayName },
+    pubKeyCredParams: (params as JsonObject[]).map((param) => ({ type: param.type as string, alg: param.alg as number })),
+    ...(selection !== undefined && {
+      authenticatorSelection: {
+        ...(selection.residentKey !== undefined && { residentKey: selection.residentKey as string }),
+        ...(selection.userVerification !== undefined && { userVerification: selection.userVerification as string }),
+      },
+    }),
+    ...(options.timeout !== undefined && { timeout: options.timeout }),
+  };
 }
 
 function parseSignupConfirm(raw: JsonObject): NextAction | undefined {
+  let passkey: PasskeyCreationOptions | undefined;
+  if (raw.authn_params_public_key !== undefined) {
+    passkey = parseCreationOptions(raw.authn_params_public_key);
+    if (!passkey) return undefined;
+  }
+  const withPasskey = passkey && { authnParamsPublicKey: passkey };
+
   const options = raw.password_complexity_options;
-  if (options === undefined) return { action: 'action:signup:confirm:v1' };
+  if (options === undefined) return { action: 'action:signup:confirm:v1', ...withPasskey };
   if (!isObject(options) || !Number.isInteger(options.min_length) || (options.min_length as number) < 1) {
     return undefined;
   }
@@ -152,6 +205,7 @@ function parseSignupConfirm(raw: JsonObject): NextAction | undefined {
   return {
     action: 'action:signup:confirm:v1',
     passwordComplexity: { minLength: options.min_length as number, characterTypes },
+    ...withPasskey,
   };
 }
 

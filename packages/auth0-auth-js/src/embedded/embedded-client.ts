@@ -53,6 +53,10 @@ function isAbort(e: unknown): boolean {
   return name === 'AbortError' || name === 'TimeoutError';
 }
 
+function isText(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
 /**
  * Builds the `authn_response` of a passkey login from the credential the browser returned. The server's
  * schema is closed, so only the fields it knows are sent. A credential that is not the JSON of a
@@ -62,7 +66,6 @@ function isAbort(e: unknown): boolean {
  */
 function toAuthnResponse(credential: PasskeyCredentialResponse): Record<string, unknown> {
   const response: Partial<PasskeyCredentialResponse['response']> | undefined = credential?.response;
-  const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
   if (
     !isText(credential?.id) ||
@@ -89,6 +92,51 @@ function toAuthnResponse(credential: PasskeyCredentialResponse): Record<string, 
       authenticatorData: response.authenticatorData,
       signature: response.signature,
       ...(isText(response.userHandle) && { userHandle: response.userHandle }),
+    },
+  };
+}
+
+/**
+ * Builds the `passkey` of a signup from the credential the browser created. Like {@link toAuthnResponse}, it sends
+ * only the fields of the server's closed schema and refuses a credential that is not the JSON of a
+ * `PublicKeyCredential`. The optional fields of a registration (`transports`, `authenticatorData`,
+ * `publicKeyAlgorithm`, `publicKey`) go only when they have the type the schema expects.
+ */
+function toPasskeyRegistration(credential: PasskeyCredentialResponse): Record<string, unknown> {
+  const response:
+    | (Partial<PasskeyCredentialResponse['response']> & {
+        transports?: unknown;
+        publicKeyAlgorithm?: unknown;
+        publicKey?: unknown;
+      })
+    | undefined = credential?.response;
+
+  if (
+    !isText(credential?.id) ||
+    !isText(credential.rawId) ||
+    !isText(credential.type) ||
+    !isText(response?.clientDataJSON) ||
+    !isText(response.attestationObject)
+  ) {
+    throw new TypeError(
+      "confirmSignup: 'passkey' must be the JSON of the credential, the result of `credential.toJSON()`, with " +
+        'base64url text for every binary field.'
+    );
+  }
+
+  return {
+    id: credential.id,
+    rawId: credential.rawId,
+    type: credential.type,
+    ...(isText(credential.authenticatorAttachment) && { authenticatorAttachment: credential.authenticatorAttachment }),
+    ...(credential.clientExtensionResults !== undefined && { clientExtensionResults: credential.clientExtensionResults }),
+    response: {
+      clientDataJSON: response.clientDataJSON,
+      attestationObject: response.attestationObject,
+      ...(Array.isArray(response.transports) && { transports: response.transports.filter(isText) }),
+      ...(isText(response.authenticatorData) && { authenticatorData: response.authenticatorData }),
+      ...(Number.isInteger(response.publicKeyAlgorithm) && { publicKeyAlgorithm: response.publicKeyAlgorithm }),
+      ...(isText(response.publicKey) && { publicKey: response.publicKey }),
     },
   };
 }
@@ -654,14 +702,26 @@ export class EmbeddedClient {
    * left out of the request, like no password. Send `customFields` when the tenant's
    * pre-user-registration Action reads them.
    *
+   * When the `action:signup:confirm:v1` item has `authnParamsPublicKey`, the user can create a passkey
+   * instead: pass the options to `navigator.credentials.create({ publicKey })` in the browser (decode
+   * `challenge` and `user.id` from base64url to bytes first; the guide `examples/embedded.md` shows how),
+   * and send `credential.toJSON()` as `passkey`. Send `password` or `passkey`, never both: Auth0 ends the
+   * flow with `invalid_request` when it gets both. Send a passkey only when the current item has
+   * `authnParamsPublicKey`: Auth0 ignores a passkey it did not offer, and creates the account without it.
+   * A passkey Auth0 cannot register is not an error: the result is a `next` step with
+   * `reason: 'passkey_registration_failed'` and the item again, so the user can try again with its options
+   * or sign up without one. After any other reason, send the same passkey again: the item keeps its
+   * challenge, so the user does not create a second passkey.
+   *
    * Input the connection does not accept is not an error: the result is a `next` step with
    * `reason` set to `invalid_password`, `password_required`, `password_not_accepted`,
    * `password_leaked` or `custom_fields_max_size_exceeded`. When a pre-user-registration Action
    * rejects the input, `reason` is `validation_error` and the step carries the Action's
    * `customErrorCode` and `customErrorMessage`.
    *
-   * @param options - The latest `authSession` and, when needed, the new password and custom fields
+   * @param options - The latest `authSession` and, when needed, the new password or passkey and custom fields
    * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {TypeError} When `passkey` is not the JSON of a credential. Nothing is sent.
    * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request, for example when a
    * pre-user-registration Action denies the signup
    */
@@ -671,6 +731,7 @@ export class EmbeddedClient {
       'action:signup:confirm:v1',
       {
         ...(options.password ? { password: options.password } : {}),
+        ...(options.passkey !== undefined && { passkey: toPasskeyRegistration(options.passkey) }),
         ...(options.customFields !== undefined && { custom_fields: options.customFields }),
       },
       requestOptions

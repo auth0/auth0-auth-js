@@ -107,7 +107,7 @@ const capabilities = EMBEDDED_CAPABILITIES.filter((action) => action !== 'action
 | `action:enroll:push:v1` | "Use push notifications", with the app to install (`appName`, `appleAppLink`, `googleAppLink`) | `enrollPush({ authSession })` |
 | `action:enroll:recovery-code:v1` | "Create a recovery code" | `enrollRecoveryCode({ authSession })` |
 | `action:signup:v1` | A "Sign up" choice | `signup({ authSession })` |
-| `action:signup:confirm:v1` | A new password field, if `passwordComplexity` is present | `confirmSignup({ authSession, password?, customFields? })` |
+| `action:signup:confirm:v1` | A new password field, if `passwordComplexity` is present. A "Create a passkey" choice, if `authnParamsPublicKey` is present | `confirmSignup({ authSession, password?, passkey?, customFields? })` |
 | `unknown` | Nothing. Fall back to a redirect login | n/a |
 
 `index` is the `index` of the item the user picked. It selects which of the user's email addresses, phones or devices to use.
@@ -304,7 +304,7 @@ Signup is a path the user **chooses**, not something Auth0 offers after a failed
 - your `capabilities` include `action:signup:confirm:v1`, and the identify, challenge and verify actions for at least one identifier the connection collects at signup;
 - the connection allows signup.
 
-Its `identifiers` and `authenticationMethods.password` say what the connection collects. Show a "Sign up" choice next to your sign-in fields.
+Its `identifiers` and `authenticationMethods` say what the connection collects: a `password` entry, and a `passkey` entry when the user may create a passkey instead (see [A passkey instead of a password](#a-passkey-instead-of-a-password)). Show a "Sign up" choice next to your sign-in fields.
 
 ```ts
 // The user chose "Sign up".
@@ -341,6 +341,42 @@ if (result.status === 'next' && result.reason === 'validation_error') {
 ```
 
 Auth0 limits them, in UTF-16 code units: at most 100 fields, each value at most 1000, and at most 6000 in total, counted as 5 plus, for each field, the length of the key and of the value plus 8. Over a limit, you get a `next` step with `reason: 'custom_fields_max_size_exceeded'`. A key with a control character or a value with a NUL character is an `EmbeddedAuthorizeError` with `error: 'invalid_request'` and `reason: 'invalid_custom_fields'`: the `authSession` is still valid, so fix the fields and send them again with it. The Action gets the fields as they are, so never put a password or another credential in them. When the Action denies the signup instead, `confirmSignup()` throws an `EmbeddedAuthorizeError` with `error: 'access_denied'` and the Action's `customErrorCode` and `customErrorMessage`.
+
+#### A passkey instead of a password
+
+When the connection lets users sign up with a passkey, and the request is for one of the tenant's custom domains, the `action:signup:v1` item has `authenticationMethods.passkey` and the `action:signup:confirm:v1` item has `authnParamsPublicKey`: the WebAuthn options to create a passkey for the new user. A passkey is never required.
+
+The page rules of [Passkey](#passkey) apply: the page that calls `navigator.credentials.create()` must be served over HTTPS from the host in `rp.id` or from a subdomain of it.
+
+```ts
+// 1. On your server: send the options of the item to the page. `authSession` stays on the server.
+const item = step.next.find((next) => next.action === 'action:signup:confirm:v1');
+// ...respond with item.authnParamsPublicKey when it is there
+
+// 2. In the page: decode the binary fields, create the passkey, and send the result as JSON.
+const bytes = (base64url: string) =>
+  Uint8Array.from(atob(base64url.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0));
+
+const options = authnParamsPublicKey; // from your server
+const credential = (await navigator.credentials.create({
+  publicKey: {
+    ...options,
+    challenge: bytes(options.challenge),
+    user: { ...options.user, id: bytes(options.user.id) },
+  } as PublicKeyCredentialCreationOptions,
+})) as PublicKeyCredential;
+await fetch('/signup/passkey', { method: 'POST', body: JSON.stringify(credential.toJSON()) });
+
+// 3. On your server: send it with the latest `authSession`, instead of a password.
+const result = await authClient.embedded.confirmSignup({ authSession, passkey: postedCredential }); // the JSON from step 2
+```
+
+- **`password` or `passkey`, never both.** Auth0 ends the flow with `invalid_request` when it gets a non-empty `password` and a `passkey`. `customFields` can go with either.
+- **Send a passkey only when it was offered**, when the current `action:signup:confirm:v1` item has `authnParamsPublicKey`. Auth0 ignores a passkey it did not offer, and creates the account without it.
+- **Send `credential.toJSON()`**, as for a passkey login. `confirmSignup()` throws a `TypeError` before it sends anything when `passkey` is not that JSON (an `attestationObject` or another binary field is missing or is not text), and it sends only the fields Auth0 accepts.
+- **A passkey Auth0 cannot register** is not an error: you get a `next` step with `reason: 'passkey_registration_failed'` and the `action:signup:confirm:v1` item again. Let the user try again with its `authnParamsPublicKey`, or sign up with a password (when the connection collects one) or with no credential.
+- **After any other reason** (`validation_error`, `custom_fields_max_size_exceeded`), send the same passkey JSON again with the new `authSession`. The item keeps its challenge, so the user does not have to create a second passkey.
+- **If the user cancels the browser prompt**, nothing was sent. Show the password field, or call `confirmSignup()` without a passkey.
 
 ## Finishing: exchanging the code
 
@@ -379,6 +415,7 @@ A `next` step can carry a `reason`. These are not errors. Show the screen again 
 | `invalid_identifier_or_password` | The username or password was rejected |
 | `invalid_passkey` | The passkey could not be verified. The `next` list has only a new passkey item, with a fresh `challenge` |
 | `invalid_password`, `password_required`, `password_not_accepted`, `password_leaked` | The signup password was not accepted |
+| `passkey_registration_failed` | Auth0 could not register the passkey created at signup. The `next` list has the `action:signup:confirm:v1` item again |
 | `custom_fields_max_size_exceeded` | The signup `customFields` are over a limit |
 | `validation_error` | A pre-user-registration Action rejected the signup input. Show `customErrorMessage` |
 | `invalid_phone`, `too_many_requests` | A phone could not be used. `too_many_requests` here is a `next` step: show the screen again, do not retry in a loop |
