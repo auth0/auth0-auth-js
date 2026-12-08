@@ -14,6 +14,14 @@ export type ServerMfaVerifyOptions = MfaVerifyOptions & {
    * granted scope.
    */
   scope?: string;
+  /**
+   * The `mergeScopes` passed to that same `getAccessToken()` call. Pass `false` when that call used
+   * `mergeScopes: false`, so the token is saved for `scope` alone and not also for the configured scope, which Auth0
+   * did not issue it for. Not sent to Auth0.
+   *
+   * @default true
+   */
+  mergeScopes?: boolean;
 };
 
 /**

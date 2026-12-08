@@ -106,7 +106,7 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    *   see {@link CompleteLoginOptions}.
    * @returns The tokens returned by Auth0 after successful verification
    * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code)
-   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    */
   async verify(
     options: ServerMfaVerifyOptions,
@@ -133,7 +133,14 @@ export class ServerMfaClient<TStoreOptions = unknown> {
       applySessionExpiryAtLogin(
         updateStateData(audience, existingStateData, tokenResponse, {
           domain,
-          requestedScope: options.scope ? mergeScopes(this.#options.defaultScope, options.scope) : undefined,
+          // Keyed on the scope the call that raised `mfa_required` asked for, as `getAccessToken()` computes it:
+          // merged with the configured scope, or alone with `mergeScopes: false`, so the key never claims a scope the
+          // token lacks.
+          requestedScope: options.scope
+            ? options.mergeScopes === false
+              ? options.scope
+              : mergeScopes(this.#options.defaultScope, options.scope)
+            : undefined,
         }),
         tokenResponse.claims
       ),
