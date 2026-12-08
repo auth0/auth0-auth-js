@@ -1,5 +1,10 @@
 import type { TelemetryConfig } from '../telemetry.js';
-import type { GrantRequestFn, PasskeyCredentialResponse, PasskeyRequestOptions } from '../passkey/types.js';
+import type {
+  GrantRequestFn,
+  PasskeyCreationOptions,
+  PasskeyCredentialResponse,
+  PasskeyRequestOptions,
+} from '../passkey/types.js';
 
 /**
  * Every action this SDK can send to `POST /e/authorize`, as the wire name the server uses.
@@ -209,13 +214,23 @@ export type NextAction =
       action: 'action:signup:v1';
       /** The identifiers the connection collects at signup. */
       identifiers: { type: 'email' | 'phone'; required: boolean }[];
-      /** The credentials the connection collects at signup. */
-      authenticationMethods?: { password?: { required: boolean } };
+      /**
+       * The credentials the connection collects at signup. `passkey` means the user may create a passkey at
+       * `action:signup:confirm:v1` instead of a password. It is never required.
+       */
+      authenticationMethods?: { password?: { required: boolean }; passkey?: { required: boolean } };
     }
   | {
       action: 'action:signup:confirm:v1';
       /** The password policy of the connection, when it collects a password. */
       passwordComplexity?: { minLength: number; characterTypes: string[] };
+      /**
+       * The WebAuthn options to create a passkey for the new user, when the connection lets the user sign up with
+       * one (on a custom domain). Decode `challenge` and `user.id` from base64url to bytes, then pass the options to
+       * `navigator.credentials.create({ publicKey })`. After `reason: 'passkey_registration_failed'` the item comes
+       * back: use its options for the next try.
+       */
+      authnParamsPublicKey?: PasskeyCreationOptions;
     }
   | {
       action: 'unknown';
@@ -436,6 +451,13 @@ export interface EmbeddedConfirmSignupOptions extends EmbeddedStepOptions {
    * reason was `password_required`. It is a credential: never log it.
    */
   password?: string;
+  /**
+   * The passkey the browser created from the `authnParamsPublicKey` of the `signup:confirm` item, as JSON: the result
+   * of `credential.toJSON()`, with every binary field as base64url text. Send it instead of `password`, never with a
+   * non-empty one: Auth0 ends the flow with `invalid_request` when it gets both. Send it only when the current item
+   * has `authnParamsPublicKey`: Auth0 ignores a passkey it did not offer, and creates the account without it.
+   */
+  passkey?: PasskeyCredentialResponse;
   /**
    * Custom signup fields for the tenant's pre-user-registration Action, which gets them as they are:
    * never put a credential in them. Auth0 limits them, in UTF-16 code units: at most 100 fields, each

@@ -49,6 +49,23 @@ const assertion = {
   },
 };
 
+/** What `credential.toJSON()` gives for a passkey created at signup: every field the server's schema knows. */
+const registration = {
+  id: 'new-cred',
+  rawId: 'new-cred',
+  type: 'public-key',
+  authenticatorAttachment: 'platform',
+  clientExtensionResults: { credProps: { rk: true } },
+  response: {
+    clientDataJSON: 'Y2xpZW50',
+    attestationObject: 'YXR0ZXN0',
+    transports: ['hybrid', 'internal'],
+    authenticatorData: 'YXV0aA',
+    publicKeyAlgorithm: -7,
+    publicKey: 'cHVibGlj',
+  },
+};
+
 function mockToken(): TokenResponse {
   const token = new TokenResponse('access-token', Math.floor(Date.now() / 1000) + 3600, 'id-token', 'refresh-token');
   token.tokenType = 'Bearer';
@@ -401,6 +418,70 @@ describe('steps', () => {
       (c: EmbeddedClient) => c.confirmSignup({ authSession, customFields: {} }),
       { action: 'action:signup:confirm:v1', custom_fields: {} },
     ],
+    [
+      'confirmSignup (a passkey: only the fields the server knows are sent)',
+      (c: EmbeddedClient) =>
+        c.confirmSignup({
+          authSession,
+          passkey: {
+            ...registration,
+            // A library can add fields the server's closed schema does not accept.
+            extra: 'x',
+            response: { ...registration.response, userHandle: 'dXNlcg', signature: 'c2ln' },
+          } as typeof registration,
+        }),
+      { action: 'action:signup:confirm:v1', passkey: registration },
+    ],
+    [
+      'confirmSignup (a passkey with only the required fields)',
+      (c: EmbeddedClient) =>
+        c.confirmSignup({
+          authSession,
+          passkey: { id: 'c', rawId: 'c', type: 'public-key', response: { clientDataJSON: 'cd', attestationObject: 'ao' } },
+        }),
+      {
+        action: 'action:signup:confirm:v1',
+        passkey: { id: 'c', rawId: 'c', type: 'public-key', response: { clientDataJSON: 'cd', attestationObject: 'ao' } },
+      },
+    ],
+    [
+      'confirmSignup (a passkey: optional fields of the wrong type are left out, non-text transports dropped)',
+      (c: EmbeddedClient) =>
+        c.confirmSignup({
+          authSession,
+          passkey: {
+            ...registration,
+            authenticatorAttachment: null,
+            response: {
+              ...registration.response,
+              transports: ['usb', 3, ''],
+              authenticatorData: '',
+              publicKeyAlgorithm: 1.5,
+              publicKey: null,
+            },
+          } as unknown as typeof registration,
+        }),
+      {
+        action: 'action:signup:confirm:v1',
+        passkey: {
+          id: registration.id,
+          rawId: registration.rawId,
+          type: registration.type,
+          clientExtensionResults: registration.clientExtensionResults,
+          response: {
+            clientDataJSON: registration.response.clientDataJSON,
+            attestationObject: registration.response.attestationObject,
+            transports: ['usb'],
+          },
+        },
+      },
+    ],
+    [
+      'confirmSignup (a passkey and custom fields; an empty password is left out)',
+      (c: EmbeddedClient) =>
+        c.confirmSignup({ authSession, password: '', passkey: registration, customFields: { plan: 'pro' } }),
+      { action: 'action:signup:confirm:v1', passkey: registration, custom_fields: { plan: 'pro' } },
+    ],
   ])('%s sends exactly the action fields, with no client credential', async (_name, call, fields) => {
     const { embedded, fetchMock } = setup();
 
@@ -432,6 +513,31 @@ describe('steps', () => {
     const { embedded, fetchMock } = setup();
 
     const error = await embedded.verifyPasskey({ authSession, credential: credential as never }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(TypeError);
+    expect(error.message).toContain('credential.toJSON()');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['null', null],
+    ['a string', 'credential'],
+    ['an object with ArrayBuffer fields (the PublicKeyCredential itself)', {
+      id: 'new-cred',
+      rawId: new ArrayBuffer(8),
+      type: 'public-key',
+      response: { clientDataJSON: new ArrayBuffer(8), attestationObject: new ArrayBuffer(8) },
+    }],
+    ['no response', { id: 'c', rawId: 'c', type: 'public-key' }],
+    ['no id', { ...registration, id: undefined }],
+    ['without a rawId', { ...registration, rawId: undefined }],
+    ['without a type', { ...registration, type: '' }],
+    ['an empty clientDataJSON', { ...registration, response: { ...registration.response, clientDataJSON: '' } }],
+    ['without attestationObject (an assertion)', { ...assertion }],
+  ])('confirmSignup rejects a passkey that is %s locally and sends nothing', async (_name, passkey) => {
+    const { embedded, fetchMock } = setup();
+
+    const error = await embedded.confirmSignup({ authSession, passkey: passkey as never }).catch((e) => e);
 
     expect(error).toBeInstanceOf(TypeError);
     expect(error.message).toContain('credential.toJSON()');

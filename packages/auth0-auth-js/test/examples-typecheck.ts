@@ -184,6 +184,14 @@ async function typeCheckEmbedded() {
 
   // confirmSignup: custom fields are string values
   await client.embedded.confirmSignup({ authSession: start.authSession, customFields: { plan: 'pro' } });
+  // confirmSignup: a passkey is the JSON of the credential the browser created
+  const created: PasskeyCredentialResponse = {
+    id: 'c',
+    rawId: 'c',
+    type: 'public-key',
+    response: { clientDataJSON: 'cd', attestationObject: 'ao' },
+  };
+  await client.embedded.confirmSignup({ authSession: start.authSession, passkey: created });
 
   // A step is `next` or `code`, narrowed by `status`
   const step: EmbeddedStep = await client.embedded.verifyOtp({ authSession: start.authSession, otp: '123456' });
@@ -246,7 +254,7 @@ function renderItem(item: NextAction): string {
     case 'action:signup:v1':
       return item.identifiers.map((i) => `${i.type}:${i.required}`).join(',');
     case 'action:signup:confirm:v1':
-      return String(item.passwordComplexity?.minLength);
+      return `${item.passwordComplexity?.minLength} ${item.authnParamsPublicKey?.rp.id ?? ''}`;
     case 'unknown':
       return item.rawAction;
     default: {
