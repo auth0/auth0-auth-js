@@ -2093,7 +2093,7 @@ If nothing is left to offer, Auth0 ends the flow with `access_denied` and `reaso
 | `action:enroll:push:v1` | "Use push notifications", with the app to install (`appName`, `appleAppLink`, `googleAppLink`) | `enrollPush()` |
 | `action:enroll:recovery-code:v1` | "Create a recovery code" | `enrollRecoveryCode()` |
 | `action:signup:v1` | A "Sign up" choice. `identifiers` and `authenticationMethods` say what the connection collects | `signup()` |
-| `action:signup:confirm:v1` | A new password field, when `passwordComplexity` is present | `confirmSignup({ password?, customFields? })` |
+| `action:signup:confirm:v1` | A new password field, when `passwordComplexity` is present. A "Create a passkey" choice, when `authnParamsPublicKey` is present | `confirmSignup({ password?, passkey?, customFields? })` |
 | `unknown` | Nothing. Fall back to a redirect login | n/a |
 
 `index` is the `index` of the item the user picked. It selects which of the user's email addresses, phones or push devices to use. `identifier`, `name`, `newCode` and `appName` come from Auth0: render them as text.
@@ -2115,6 +2115,7 @@ When the input was not enough, Auth0 answers with a `next` step and a `reason`. 
 | `enrollment_expired` | The push enrollment expired. The enroll items are offered again |
 | `invalid_identifier_or_password` | The username or password was rejected |
 | `invalid_passkey` | The passkey could not be verified. The `next` list has only a new passkey item, with a fresh `challenge` |
+| `passkey_registration_failed` | Auth0 could not register the passkey created at signup. The `next` list has the `action:signup:confirm:v1` item again |
 | `invalid_password` | The connection's password policy rejected the signup password. Show `passwordComplexity` |
 | `password_required` | No password was sent, and the connection needs one. Show the password field |
 | `password_not_accepted` | A password was sent, and the connection does not collect one. Send `confirmSignup()` without a password |
@@ -2288,6 +2289,45 @@ if (result.status === 'next' && result.reason === 'validation_error') {
 }
 ```
 
+#### Signing up with a passkey
+
+When the connection lets users sign up with a passkey and the request is for one of the tenant's custom domains, the `action:signup:v1` item has `authenticationMethods.passkey`, and the `action:signup:confirm:v1` item has `authnParamsPublicKey`: the WebAuthn options to create a passkey for the new user. A passkey is never required, so offer it next to the password field or the "Create account" button. The page rules of [Signing in with a passkey](#signing-in-with-a-passkey) apply, with `rp.id` in place of `rpId`.
+
+```ts
+// Server. `getNext()` returns the current options again after a reload.
+fastify.get('/signup/passkey/options', async (request, reply) => {
+  for (const item of (await serverClient.embedded.getNext({ request, reply })) ?? []) {
+    if (item.action === 'action:signup:confirm:v1' && item.authnParamsPublicKey) {
+      return { authnParamsPublicKey: item.authnParamsPublicKey };
+    }
+  }
+  return reply.code(404).send();
+});
+
+fastify.post('/signup/passkey', async (request, reply) => {
+  // Catch MissingTransactionError, MissingRequiredArgumentError and TypeError as in the passkey sign-in route.
+  const result = await serverClient.embedded.confirmSignup(
+    { passkey: (request.body as { credential: PasskeyCredentialResponse }).credential },
+    { request, reply }
+  );
+  return result.status === 'authenticated' ? { status: 'complete' } : { status: 'next', next: result.next, reason: result.reason };
+});
+```
+
+```ts
+// Page. `PublicKeyCredential.parseCreationOptionsFromJSON()` decodes the base64url fields where the browser has it.
+const { authnParamsPublicKey } = await (await fetch('/signup/passkey/options')).json();
+const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(authnParamsPublicKey);
+const credential = (await navigator.credentials.create({ publicKey })) as PublicKeyCredential;
+await fetch('/signup/passkey', { method: 'POST', body: JSON.stringify({ credential: credential.toJSON() }) });
+```
+
+- **`password` or `passkey`, never both.** Auth0 answers `invalid_request` and creates no account when it gets a non-empty `password` and a `passkey`. The login cannot go on: start again with `authorize()`. `customFields` can go with either.
+- **Send `credential.toJSON()`.** Where `parseCreationOptionsFromJSON()` is not available, decode `challenge` and `user.id` from base64url to bytes yourself. `confirmSignup()` keeps only the fields Auth0 accepts, and throws a `TypeError` before it sends anything when the passkey is not the JSON of a credential.
+- **Stale passkeys are refused.** Before it calls Auth0, `confirmSignup()` checks that the passkey names the challenge of the stored item. A passkey made for another login (another tab, before a newer start replaced the stored one), or sent when the stored item has no `authnParamsPublicKey`, gives a `MissingTransactionError` without a request, and the stored login is kept: reload the page to get the current step. Auth0 would ignore a passkey it did not offer, and create the account without it.
+- **A passkey Auth0 cannot register** gives a `next` step with `reason: 'passkey_registration_failed'` and the `action:signup:confirm:v1` item again: let the user try again, or sign up without a passkey. If the user cancels the browser prompt, nothing was sent.
+- **After any other reason** (`validation_error`, `custom_fields_max_size_exceeded`), send the same passkey JSON again. The item keeps its challenge, so the user does not have to create a second passkey.
+
 ### Example: Server Routes
 
 The following Fastify example starts a login, shows the current step after a reload, and sends one step per request. `renderStep` stands for your own code that picks the screen from `next`. The last argument of each SDK call could be a [`RequestOptions`](#per-request-options) object.
@@ -2396,7 +2436,7 @@ Protect your own step routes against CSRF: anyone who can make the user's browse
 
 | Error | When |
 |-------|------|
-| `MissingTransactionError` | No login in progress, it expired, or part of it is gone. Nothing was sent to Auth0. Start again. Also `verifyPasskey()` with a credential made for another challenge than the stored one: the login is kept, reload with `getNext()`. |
+| `MissingTransactionError` | No login in progress, it expired, or part of it is gone. Nothing was sent to Auth0. Start again. Also `verifyPasskey()` or `confirmSignup()` with a passkey made for another challenge than the stored one, or `confirmSignup()` with a passkey when the stored item offers none: the login is kept, reload with `getNext()`. |
 | `MissingRequiredArgumentError`, `TypeError` | The input of a step is missing or is not what the SDK needs (for example a passkey credential that is not the `toJSON()` JSON). Nothing was sent to Auth0, and the login is kept. |
 | `EmbeddedAuthorizeError` | Auth0 rejected the step, or could not be reached. Read `error`, `reason`, `statusCode`, `headers` (`Set-Cookie` removed) and `isRetryable`. `error: 'feature_disabled'` means the tenant does not have Embedded Authorize turned on. |
 | `TokenByCodeError` | The final exchange of the code failed. The login is already deleted: start again. |
