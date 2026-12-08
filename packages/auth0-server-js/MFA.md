@@ -461,6 +461,8 @@ async function getAccessTokenWithMfa(storeOptions?: StoreOptions) {
 }
 ```
 
+This example calls `getAccessToken()` without an `audience`, so it asks for the latest login's audience. When the session holds tokens for several APIs, pass the `audience` (and `scope`) of the API you call, and pass the same `audience` and `scope` to `verify()`. A `TokenByRefreshTokenError` that is not `mfa_required` is rethrown: for example, when the latest login's token has expired and the session's refresh token belongs to another audience, the SDK throws without asking Auth0, so `mfa_required` never comes. Pass `audience` to get a token for a specific API, or have the user log in again (see [Which token is returned without an `audience`](./EXAMPLES.md#which-token-is-returned-without-an-audience)).
+
 ## Error Handling
 
 | Error guard / class | Thrown by | How to detect |
