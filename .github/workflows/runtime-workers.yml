@@ -2,7 +2,7 @@ name: Runtime Compatibility (Cloudflare Workers)
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'feat/SDK-*-embedded-*']
   push:
     branches: [main]
 
