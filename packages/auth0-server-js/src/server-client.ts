@@ -1345,10 +1345,13 @@ export class ServerClient<TStoreOptions = unknown> {
     const state = crypto.randomUUID();
     const scope = ensureOpenIdScope(options.scope ?? this.#options.authorizationParams?.scope);
     // One effective audience, sent in the link and stored in the transaction, so the token is filed under the audience
-    // Auth0 issues it for. A call without a top-level audience falls back to `authParams.audience`.
+    // Auth0 issues it for. A top-level `audience` key is final, also when it is `undefined`, `null` or `''` (no
+    // audience). Without the key, the client's audience is used, and then `authParams.audience`.
     const audience =
-      resolveAudienceOption(options, this.#options.authorizationParams?.audience) ??
-      normalizeAudience(options.authParams?.audience);
+      'audience' in options
+        ? resolveAudienceOption(options, undefined)
+        : (normalizeAudience(this.#options.authorizationParams?.audience) ??
+          normalizeAudience(options.authParams?.audience));
 
     await authClient.passwordless.sendEmail(
       {
