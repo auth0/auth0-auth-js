@@ -21,5 +21,7 @@ export type {
   EmbeddedVerifyPasswordOptions,
   EmbeddedVerifyRecoveryCodeOptions,
   EmbeddedConfirmSignupOptions,
+  EmbeddedConfirmTotpOptions,
+  EmbeddedEnrollPhoneOptions,
   EmbeddedGetTokenOptions,
 } from './types.js';

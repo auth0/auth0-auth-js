@@ -18,6 +18,8 @@ import type {
   EmbeddedChallengePhoneOptions,
   EmbeddedClientOptions,
   EmbeddedConfirmSignupOptions,
+  EmbeddedConfirmTotpOptions,
+  EmbeddedEnrollPhoneOptions,
   EmbeddedGetTokenOptions,
   EmbeddedIdentifyOptions,
   EmbeddedIdentifierType,
@@ -398,6 +400,10 @@ export class EmbeddedClient {
    * A wrong code is not an error: the result is a `next` step with `reason` set to
    * `invalid_code` or `invalid_identifier_or_code`.
    *
+   * It also finishes a phone enrollment (`type` `oob`). To finish a TOTP enrollment, use
+   * {@link EmbeddedClient.confirmTotp}: `type: 'totp'` is only for an authenticator the user already has.
+   * During an enrollment Auth0 rejects it with `invalid_request`, and the `authSession` may then count as used.
+   *
    * @param options - The latest `authSession`, the digits, and `type` (`oob` by default, `totp` for an
    * authenticator app)
    * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
@@ -434,10 +440,15 @@ export class EmbeddedClient {
    * sooner gets the reason `slow_down`. While the user has not answered, the result is a `next`
    * step with `reason: 'authorization_pending'`.
    *
+   * It also finishes a push enrollment: poll it the same way until the user has scanned the `uri` of the
+   * `action:verify:oob:v1` item with the app. If the enrollment expired, the result is a `next` step with
+   * `reason: 'enrollment_expired'` and the enroll items again.
+   *
    * @param options - The latest `authSession`
    * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
    * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request (`access_denied` with reason
-   * `authorization_rejected` when the user denied it, `challenge_expired` when it timed out)
+   * `authorization_rejected` when the user denied it, `challenge_expired` when it timed out; neither applies to a
+   * push enrollment)
    */
   async verifyOob(options: EmbeddedStepOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
     return this.#step(options.authSession, 'action:verify:oob:v1', {}, requestOptions);
@@ -458,8 +469,9 @@ export class EmbeddedClient {
   }
 
   /**
-   * Confirms the user saved the new recovery code that Auth0 issued after a recovery code was
-   * used. Show `newCode` from the `action:confirm:recovery-code:v1` item first.
+   * Confirms the user saved the new recovery code: the one Auth0 issued after a recovery code was used, or the
+   * one {@link EmbeddedClient.enrollRecoveryCode} created. Show `newCode` from the
+   * `action:confirm:recovery-code:v1` item first.
    *
    * @param options - The latest `authSession`
    * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
@@ -467,6 +479,88 @@ export class EmbeddedClient {
    */
   async confirmRecoveryCode(options: EmbeddedStepOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
     return this.#step(options.authSession, 'action:confirm:recovery-code:v1', {}, requestOptions);
+  }
+
+  /**
+   * Starts enrolling an authenticator app (TOTP) as the user's second factor. Offer it for an
+   * `action:enroll:totp:v1` item.
+   *
+   * The next step is `action:confirm:totp:v1` with the `uri` to show as a QR code. Then send the code from the
+   * app with {@link EmbeddedClient.confirmTotp}.
+   *
+   * @param options - The latest `authSession`
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
+   */
+  async enrollTotp(options: EmbeddedStepOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
+    return this.#step(options.authSession, 'action:enroll:totp:v1', {}, requestOptions);
+  }
+
+  /**
+   * Finishes a TOTP enrollment with the code the user typed from the authenticator app.
+   *
+   * A wrong code is not an error: the result is a `next` step with `reason: 'invalid_code'`, and the same
+   * items. After too many wrong codes the flow ends with an `EmbeddedAuthorizeError` (`access_denied`, reason
+   * `too_many_wrong_otp_attempts`).
+   *
+   * @param options - The latest `authSession` and the digits
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
+   */
+  async confirmTotp(options: EmbeddedConfirmTotpOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
+    return this.#step(options.authSession, 'action:confirm:totp:v1', { otp: options.otp }, requestOptions);
+  }
+
+  /**
+   * Starts enrolling a phone as the user's second factor: Auth0 sends a code to it, by text or by voice. Offer
+   * it for an `action:enroll:phone:v1` item, and pick `deliveryMethod` from its `deliveryMethods`.
+   *
+   * The next step is `action:verify:otp:v1`: send the code with {@link EmbeddedClient.verifyOtp}. A number
+   * Auth0 does not accept is not an error: the result is a `next` step with `reason: 'invalid_phone'` and the
+   * enroll items again.
+   *
+   * @param options - The latest `authSession`, the phone number and how to deliver the code
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request, for example `invalid_request` for a
+   * delivery method the item did not offer
+   */
+  async enrollPhone(options: EmbeddedEnrollPhoneOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
+    return this.#step(
+      options.authSession,
+      'action:enroll:phone:v1',
+      { phone: options.phone, delivery_method: options.deliveryMethod },
+      requestOptions
+    );
+  }
+
+  /**
+   * Starts enrolling the user's device for push notifications. Offer it for an `action:enroll:push:v1` item,
+   * with the app to install (`appName`, `appleAppLink`, `googleAppLink`).
+   *
+   * The next step is `action:verify:oob:v1` with the `uri` to show as a QR code. The user scans it with the
+   * app, and you poll {@link EmbeddedClient.verifyOob} until it is done.
+   *
+   * @param options - The latest `authSession`
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
+   */
+  async enrollPush(options: EmbeddedStepOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
+    return this.#step(options.authSession, 'action:enroll:push:v1', {}, requestOptions);
+  }
+
+  /**
+   * Creates the user's recovery code. When one is due, Auth0 offers `action:enroll:recovery-code:v1` alone after
+   * the first enrollment, and it cannot be skipped.
+   *
+   * The next step is `action:confirm:recovery-code:v1` with `newCode`: show it once, and send
+   * {@link EmbeddedClient.confirmRecoveryCode} when the user has saved it.
+   *
+   * @param options - The latest `authSession`
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
+   */
+  async enrollRecoveryCode(options: EmbeddedStepOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
+    return this.#step(options.authSession, 'action:enroll:recovery-code:v1', {}, requestOptions);
   }
 
   /**

@@ -215,6 +215,8 @@ function renderItem(item: NextAction): string {
     case 'action:identify:username:v1':
     case 'action:verify:password:v1':
     case 'action:verify:recovery-code:v1':
+    case 'action:enroll:totp:v1':
+    case 'action:enroll:recovery-code:v1':
       return item.action;
     case 'action:challenge:email:v1':
       return `${item.index} ${item.identifier}`;
@@ -225,9 +227,15 @@ function renderItem(item: NextAction): string {
     case 'action:verify:otp:v1':
       return `${item.channel} ${item.identifier ?? ''}`;
     case 'action:verify:oob:v1':
-      return String(item.pollInMs);
+      return `${item.pollInMs} ${item.uri ?? ''}`;
     case 'action:confirm:recovery-code:v1':
       return item.newCode;
+    case 'action:confirm:totp:v1':
+      return item.uri;
+    case 'action:enroll:phone:v1':
+      return item.deliveryMethods.join(',');
+    case 'action:enroll:push:v1':
+      return `${item.appName ?? ''} ${item.appleAppLink ?? ''} ${item.googleAppLink ?? ''}`;
     case 'action:signup:v1':
       return item.identifiers.map((i) => `${i.type}:${i.required}`).join(',');
     case 'action:signup:confirm:v1':

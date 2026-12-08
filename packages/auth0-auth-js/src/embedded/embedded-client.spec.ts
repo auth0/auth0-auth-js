@@ -280,6 +280,23 @@ describe('steps', () => {
       (c: EmbeddedClient) => c.confirmRecoveryCode({ authSession }),
       { action: 'action:confirm:recovery-code:v1' },
     ],
+    ['enrollTotp', (c: EmbeddedClient) => c.enrollTotp({ authSession }), { action: 'action:enroll:totp:v1' }],
+    [
+      'confirmTotp',
+      (c: EmbeddedClient) => c.confirmTotp({ authSession, otp: '246810' }),
+      { action: 'action:confirm:totp:v1', otp: '246810' },
+    ],
+    [
+      'enrollPhone',
+      (c: EmbeddedClient) => c.enrollPhone({ authSession, phone: '+14155550100', deliveryMethod: 'voice' }),
+      { action: 'action:enroll:phone:v1', phone: '+14155550100', delivery_method: 'voice' },
+    ],
+    ['enrollPush', (c: EmbeddedClient) => c.enrollPush({ authSession }), { action: 'action:enroll:push:v1' }],
+    [
+      'enrollRecoveryCode',
+      (c: EmbeddedClient) => c.enrollRecoveryCode({ authSession }),
+      { action: 'action:enroll:recovery-code:v1' },
+    ],
     ['signup', (c: EmbeddedClient) => c.signup({ authSession }), { action: 'action:signup:v1' }],
     [
       'confirmSignup (with password)',

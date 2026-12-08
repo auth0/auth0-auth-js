@@ -94,6 +94,7 @@ Examples are split by feature. Each file below is self-contained.
   - [Password](./examples/embedded.md#password)
   - [Push approval](./examples/embedded.md#push-approval)
   - [Recovery codes](./examples/embedded.md#recovery-codes)
+  - [Enrollment](./examples/embedded.md#enrollment)
   - [Signup](./examples/embedded.md#signup)
 - [Finishing: exchanging the code](./examples/embedded.md#finishing-exchanging-the-code)
 - [Reasons: when the input was not enough](./examples/embedded.md#reasons-when-the-input-was-not-enough)

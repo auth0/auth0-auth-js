@@ -12,6 +12,7 @@
     - [Password](#password)
     - [Push approval](#push-approval)
     - [Recovery codes](#recovery-codes)
+    - [Enrollment](#enrollment)
     - [Signup](#signup)
 - [Finishing: exchanging the code](#finishing-exchanging-the-code)
 - [Reasons: when the input was not enough](#reasons-when-the-input-was-not-enough)
@@ -95,16 +96,21 @@ const capabilities = EMBEDDED_CAPABILITIES.filter((action) => action !== 'action
 | `action:verify:otp:v1` | A code field. `channel` says where the code went | `verifyOtp({ authSession, otp, type? })` |
 | `action:verify:password:v1` | A password field | `verifyPassword({ authSession, password })` |
 | `action:challenge:push:v1` | A "send a push to `name`" button | `challengePush({ authSession, index })` |
-| `action:verify:oob:v1` | "Waiting for approval", polling every `pollInMs` | `verifyOob({ authSession })` |
+| `action:verify:oob:v1` | "Waiting for approval", polling every `pollInMs`. In a push enrollment, also the QR code of `uri` | `verifyOob({ authSession })` |
 | `action:verify:recovery-code:v1` | A recovery code field | `verifyRecoveryCode({ authSession, code })` |
 | `action:confirm:recovery-code:v1` | The new code `newCode`, with "I saved it" | `confirmRecoveryCode({ authSession })` |
+| `action:enroll:totp:v1` | "Use an authenticator app" | `enrollTotp({ authSession })` |
+| `action:confirm:totp:v1` | The QR code of `uri`, and a code field | `confirmTotp({ authSession, otp })` |
+| `action:enroll:phone:v1` | A phone number field, with `deliveryMethods` | `enrollPhone({ authSession, phone, deliveryMethod })` |
+| `action:enroll:push:v1` | "Use push notifications", with the app to install (`appName`, `appleAppLink`, `googleAppLink`) | `enrollPush({ authSession })` |
+| `action:enroll:recovery-code:v1` | "Create a recovery code" | `enrollRecoveryCode({ authSession })` |
 | `action:signup:v1` | A "Sign up" choice | `signup({ authSession })` |
 | `action:signup:confirm:v1` | A new password field, if `passwordComplexity` is present | `confirmSignup({ authSession, password?, customFields? })` |
 | `unknown` | Nothing. Fall back to a redirect login | n/a |
 
 `index` is the `index` of the item the user picked. It selects which of the user's email addresses, phones or devices to use.
 
-`identifier`, `name`, `newCode` and `rawAction` come from the server. Render them as text, never as markup.
+`identifier`, `name`, `newCode`, `appName` and `rawAction` come from the server. Render them as text, never as markup.
 
 **`unknown`** means the server offered something this SDK does not model, or a known action with a field this SDK could not read (then `rawAction` is a known action name). `NextAction` gets new members over time. A `switch` that ends in a `never` check stops compiling after an upgrade that adds one, so handle it: add the case or fall back to a redirect login.
 
@@ -203,6 +209,51 @@ if (used.status === 'next') {
 
 Auth0 has already replaced the old recovery code when `verifyRecoveryCode()` succeeds. If the new code is lost before the user saved it (the flow is dropped, or the 15 minutes pass), the user has no valid recovery code left. Keep the `newCode` with the flow until `confirmRecoveryCode()`, and do not offer "start over" on that screen.
 
+### Enrollment
+
+When the login requires MFA and the user has no second factor yet, Auth0 can ask the user to enroll one (enrollment must be turned on for your tenant). The `next` list then has one item per factor the user can enroll, and the user picks one:
+
+| Factor | `next` item | Start with | Finish with |
+|--------|-------------|------------|-------------|
+| Authenticator app (TOTP) | `action:enroll:totp:v1` | `enrollTotp()` | `confirmTotp()` for `action:confirm:totp:v1` |
+| Phone (text or voice) | `action:enroll:phone:v1` | `enrollPhone()` | `verifyOtp()` for `action:verify:otp:v1` |
+| Push notifications | `action:enroll:push:v1` | `enrollPush()` | poll `verifyOob()` for `action:verify:oob:v1` |
+
+Auth0 offers a factor only when the tenant has it turned on, your `capabilities` include both its start and its finish action, and the user did not sign in with it (a user who signed in with a phone code is not offered phone). If none is left, the flow ends with `access_denied` and `reason: 'no_eligible_factors'`. To leave enrollment out of your app, remove the three enroll actions from `capabilities`: a user with no second factor then gets `no_eligible_factors`.
+
+```ts
+// Authenticator app
+const totp = await authClient.embedded.enrollTotp({ authSession });
+if (totp.status === 'next') {
+  const item = totp.next.find((i) => i.action === 'action:confirm:totp:v1');
+  if (item?.action === 'action:confirm:totp:v1') {
+    // Draw item.uri as a QR code yourself. For manual entry, the key is its `secret` parameter:
+    // new URL(item.uri).searchParams.get('secret'). Then send the digits from the app (remove spaces first).
+    await authClient.embedded.confirmTotp({ authSession: totp.authSession, otp: '123456' });
+  }
+}
+
+// Phone: pick `deliveryMethod` from the `deliveryMethods` of the item
+const phone = await authClient.embedded.enrollPhone({ authSession, phone: '+14155550100', deliveryMethod: 'text' });
+if (phone.status === 'next') {
+  await authClient.embedded.verifyOtp({ authSession: phone.authSession, otp: '123456' });
+}
+
+// Push: the user installs the app (appName, appleAppLink, googleAppLink of the item) and scans a QR code
+const push = await authClient.embedded.enrollPush({ authSession });
+// In push.next, the action:verify:oob:v1 item has pollInMs and the `uri`: draw it as a QR code yourself. Then
+// call verifyOob() `pollInMs` after each answer, with the latest authSession, as in "Push approval".
+```
+
+- **Finish with the right method.** `confirmTotp()` finishes a TOTP enrollment. `verifyOtp()` with `type: 'totp'` is only for an authenticator the user already has. During an enrollment Auth0 rejects it with an `EmbeddedAuthorizeError` (`invalid_request`), and the `authSession` may then count as used.
+- **The user can start over.** While an enrollment waits, `next` has its finish item first, then the enroll items again. A new `enroll*()` call replaces the enrollment that waits. Pick the screen by `action`, as always.
+- **Reasons.** A wrong code gives `invalid_code`, with the same items. A number Auth0 does not accept gives `invalid_phone`, too many codes sent gives `too_many_requests`, and an expired push enrollment gives `enrollment_expired`: then the list has only the enroll items again. When you send a step while an enrollment waits and the answer has only the enroll items and no `reason`, Auth0 dropped the enrollment: let the user pick a factor again.
+- **Delivery method.** Send only a `deliveryMethod` from the item. Auth0 answers another one with an `EmbeddedAuthorizeError` (`invalid_request`), and the `authSession` may then count as used: the next call fails with `invalid_grant`, and you start again.
+- **Recovery code.** After the first enrollment, Auth0 can ask for a recovery code: the `next` list has only `action:enroll:recovery-code:v1`, and the user cannot skip it. Call `enrollRecoveryCode()`, show the `newCode` of the `action:confirm:recovery-code:v1` step once, then call `confirmRecoveryCode()` when the user saved it. Auth0 sends `newCode` only once: keep it with the flow until then, as in [Recovery codes](#recovery-codes). Auth0 asks for it only when the tenant has recovery codes turned on and your `capabilities` include `action:enroll:recovery-code:v1` and `action:confirm:recovery-code:v1`.
+- **Secrets.** The `uri` of `action:confirm:totp:v1` holds the TOTP key, and the `uri` of `action:verify:oob:v1` in a push enrollment is the enrollment link. Both are credentials. Send them only to this user's page, with `Cache-Control: no-store`. Draw the QR code yourself, on the server or in the page: a QR image service would get the key. Never log them. `appleAppLink` and `googleAppLink` come from your tenant settings; the SDK keeps them only when they are `https://` links.
+
+When the enrollment is done, Auth0 goes on with the login: the next answer is the code, or another step.
+
 ### Signup
 
 Signup is a path the user **chooses**, not something Auth0 offers after a failed sign-in. The first `next` contains `action:signup:v1` only when all of these hold:
@@ -281,12 +332,13 @@ A `next` step can carry a `reason`. These are not errors. Show the screen again 
 | `invalid_code` | A code or recovery code was wrong |
 | `authorization_pending` | The push has not been approved yet. Poll again |
 | `slow_down` | You polled too soon. Wait longer |
+| `enrollment_expired` | The push enrollment expired. The `next` list has the enroll items again: start again |
 | `invalid_identifier_or_password` | The username or password was rejected |
 | `invalid_password`, `password_required`, `password_not_accepted`, `password_leaked` | The signup password was not accepted |
 | `custom_fields_max_size_exceeded` | The signup `customFields` are over a limit |
 | `validation_error` | A pre-user-registration Action rejected the signup input. Show `customErrorMessage` |
 | `invalid_phone`, `too_many_requests` | A phone could not be used. `too_many_requests` here is a `next` step: show the screen again, do not retry in a loop |
-| `unknown_error` | Something unexpected. Try again |
+| `unknown_error` | Something unexpected. Try again (on a push poll: keep polling) |
 
 The server adds values over time. Treat a reason you do not know as a generic "try again". The `EmbeddedReason` type includes a plain `string` for that reason.
 
@@ -315,7 +367,7 @@ try {
 
 | `error` | Usual cause | What to do |
 |---------|-------------|------------|
-| `access_denied` | The user is blocked: too many wrong codes, a denied push, no eligible factor (`no_eligible_factors`), nothing left to offer (`no_next_steps`, usually `capabilities` that are too narrow for the connection), or a post-login or pre-user-registration Action denied the flow | Stop. Show a message, or fall back to a redirect login |
+| `access_denied` | The user is blocked: too many wrong codes, a denied push, no eligible factor (`no_eligible_factors`), too many authenticators (`too_many_authenticators`), nothing left to offer (`no_next_steps`: `capabilities` that are too narrow for the connection, or an unexpected failure such as a text message that could not be sent during an enrollment), or a post-login or pre-user-registration Action denied the flow | Stop. Show a message, or fall back to a redirect login |
 | `access_denied` with status `429` | A tenant-wide rate limit: you are calling too fast | Wait for `Retry-After`, then try again. `isRetryable` is `true` |
 | `invalid_grant` | The `authSession` expired (about 15 minutes after the start), is unknown, or was already used | Start again |
 | `invalid_request` | The call was wrong: an action that is not in the current `next`, a bad field, a connection that is not available | Fix the call. Do not retry as it is |
@@ -336,6 +388,7 @@ The error's message, `cause` and fields never contain the `authSession`, a passw
 ## Security
 
 - **`authSession`, `codeVerifier`, the authorization code, passwords, one-time codes and recovery codes are credentials.** Keep them on the server. Never put them in a URL, a log or an error report, and never send the `authSession` or `codeVerifier` to the browser.
+- **A new recovery code and the `uri` of an enrollment are for this user only.** Show them on this user's page, with `Cache-Control: no-store`. Draw QR codes yourself, never with a QR image service. Never put them in a URL or a log.
 - **Always send the latest `authSession`.** Each call returns a new one. Auth0 can reject a session that was already used (`invalid_grant`). Never resend a step automatically after a failure: start again, or ask the user to try again.
 - **One request at a time per flow.** Two calls with the same `authSession` at once race, and the loser fails. Disable the button while a call is running.
 - **Protect your own step routes against CSRF.** Anyone who can make the user's browser post to your step route can push input into their flow.
