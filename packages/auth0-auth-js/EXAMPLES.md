@@ -82,6 +82,21 @@ Examples are split by feature. Each file below is self-contained.
 - [Exchanging a Credential for Tokens](./examples/passkeys.md#exchanging-a-credential-for-tokens)
 - [Error Handling](./examples/passkeys.md#error-handling)
 
+## [Embedded Authorize](./examples/embedded.md)
+
+- [How it works](./examples/embedded.md#how-it-works)
+- [Before you start](./examples/embedded.md#before-you-start)
+- [Starting a flow](./examples/embedded.md#starting-a-flow)
+- [Showing a step and sending the input](./examples/embedded.md#showing-a-step-and-sending-the-input)
+- [Steps](./examples/embedded.md#steps)
+  - [Identify](./examples/embedded.md#identify)
+  - [Email codes](./examples/embedded.md#email-codes)
+- [Finishing: exchanging the code](./examples/embedded.md#finishing-exchanging-the-code)
+- [Reasons: when the input was not enough](./examples/embedded.md#reasons-when-the-input-was-not-enough)
+- [Error handling](./examples/embedded.md#error-handling)
+- [Security](./examples/embedded.md#security)
+- [Per-request options and full responses](./examples/embedded.md#per-request-options-and-full-responses)
+
 ## [Custom Token Exchange](./examples/custom-token-exchange.md)
 
 - [Basic Exchange](./examples/custom-token-exchange.md#basic-exchange)

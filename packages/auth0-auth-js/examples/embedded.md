@@ -1,0 +1,251 @@
+# Embedded Authorize
+
+[← All examples](../EXAMPLES.md)
+
+- [How it works](#how-it-works)
+- [Before you start](#before-you-start)
+- [Starting a flow](#starting-a-flow)
+- [Showing a step and sending the input](#showing-a-step-and-sending-the-input)
+- [Steps](#steps)
+    - [Identify](#identify)
+    - [Email codes](#email-codes)
+- [Finishing: exchanging the code](#finishing-exchanging-the-code)
+- [Reasons: when the input was not enough](#reasons-when-the-input-was-not-enough)
+- [Error handling](#error-handling)
+- [Security](#security)
+- [Per-request options and full responses](#per-request-options-and-full-responses)
+
+## How it works
+
+Embedded Authorize lets your application show its own sign-in screens while Auth0 decides which steps the user has to take. It uses `POST /e/authorize` instead of a redirect to Universal Login. The SDK exposes it as `authClient.embedded`.
+
+1. You start a flow with `embedded.authorize()`. Auth0 answers with a list of things the user can do (`next`).
+2. You show one of them, collect the input, and send it with the matching method (`identify`, `challengeEmail`, `verifyOtp`, and so on). Auth0 answers with the next list.
+3. When Auth0 has everything it needs, the answer is an authorization code (`status: 'code'`).
+4. You exchange the code for tokens with `embedded.getTokenByCode()`.
+
+`authClient.embedded` is **stateless**. It keeps nothing between calls. You keep two values yourself, on the server:
+
+| Value | Where it comes from | Rule |
+|-------|---------------------|------|
+| `authSession` | Every step returns a new one | Always send the latest one. It is a credential. |
+| `codeVerifier` | Returned once, by `authorize()` | Pass it to `getTokenByCode()` at the end. It is a credential. |
+
+Store both on the server, in something encrypted or server-side only, and delete them when the flow ends.
+
+## Before you start
+
+- **Tenant:** Embedded Authorize must be turned on for your tenant. If it is not, `/e/authorize` answers `404` and the SDK throws an `EmbeddedAuthorizeError` with `error: 'feature_disabled'`.
+- **Application:** a first-party application with Embedded Authorize enabled, OIDC conformant, and not set to require an organization.
+- **Client authentication:** the application must be **confidential**, with a `clientSecret`. (`useMtls` is accepted: the SDK sends no secret and your `customFetch` presents the certificate. Whether `/e/authorize` accepts it on your domain is not verified, so prefer `clientSecret`.) A public client, and a client that only has a `clientAssertionSigningKey` (private key JWT), cannot start a flow with this SDK: `authorize()` throws `MissingClientAuthError` or `NotSupportedError` before it sends anything.
+- **Connection:** a database connection enabled for the application, with the sign-in method your first step needs (an email one-time code).
+- **Steps that depend on your tenant:** some steps are offered only when your tenant has them turned on. Pass every action your screens can show as `capabilities`. Auth0 never offers an action that is not in that list.
+
+```ts
+import { AuthClient } from '@auth0/auth0-auth-js';
+
+const authClient = new AuthClient({
+  domain: '<AUTH0_DOMAIN>',
+  clientId: '<AUTH0_CLIENT_ID>',
+  clientSecret: '<AUTH0_CLIENT_SECRET>',
+});
+```
+
+## Starting a flow
+
+```ts
+import { EMBEDDED_CAPABILITIES } from '@auth0/auth0-auth-js';
+
+const step = await authClient.embedded.authorize({
+  connection: 'Username-Password-Authentication',
+  capabilities: EMBEDDED_CAPABILITIES, // or the subset your screens can show
+  scope: 'openid profile email',
+  audience: 'https://api.example.com', // optional
+});
+
+// step.status       'next'
+// step.authSession  keep: send it with the next call
+// step.next         what the user can do now
+// step.codeVerifier keep: needed at the very end
+```
+
+`authorize()` creates the PKCE pair for you. The challenge is always `S256`, and the verifier is returned to you once. The SDK never sends the verifier anywhere except the final token request.
+
+`scope` must contain `openid` if you want an ID token. The server does not add it for you.
+
+`EMBEDDED_CAPABILITIES` is a frozen list of every action this SDK can send. Remove the ones your screens cannot show.
+
+## Showing a step and sending the input
+
+`step.next` is a list of `NextAction` items. **Pick the screen by `action`, never by the position in the list.** Show the item you support, and check for `unknown` last.
+
+| `action` | Show | Send with |
+|----------|------|-----------|
+| `action:identify:email:v1` | A field for the email address | `identify({ authSession, identifier, type })` |
+| `action:challenge:email:v1` | A "send me a code" button for `identifier` (masked) | `challengeEmail({ authSession, index })` |
+| `action:verify:otp:v1` | A code field. `channel` says where the code went | `verifyOtp({ authSession, otp })` |
+| `unknown` | Nothing. Fall back to a redirect login | n/a |
+
+`index` is the `index` of the item the user picked. It selects which of the user's email addresses to use.
+
+`identifier` and `rawAction` come from the server. Render them as text, never as markup.
+
+**`unknown`** means the server offered something this SDK does not model, or a known action with a field this SDK could not read (then `rawAction` is a known action name). `NextAction` gets new members over time. A `switch` that ends in a `never` check stops compiling after an upgrade that adds one, so handle it: add the case or fall back to a redirect login.
+
+`capabilities` and `next` must fit together. Auth0 offers an identify action only when you declared every action one of its sign-in methods needs, for example `identify`, `challenge` and `verify` for a code. Declare the whole set for each method your screens support. If no action is left, the start fails with `access_denied` and `reason: 'no_next_steps'`.
+
+Every method returns an `EmbeddedStep`:
+
+```ts
+const next = await authClient.embedded.identify({
+  authSession: step.authSession,
+  identifier: 'jane@example.com',
+  type: 'email',
+});
+
+if (next.status === 'next') {
+  // Show next.next. Send next.authSession with the following call.
+  // next.reason is set when the previous input was not enough (see "Reasons").
+} else {
+  // next.status === 'code': the flow is finished. See "Finishing".
+}
+```
+
+Each call returns a **new** `authSession`. Always send the latest one.
+
+## Steps
+
+### Identify
+
+Send what the user typed, and say what it is. `type` must match an `identify` item in the current `next`.
+
+```ts
+await authClient.embedded.identify({ authSession, identifier: 'jane@example.com', type: 'email' });
+```
+
+If `type` is not `'email'`, `identify()` throws a `TypeError` and sends nothing.
+
+Auth0 does not say whether the identifier belongs to a user. A wrong identifier and a wrong code look the same, on purpose. Do not try to tell them apart in your screens.
+
+### Email codes
+
+```ts
+// 1. The user picks "send me a code". `index` comes from the next item.
+const sent = await authClient.embedded.challengeEmail({ authSession, index: 0 });
+
+// 2. The user types the code (digits only). Send the authSession the challenge returned.
+if (sent.status === 'next') {
+  await authClient.embedded.verifyOtp({ authSession: sent.authSession, otp: '123456' });
+}
+```
+
+A wrong code is **not** an error. You get a `next` step with a `reason` (`invalid_identifier_or_code` or `invalid_code`, see [Reasons](#reasons-when-the-input-was-not-enough)). Show the same screen with a message. After too many wrong codes the flow ends with an `EmbeddedAuthorizeError` (`access_denied`, reason `too_many_wrong_otp_attempts`).
+
+A code can fail to arrive without any sign. Offer a "send again" button that calls `challengeEmail` again.
+
+## Finishing: exchanging the code
+
+```ts
+if (next.status === 'code') {
+  const tokens = await authClient.embedded.getTokenByCode({
+    code: next.code,
+    codeVerifier, // from authorize()
+  });
+
+  tokens.accessToken;
+  tokens.idToken;
+  tokens.refreshToken; // when you asked for offline_access
+  tokens.claims; // the ID token claims
+}
+```
+
+- Call it **right away**. The code can be used once and expires quickly.
+- It sends `code` and `code_verifier`, with the client's normal authentication. It sends no `redirect_uri`, because there is no redirect.
+- The ID token's issuer, audience and expiry are validated like in the other token methods. There is no `nonce` check, because this flow sends none.
+- If it fails, the flow is over. Start again with `authorize()`.
+
+A failed exchange throws a `TokenByCodeError`, like `getTokenByCode()` on `AuthClient`.
+
+## Reasons: when the input was not enough
+
+A `next` step can carry a `reason`. These are not errors. Show the screen again with a message.
+
+| `reason` | Meaning |
+|----------|---------|
+| `invalid_identifier_or_code` | The identifier or code was rejected (on purpose, the same for a wrong code and an unknown user) |
+| `invalid_code` | A code was wrong |
+| `unknown_error` | Something unexpected. Try again |
+
+The server adds values over time. Treat a reason you do not know as a generic "try again". The `EmbeddedReason` type includes a plain `string` for that reason.
+
+## Error handling
+
+Everything that stops the flow is an `EmbeddedAuthorizeError`.
+
+```ts
+import { EmbeddedAuthorizeError } from '@auth0/auth0-auth-js';
+
+try {
+  await authClient.embedded.verifyOtp({ authSession, otp });
+} catch (e) {
+  if (e instanceof EmbeddedAuthorizeError) {
+    e.error; // 'access_denied', 'invalid_request', 'invalid_grant', ...
+    e.reason; // 'too_many_wrong_otp_attempts', 'no_eligible_factors', ...
+    e.statusCode;
+    e.headers; // Set-Cookie removed. Read Retry-After here
+    e.isRetryable; // true for 5xx, a tenant-wide 429 and network failures
+    e.customErrorCode; // set when a post-login Action denied the login
+    e.customErrorMessage;
+  }
+  throw e;
+}
+```
+
+| `error` | Usual cause | What to do |
+|---------|-------------|------------|
+| `access_denied` | The user is blocked: too many wrong codes, no eligible factor (`no_eligible_factors`), nothing left to offer (`no_next_steps`, usually `capabilities` that are too narrow for the connection), or a post-login Action denied the login | Stop. Show a message, or fall back to a redirect login |
+| `access_denied` with status `429` | A tenant-wide rate limit: you are calling too fast | Wait for `Retry-After`, then try again. `isRetryable` is `true` |
+| `invalid_grant` | The `authSession` expired (about 15 minutes after the start), is unknown, or was already used | Start again |
+| `invalid_request` | The call was wrong: an action that is not in the current `next`, a bad field, a connection that is not available | Fix the call. Do not retry as it is |
+| `unauthorized_client` | The application is not enabled for Embedded Authorize, or is not first-party | Fix the configuration |
+| `invalid_client` | Wrong client ID or secret | Fix the configuration |
+| `too_many_requests` | Attack protection blocked this user or IP. `reason` says which limit | Tell the user to wait and do not retry in a loop. `isRetryable` is `false` |
+| `feature_disabled` | The tenant does not have Embedded Authorize turned on | Fix the configuration |
+| `server_error` | An Auth0 server error | `isRetryable` is `true` |
+| `network_error` | The request did not complete. `reason` is a short code such as `ENOTFOUND` when the runtime gives one | `isRetryable` is `true`, except for `ERR_INVALID_URL` (check `domain`). If the response was cut off, Auth0 may have processed the call: the next call can fail with `invalid_grant`, then start again |
+| `invalid_response` | Auth0 answered with something the SDK cannot read | Start again. Report it if it repeats |
+
+`reason` values are machine-readable, but Auth0 may add values and some are free text. Do not treat the list as closed.
+
+An `AbortError` or `TimeoutError` from your own `signal` on a step (every method except `getTokenByCode()`) is **not** wrapped. It reaches you as it is. `getTokenByCode()` works like the other token methods of the SDK: every failure, an abort too, is a `TokenByCodeError`.
+
+The error's message, `cause` and fields never contain the `authSession`, a password, a code or the client secret. `error`, `reason`, `customErrorCode` and `customErrorMessage` are text the server sent: show them as text. The message has control characters removed and a length cap.
+
+## Security
+
+- **`authSession`, `codeVerifier`, the authorization code and one-time codes are credentials.** Keep them on the server. Never put them in a URL, a log or an error report, and never send the `authSession` or `codeVerifier` to the browser.
+- **Always send the latest `authSession`.** Each call returns a new one. Auth0 can reject a session that was already used (`invalid_grant`). Never resend a step automatically after a failure: start again, or ask the user to try again.
+- **One request at a time per flow.** Two calls with the same `authSession` at once race, and the loser fails. Disable the button while a call is running.
+- **Protect your own step routes against CSRF.** Anyone who can make the user's browser post to your step route can push input into their flow.
+- **Rate limits use your server's IP.** Auth0 sees the address of the server that calls `/e/authorize`, not the user's. IP-based limits therefore count all your users together, and one abusive user can lock out the others. Plan for `too_many_requests`, and tell your Auth0 contact if this matters to you.
+- **No Auth0 session in the browser.** The login runs from your server, and nothing here passes Auth0's cookies to the browser, so the user has no single sign-on session at Auth0 after it. An application that uses a redirect login will ask them to sign in again.
+- **PKCE is always on.** The SDK creates the verifier, sends an `S256` challenge, and sends the verifier only in the final token request.
+
+## Per-request options and full responses
+
+Every method takes `RequestOptions` as its last argument: `signal`, `headers` and `customFetch`. See [HTTP Requests and Responses](./http-requests-and-responses.md).
+
+```ts
+const controller = new AbortController();
+await authClient.embedded.verifyOtp({ authSession, otp }, { signal: controller.signal });
+```
+
+`getTokenByCode()` also accepts `fullResponse: true`, which returns `{ data, response }`:
+
+```ts
+const { data: tokens, response } = await authClient.embedded.getTokenByCode({
+  code,
+  codeVerifier,
+  fullResponse: true,
+});
+```

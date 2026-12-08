@@ -1,0 +1,20 @@
+export { EmbeddedClient } from './embedded-client.js';
+export { EmbeddedAuthorizeError } from './errors.js';
+export type { EmbeddedAuthorizeErrorDetails } from './errors.js';
+export { EMBEDDED_CAPABILITIES } from './types.js';
+export type {
+  EmbeddedCapability,
+  EmbeddedIdentifierType,
+  EmbeddedReason,
+  NextAction,
+  EmbeddedNextStep,
+  EmbeddedCodeStep,
+  EmbeddedStep,
+  EmbeddedStartStep,
+  EmbeddedAuthorizeOptions,
+  EmbeddedStepOptions,
+  EmbeddedIdentifyOptions,
+  EmbeddedChallengeOptions,
+  EmbeddedVerifyOtpOptions,
+  EmbeddedGetTokenOptions,
+} from './types.js';

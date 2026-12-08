@@ -4,8 +4,8 @@
 
 | Doc | Covers | Exists |
 |-----|--------|--------|
-| `README.md` | Install, client setup, authorization/logout URLs, token exchange, ROPG, MFA, passkeys, DB connections, passwordless | ✅ |
-| `EXAMPLES.md` | Configuration, auth URLs, tokens, logout, userinfo, passwordless, MFA, passkeys, custom token exchange, DB connections, HTTP req/resp | ✅ |
+| `README.md` | Install, client setup, authorization/logout URLs, token exchange, ROPG, MFA, passkeys, DB connections, passwordless, Embedded Authorize | ✅ |
+| `EXAMPLES.md` | Configuration, auth URLs, tokens, logout, userinfo, passwordless, MFA, passkeys, custom token exchange, DB connections, Embedded Authorize, HTTP req/resp | ✅ |
 | `examples/` | Markdown usage docs linked from `EXAMPLES.md` (not runnable `.ts` apps) | ✅ |
 
 ## When you change code, update these docs
