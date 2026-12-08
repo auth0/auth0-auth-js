@@ -2571,6 +2571,8 @@ const tokenSet = await serverClient.getAccessToken({ audience: 'https://api.exam
 > [!WARNING]
 > If the hook throws, the error reaches the caller and nothing is saved. With refresh token rotation, Auth0 has already issued a new refresh token at that point, and it is lost. The next refresh uses the old refresh token, which Auth0 can reject, so the user may have to log in again. Avoid throwing from this hook unless you also end the session.
 
+The hook can be async. If the session changes while it runs, for example a logout or a login in another tab, or another refresh that rotated the refresh token, the SDK does not save the state the hook returned, so the logout is not undone and the newer session is not replaced. `getAccessToken` still returns the new token.
+
 
 ### Passing `StoreOptions`
 

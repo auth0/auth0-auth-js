@@ -106,7 +106,7 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    *   see {@link CompleteLoginOptions}.
    * @returns The tokens returned by Auth0 after successful verification
    * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code)
-   * Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    */
   async verify(
     options: ServerMfaVerifyOptions,

@@ -9933,6 +9933,44 @@ describe('requestSessionTransferToken - beforeSessionSaved on the actor refresh'
     );
   });
 
+  test.each([
+    ['a logout', () => undefined],
+    [
+      'a login of another user',
+      async () => sessionStateWith(await generateToken(domain, 'agent_456', '<client_id>'), '<refresh_token_other>'),
+    ],
+    [
+      'another refresh that rotated the refresh token',
+      async () =>
+        sessionStateWith(
+          await generateToken(domain, 'agent_123', '<client_id>', undefined, undefined, '-1h'),
+          '<refresh_token_other_tab>'
+        ),
+    ],
+  ])(
+    '%s while the hook runs: the hook state is not saved, and the refreshed ID token is the actor',
+    async (_, written) => {
+      const stateStore = await expiredSession();
+      const freshIdToken = await generateToken(domain, 'agent_123', '<client_id>');
+      vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(
+        new TokenResponse('<at>', Date.now() / 1000 + 3600, freshIdToken, '<new_refresh_token>')
+      );
+      const exchangeSpy = vi.spyOn(AuthClient.prototype, 'exchangeToken');
+      const writtenSession = await written();
+      const beforeSessionSaved = vi.fn(async (stateData: StateData) => {
+        // Another request (another tab) writes the session while the hook runs.
+        stateStore.get.mockResolvedValue(writtenSession);
+        return stateData;
+      });
+
+      await createClient(stateStore).requestSessionTransferToken({ ...sttOptions, beforeSessionSaved });
+
+      expect(beforeSessionSaved).toHaveBeenCalledOnce();
+      expect(stateStore.set).not.toHaveBeenCalled();
+      expect(exchangeSpy).toHaveBeenCalledWith(expect.objectContaining({ actorToken: freshIdToken }), undefined);
+    }
+  );
+
   test('a throwing beforeSessionSaved saves nothing and requests no STT', async () => {
     const stateStore = await expiredSession();
     vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(
@@ -15847,8 +15885,12 @@ describe('completeInteractiveLogin - anonymousSessionLinked', () => {
   const callbackUrl = () => new URL(`https://${domain}?code=123`);
   const sha256Hex = (value: string) => createHash('sha256').update(value).digest('hex');
 
-  const seedAnonymousSession = (store: AnonymousStore, sessionToken = '<anon_session_token>') =>
-    store.set(anonymousSessionIdentifier, {
+  const seedAnonymousSession = (
+    store: AnonymousStore,
+    sessionToken = '<anon_session_token>',
+    identifier = anonymousSessionIdentifier
+  ) =>
+    store.set(identifier, {
       sessionToken,
       sub: 'anon@2f1c1b7e',
       createdAt: Math.floor(Date.now() / 1000),
@@ -15863,7 +15905,9 @@ describe('completeInteractiveLogin - anonymousSessionLinked', () => {
       )
     );
 
-  const setup = (options: { anonymousStore?: AnonymousStore; enterpriseConnect?: true } = {}) => {
+  const setup = (
+    options: { anonymousStore?: AnonymousStore; enterpriseConnect?: true; anonymousSessionIdentifier?: string } = {}
+  ) => {
     const transactionStore = new DefaultTransactionStore({ secret: '<secret>' });
     const transactionStoreSet = vi.spyOn(transactionStore, 'set');
     const serverClient = new ServerClient({
@@ -15875,6 +15919,7 @@ describe('completeInteractiveLogin - anonymousSessionLinked', () => {
         ? { enterpriseConnect: true }
         : { stateStore: new DefaultStateStore({ secret: '<secret>' }) }),
       ...(options.anonymousStore && { anonymousStore: options.anonymousStore }),
+      ...(options.anonymousSessionIdentifier && { anonymousSessionIdentifier: options.anonymousSessionIdentifier }),
     });
     return { serverClient, savedTransaction: () => transactionStoreSet.mock.calls[0]![1] };
   };
@@ -15958,6 +16003,20 @@ describe('completeInteractiveLogin - anonymousSessionLinked', () => {
     expect(anonymousSubInHook).toBe('anon@2f1c1b7e');
     expect(result.anonymousSessionLinked).toBe(true);
     expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('reads the anonymous session under a custom anonymousSessionIdentifier', async () => {
+    mockTicket();
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    // Only the custom identifier holds a session: a check that reads the default one finds nothing and reports false.
+    await seedAnonymousSession(anonymousStore, '<anon_session_token>', 'custom_anon');
+    const { serverClient } = setup({ anonymousStore, anonymousSessionIdentifier: 'custom_anon' });
+
+    await serverClient.startInteractiveLogin(loginOptions);
+    const result = await serverClient.completeInteractiveLogin(callbackUrl());
+
+    expect(result.anonymousSessionLinked).toBe(true);
+    expect(await anonymousStore.get('custom_anon')).toBeUndefined();
   });
 
   test.each([
@@ -16598,6 +16657,73 @@ describe('getAccessToken - beforeSessionSaved', () => {
 
       expect(beforeSessionSaved).toHaveBeenCalledOnce();
       expect(result.response).toBe(response);
+    });
+
+    describe('the session changes while the hook runs', () => {
+      const otherSession = (overrides: Partial<StateData>): StateData => ({
+        ...session([cachedTokenSet(3600)]),
+        ...overrides,
+      });
+
+      test.each([
+        ['a logout', undefined],
+        [
+          'a login of another user',
+          otherSession({
+            user: { sub: 'user_456', iss: `https://${domain}/` },
+            idToken: '<id_token_other_user>',
+            refreshToken: '<refresh_token_other_user>',
+          }),
+        ],
+        ['a login of the same user without a refresh token', otherSession({ idToken: '<id_token_new_login>' })],
+        ['another refresh that rotated the refresh token', otherSession({ refreshToken: '<refresh_token_other_tab>' })],
+      ])('%s: the state the hook returned is not saved, and the token is returned', async (_, written) => {
+        vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(
+          refreshResponse({ refreshToken: '<refresh_token_rotated>' })
+        );
+        const { serverClient, stateStore, saved } = setup({ stored: session([cachedTokenSet(-10)]) });
+        const beforeSessionSaved = vi.fn(async (stateData: StateData) => {
+          // Another request (another tab) writes the session while the hook runs.
+          await stateStore.set('__a0_session', written as StateData);
+          return stateData;
+        });
+
+        const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data' }, {}, undefined, {
+          beforeSessionSaved,
+        });
+
+        expect(tokenSet.accessToken).toBe('<access_token_refreshed>');
+        // Only the other request's write: the refresh did not save over it.
+        expect(stateStore.set).toHaveBeenCalledOnce();
+        expect(saved()).toBe(written);
+      });
+
+      test('an unchanged session is saved as the hook returned it', async () => {
+        vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse());
+        const { serverClient, saved } = setup({ stored: session([cachedTokenSet(-10)]) });
+
+        await serverClient.getAccessToken({ audience, scope: 'read:data' }, {}, undefined, {
+          beforeSessionSaved: async (stateData) => ({
+            ...stateData,
+            user: { ...stateData.user!, department: 'support' },
+          }),
+        });
+
+        expect(saved()!.user!.department).toBe('support');
+      });
+
+      test('without a hook, the session is not read again', async () => {
+        vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse());
+        const withHook = setup({ stored: session([cachedTokenSet(-10)]) });
+        const withoutHook = setup({ stored: session([cachedTokenSet(-10)]) });
+
+        await withHook.serverClient.getAccessToken({ audience, scope: 'read:data' }, {}, undefined, {
+          beforeSessionSaved: (stateData) => stateData,
+        });
+        await withoutHook.serverClient.getAccessToken({ audience, scope: 'read:data' });
+
+        expect(withHook.stateStore.get.mock.calls.length).toBe(withoutHook.stateStore.get.mock.calls.length + 1);
+      });
     });
   });
 });
