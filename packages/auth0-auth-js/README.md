@@ -420,7 +420,7 @@ let result = await authClient.embedded.identify({
   identifier: 'user@example.com',
   type: 'email',
 });
-// ...challengeEmail(), verifyOtp(), verifyPassword(), and so on, following `result.next`
+// ...challengeEmail(), verifyOtp(), verifyPassword(), verifyPasskey(), and so on, following `result.next`
 
 // 3. When the flow is finished, Auth0 returns a code. Exchange it right away.
 if (result.status === 'code') {

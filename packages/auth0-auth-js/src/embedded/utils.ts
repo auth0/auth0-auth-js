@@ -14,6 +14,39 @@ function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
+function isNonNegativeIntegerOrUndefined(value: unknown): value is number | undefined {
+  return value === undefined || isNonNegativeInteger(value);
+}
+
+function parsePasskey(raw: JsonObject): NextAction | undefined {
+  const options = raw.authn_params_public_key;
+  if (!isObject(options) || !isString(options.challenge) || !isString(options.rpId)) return undefined;
+  if (!isNonNegativeIntegerOrUndefined(options.timeout)) return undefined;
+  if (options.userVerification !== undefined && !isString(options.userVerification)) return undefined;
+  if (options.hints !== undefined && !Array.isArray(options.hints)) return undefined;
+  // Each descriptor needs the `id` and `type` WebAuthn requires. One bad descriptor makes the whole item unknown:
+  // dropping it would widen the credentials the browser may use.
+  if (
+    options.allowCredentials !== undefined &&
+    (!Array.isArray(options.allowCredentials) ||
+      !options.allowCredentials.every((c) => isObject(c) && isString(c.id) && isString(c.type)))
+  ) {
+    return undefined;
+  }
+
+  return {
+    action: 'action:verify:passkey:v1',
+    authnParamsPublicKey: {
+      challenge: options.challenge,
+      rpId: options.rpId,
+      ...(options.timeout !== undefined && { timeout: options.timeout }),
+      ...(options.userVerification !== undefined && { userVerification: options.userVerification }),
+      ...(options.hints !== undefined && { hints: options.hints.filter(isString) }),
+      ...(options.allowCredentials !== undefined && { allowCredentials: options.allowCredentials as JsonObject[] }),
+    },
+  };
+}
+
 const DELIVERY_METHODS: ReadonlySet<string> = new Set<EmbeddedDeliveryMethod>(['text', 'voice']);
 const OTP_CHANNELS: ReadonlySet<string> = new Set(['email', 'sms', 'voice', 'totp']);
 
@@ -192,6 +225,7 @@ const ACTION_PARSERS: ReadonlyMap<string, ActionParser> = new Map<string, Action
   ],
   ['action:enroll:push:v1', parseEnrollPush],
   ['action:enroll:recovery-code:v1', bare('action:enroll:recovery-code:v1')],
+  ['action:verify:passkey:v1', parsePasskey],
   ['action:signup:v1', parseSignup],
   ['action:signup:confirm:v1', parseSignupConfirm],
 ]);

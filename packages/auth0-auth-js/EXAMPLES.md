@@ -92,6 +92,7 @@ Examples are split by feature. Each file below is self-contained.
   - [Identify](./examples/embedded.md#identify)
   - [Email and phone codes](./examples/embedded.md#email-and-phone-codes)
   - [Password](./examples/embedded.md#password)
+  - [Passkey](./examples/embedded.md#passkey)
   - [Push approval](./examples/embedded.md#push-approval)
   - [Recovery codes](./examples/embedded.md#recovery-codes)
   - [Enrollment](./examples/embedded.md#enrollment)

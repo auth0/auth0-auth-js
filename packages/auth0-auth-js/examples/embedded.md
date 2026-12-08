@@ -10,6 +10,7 @@
     - [Identify](#identify)
     - [Email and phone codes](#email-and-phone-codes)
     - [Password](#password)
+    - [Passkey](#passkey)
     - [Push approval](#push-approval)
     - [Recovery codes](#recovery-codes)
     - [Enrollment](#enrollment)
@@ -95,6 +96,7 @@ const capabilities = EMBEDDED_CAPABILITIES.filter((action) => action !== 'action
 | `action:challenge:phone:v1` | The same, with `deliveryMethods` (`text`, `voice`) | `challengePhone({ authSession, index, deliveryMethod })` |
 | `action:verify:otp:v1` | A code field. `channel` says where the code went | `verifyOtp({ authSession, otp, type? })` |
 | `action:verify:password:v1` | A password field | `verifyPassword({ authSession, password })` |
+| `action:verify:passkey:v1` | A "Sign in with a passkey" button. `authnParamsPublicKey` goes to the browser | `verifyPasskey({ authSession, credential })` |
 | `action:challenge:push:v1` | A "send a push to `name`" button | `challengePush({ authSession, index })` |
 | `action:verify:oob:v1` | "Waiting for approval", polling every `pollInMs`. In a push enrollment, also the QR code of `uri` | `verifyOob({ authSession })` |
 | `action:verify:recovery-code:v1` | A recovery code field | `verifyRecoveryCode({ authSession, code })` |
@@ -177,6 +179,47 @@ await authClient.embedded.verifyPassword({ authSession, password });
 ```
 
 A wrong password gives `reason: 'invalid_identifier_or_password'`. Do not log or store the password.
+
+### Passkey
+
+A flow can start with a passkey: the first `next` has an `action:verify:passkey:v1` item next to the identify items, and the user needs no identifier. Auth0 offers it only when all of these hold:
+
+- your `capabilities` include `action:verify:passkey:v1`;
+- the connection has passkeys turned on for login;
+- the request is for one of the tenant's **custom domains**: the passkey is tied to the domain it was created for (`rpId`), and Auth0 leaves the item out when there is none.
+
+**Where the page runs.** The page that calls `navigator.credentials.get()` must be served over HTTPS from the host in `rpId` or from a subdomain of it: this is a browser rule, and a page on `app.example.com` cannot use `rpId: 'login.example.com'`. Auth0 also checks the origin that the authenticator signed. By default it accepts the custom domain and its relying party identifier, so an embedded login with a passkey belongs on a page of that domain.
+
+The browser does the passkey step, so your server and your page share it:
+
+```ts
+// 1. On your server: send the options of the item to the page. `authSession` stays on the server.
+const item = start.next.find((next) => next.action === 'action:verify:passkey:v1');
+// ...respond with item.authnParamsPublicKey
+
+// 2. In the page: decode the binary fields, ask the authenticator, and send the result as JSON.
+const bytes = (base64url: string) =>
+  Uint8Array.from(atob(base64url.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0));
+
+const options = authnParamsPublicKey; // from your server
+const credential = (await navigator.credentials.get({
+  publicKey: {
+    challenge: bytes(options.challenge),
+    rpId: options.rpId,
+    timeout: options.timeout,
+    userVerification: options.userVerification as UserVerificationRequirement,
+    allowCredentials: options.allowCredentials?.map((entry) => ({ ...entry, id: bytes(String(entry.id)) })),
+  } as PublicKeyCredentialRequestOptions,
+})) as PublicKeyCredential;
+await fetch('/login/passkey', { method: 'POST', body: JSON.stringify(credential.toJSON()) });
+
+// 3. On your server: send the credential with the latest `authSession`.
+const step = await authClient.embedded.verifyPasskey({ authSession, credential: postedCredential }); // the JSON your page sent in step 2
+```
+
+Send the result of `credential.toJSON()`. The `PublicKeyCredential` itself cannot be sent as JSON: its binary fields are `ArrayBuffer`s. In a browser that has no `toJSON()`, encode them with the [base64url helper](./passkeys.md#exchanging-a-credential-for-tokens). `verifyPasskey()` throws a `TypeError` before it sends anything when the credential is not that JSON (a binary field is missing or is not text). It sends only the fields Auth0 accepts, because the server's schema is closed, so a field that a browser or library adds is dropped. Auth0 requires the `userHandle` of the response: a passkey that is not discoverable has none, and the step fails with `invalid_request`.
+
+A passkey that cannot be verified is not an error: you get a `next` step with `reason: 'invalid_passkey'`, and its list has **only** a new `action:verify:passkey:v1` item with a fresh `challenge`. Use that challenge for the next try. After it there is no identify item on this `authSession`: to offer a password or a code instead, start a new flow. If the user cancels the browser prompt, nothing was sent, and the items of the first step are still valid until the `authSession` expires (15 minutes after the start).
 
 ### Push approval
 
@@ -334,6 +377,7 @@ A `next` step can carry a `reason`. These are not errors. Show the screen again 
 | `slow_down` | You polled too soon. Wait longer |
 | `enrollment_expired` | The push enrollment expired. The `next` list has the enroll items again: start again |
 | `invalid_identifier_or_password` | The username or password was rejected |
+| `invalid_passkey` | The passkey could not be verified. The `next` list has only a new passkey item, with a fresh `challenge` |
 | `invalid_password`, `password_required`, `password_not_accepted`, `password_leaked` | The signup password was not accepted |
 | `custom_fields_max_size_exceeded` | The signup `customFields` are over a limit |
 | `validation_error` | A pre-user-registration Action rejected the signup input. Show `customErrorMessage` |

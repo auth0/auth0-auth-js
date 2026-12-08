@@ -28,10 +28,11 @@ import type {
   EmbeddedStep,
   EmbeddedStepOptions,
   EmbeddedVerifyOtpOptions,
+  EmbeddedVerifyPasskeyOptions,
   EmbeddedVerifyPasswordOptions,
   EmbeddedVerifyRecoveryCodeOptions,
 } from './types.js';
-import type { GrantRequestFn } from '../passkey/types.js';
+import type { GrantRequestFn, PasskeyCredentialResponse } from '../passkey/types.js';
 import { parseAuthorizationCode, parseErrorBody, parseInsufficientAuthorization, parseJson } from './utils.js';
 
 /** Grant type for the token request that finishes an embedded flow. */
@@ -50,6 +51,46 @@ const IDENTIFY_ACTIONS: ReadonlyMap<EmbeddedIdentifierType, string> = new Map([
 function isAbort(e: unknown): boolean {
   const name = typeof e === 'object' && e !== null ? (e as { name?: unknown }).name : undefined;
   return name === 'AbortError' || name === 'TimeoutError';
+}
+
+/**
+ * Builds the `authn_response` of a passkey login from the credential the browser returned. The server's
+ * schema is closed, so only the fields it knows are sent. A credential that is not the JSON of a
+ * `PublicKeyCredential` (for example the object itself, whose binary fields are `ArrayBuffer`s) is refused
+ * before anything is sent. `authenticatorAttachment` and `userHandle` go only when they are text: a `null` or
+ * an empty value is left out, because the schema would reject it, and `userHandle` is checked by Auth0.
+ */
+function toAuthnResponse(credential: PasskeyCredentialResponse): Record<string, unknown> {
+  const response: Partial<PasskeyCredentialResponse['response']> | undefined = credential?.response;
+  const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+
+  if (
+    !isText(credential?.id) ||
+    !isText(credential.rawId) ||
+    !isText(credential.type) ||
+    !isText(response?.clientDataJSON) ||
+    !isText(response.authenticatorData) ||
+    !isText(response.signature)
+  ) {
+    throw new TypeError(
+      "verifyPasskey: 'credential' must be the JSON of the credential, the result of `credential.toJSON()`, with " +
+        'base64url text for every binary field.'
+    );
+  }
+
+  return {
+    id: credential.id,
+    rawId: credential.rawId,
+    type: credential.type,
+    ...(isText(credential.authenticatorAttachment) && { authenticatorAttachment: credential.authenticatorAttachment }),
+    ...(credential.clientExtensionResults !== undefined && { clientExtensionResults: credential.clientExtensionResults }),
+    response: {
+      clientDataJSON: response.clientDataJSON,
+      authenticatorData: response.authenticatorData,
+      signature: response.signature,
+      ...(isText(response.userHandle) && { userHandle: response.userHandle }),
+    },
+  };
 }
 
 const MACHINE_TOKEN = /^[A-Za-z][A-Za-z0-9_]{1,63}$/;
@@ -433,6 +474,33 @@ export class EmbeddedClient {
     requestOptions?: RequestOptions
   ): Promise<EmbeddedStep> {
     return this.#step(options.authSession, 'action:verify:password:v1', { password: options.password }, requestOptions);
+  }
+
+  /**
+   * Sends the passkey assertion the browser made, to sign the user in with a passkey.
+   *
+   * Call it for an `action:verify:passkey:v1` item: pass its `authnParamsPublicKey` to
+   * `navigator.credentials.get({ publicKey })` in the browser (decode `challenge`, and the `id` of each
+   * `allowCredentials` entry, from base64url to bytes first; the guide `examples/embedded.md` shows both), and send
+   * `credential.toJSON()` here. Auth0 offers the item only in the first step of a flow, and only on a custom
+   * domain, so a flow can start with a passkey and no identifier.
+   *
+   * A passkey that cannot be verified is not an error: the result is a `next` step with
+   * `reason: 'invalid_passkey'`. Its `next` list has only a new `action:verify:passkey:v1` item, with a fresh
+   * `challenge`: use that one for the next try.
+   *
+   * @param options - The latest `authSession` and the credential from the browser
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {TypeError} When `credential` is not the JSON of a credential. Nothing is sent.
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
+   */
+  async verifyPasskey(options: EmbeddedVerifyPasskeyOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
+    return this.#step(
+      options.authSession,
+      'action:verify:passkey:v1',
+      { authn_response: toAuthnResponse(options.credential) },
+      requestOptions
+    );
   }
 
   /**
