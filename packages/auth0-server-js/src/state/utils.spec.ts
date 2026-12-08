@@ -3,7 +3,6 @@ import { TokenResponse } from '@auth0/auth0-auth-js';
 import type { StateData, TokenSet } from '../types.js';
 import { SessionExpiredError } from '../errors.js';
 import {
-  isRefreshOfLogin,
   findTokenSetIndex,
   upsertTokenSet,
   updateStateData,
@@ -390,7 +389,8 @@ test('updateStateData - should update the user from the claims of the response o
 
   const updatedState = updateStateData('<audience>', initialState, response, { syncUser: true });
 
-  // The user follows the new ID token: changed claims are updated and claims the new token no longer has are gone.
+  // The user follows the new ID token: changed claims are updated, and claims the new token does not carry (`picture`,
+  // `org_id`, `locale`) keep their stored values, because a claim can be missing only because its scope was not asked for.
   expect(updatedState.idToken).toBe('<id_token_2>');
   expect(updatedState.user).toStrictEqual({
     iss: '<iss>',
@@ -399,6 +399,9 @@ test('updateStateData - should update the user from the claims of the response o
     name: 'New Name',
     nickname: 'new',
     email: 'new@example.com',
+    picture: '<old_picture>',
+    org_id: '<old_org>',
+    locale: 'en',
     iat: 20,
     exp: 30,
   });
@@ -1355,31 +1358,6 @@ describe('requested scope', () => {
     expect(existing.tokenSets).toEqual([
       expect.objectContaining({ accessToken: '<newer_access_token>', requestedScope: 'openid read offline_access' }),
     ]);
-  });
-});
-
-describe('isRefreshOfLogin', () => {
-  const tokenSet = (audience: string, scope: string, requestedScope?: string): TokenSet => ({
-    audience,
-    accessToken: '<access_token>',
-    scope,
-    requestedScope,
-    expiresAt: 0,
-  });
-  // The login asked for `email`, which the client's own scope leaves out.
-  const tokenSets = [tokenSet('api-a', 'openid profile', 'openid profile email'), tokenSet('api-b', 'openid')];
-
-  test.each([
-    ['no tokens in the session', [], 'api-a', undefined, false],
-    ['another audience than the login', tokenSets, 'api-b', undefined, false],
-    ['no scope sent: Auth0 answers with the grant of the login', tokenSets, 'api-a', undefined, true],
-    ['a scope that leaves out part of the scope the login asked for', tokenSets, 'api-a', 'openid profile', false],
-    ['the whole scope the login asked for', tokenSets, 'api-a', 'openid profile email', true],
-    ['more than the scope the login asked for', tokenSets, 'api-a', 'openid profile email read', true],
-    ['the scope in another order, without "openid"', tokenSets, 'api-a', 'email profile', true],
-    ['a login with no requested scope: its granted scope is the one asked for', [tokenSet('api-a', 'openid profile')], 'api-a', 'profile', true],
-  ] as const)('%s', (_, sets, audience, sentScope, expected) => {
-    expect(isRefreshOfLogin([...sets], audience, sentScope)).toBe(expected);
   });
 });
 

@@ -45,7 +45,6 @@ import {
   TokenExchangeErrorCode,
 } from './errors.js';
 import {
-  isRefreshOfLogin,
   updateStateData,
   getRefreshTokenAudience,
   updateStateDataForConnectionTokenSet,
@@ -2008,9 +2007,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * (the configured scope, merged with `options.scope`), so a token is served again for the same ask even when Auth0
    * granted fewer scopes; the returned `scope` is always what Auth0 granted.
    *
-   * When the call refreshes the token set of the login, which is the case when it is for the audience of the latest
-   * login (or names none) and sends no scope, or a scope that covers the scope of the login, the user of the session
-   * also follows the claims of the refreshed ID token. See `getUser()`.
+   * When the call refreshes and Auth0 returns an ID token, each claim of it is written to the user of the session, and
+   * the claims it does not carry keep their values. See `getUser()`.
    *
    * When `options.fullResponse` is `true`, the method returns an {@link ApiResponse} envelope containing both
    * the token set and the raw {@link Response} from the token endpoint. The cache is bypassed in this case,
@@ -2158,9 +2156,6 @@ export class ServerClient<TStoreOptions = unknown> {
         await this.#getAuthClient(domainForSession).getTokenByRefreshToken(tokenByRefreshTokenOptions, requestOptions);
     }
 
-    // The user of the session follows this refresh only when it is the refresh of the token set of the login.
-    const refreshesLoginTokenSet = isRefreshOfLogin(stateData.tokenSets, audience, sentScope);
-
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, resolvedStoreOptions);
     // No session now means a logout deleted it during the refresh: return the tokens, but do not save
     // a new session, which would undo the logout.
@@ -2170,7 +2165,9 @@ export class ServerClient<TStoreOptions = unknown> {
       let updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
         domain: domainForSession,
         requestedScope: scope,
-        syncUser: refreshesLoginTokenSet,
+        // The user takes the claims of the new ID token and keeps the ones it does not carry, so a refresh for
+        // another audience or for less scope than the login never removes a claim.
+        syncUser: true,
         refreshTokenAudience,
       });
 
@@ -2977,9 +2974,8 @@ export class ServerClient<TStoreOptions = unknown> {
     // No session now means a logout deleted it during the refresh: do not save a new session, which
     // would undo the logout.
     if (existingStateData) {
-      // The refresh above sends no audience or scope, so Auth0 refreshes the grant of the login, and its ID token
-      // describes the same user: the user always follows it. If this refresh ever takes an audience or a scope, it needs
-      // the same check as `getAccessToken()` (`refreshesLoginTokenSet`) instead of `true`.
+      // The user takes the claims of the new ID token and keeps the ones it does not carry, as on a `getAccessToken()`
+      // refresh.
       // Nothing scope-wise is sent, so the token stays keyed on the configured scope, as `getAccessToken()` asks for,
       // rather than on what was granted.
       let updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {

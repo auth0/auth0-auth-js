@@ -4177,11 +4177,11 @@ describe('getAccessToken - user claims on refresh', () => {
     try {
       await serverClient.getAccessToken();
 
-      // The profile change shows up without a new login, and claims the new ID token no longer has are gone.
-      await expect(serverClient.getUser()).resolves.toStrictEqual(refreshedClaims);
+      // The profile change shows up without a new login, and a claim the new ID token does not carry (`locale`) is kept.
+      await expect(serverClient.getUser()).resolves.toStrictEqual({ ...oldUser, ...refreshedClaims });
       const session = await serverClient.getSession();
       expect(session?.idToken).toBe('<id_token_2>');
-      expect(session?.user).toStrictEqual(refreshedClaims);
+      expect(session?.user).toStrictEqual({ ...oldUser, ...refreshedClaims });
     } finally {
       refreshSpy.mockRestore();
     }
@@ -4216,8 +4216,8 @@ describe('getAccessToken - user claims on refresh', () => {
       auth_time: 1_700_000_000,
       amr: ['pwd', 'mfa'],
     });
-    expect(user).not.toHaveProperty('nickname');
-    expect(user).not.toHaveProperty('locale');
+    // Claims the new ID token does not carry keep their stored values.
+    expect(user).toMatchObject({ nickname: 'old', locale: 'en' });
   });
 
   test('should keep the user when the refresh response has no ID token', async () => {
@@ -4237,8 +4237,8 @@ describe('getAccessToken - user claims on refresh', () => {
     }
   });
 
-  // Only the refresh of the token set that the login created says something about the user of the session. The claims
-  // of the ID token follow the scope of the request, so a refresh that asks for something else must not change it.
+  // Every refresh with an ID token updates the user. The claims of an ID token follow the scope of the request, so a
+  // claim the new ID token does not carry keeps its stored value, whatever the refresh asked for.
   const refreshWith = async (options: Record<string, unknown> | undefined) => {
     const stateStore = await createStoreWithExpiredSession({
       tokenSet: { audience: loginAudience, scope: loginScope },
@@ -4271,79 +4271,51 @@ describe('getAccessToken - user claims on refresh', () => {
     { call: 'the audience of the login', options: { audience: loginAudience } },
     { call: 'a scope that includes the scope of the login', options: { scope: `${loginScope} read:orders` } },
     { call: 'fullResponse', options: { fullResponse: true } },
-  ])('should update the user when it refreshes the token set of the login with $call', async ({ options }) => {
-    const serverClient = await refreshWith(options);
-
-    await expect(serverClient.getUser()).resolves.toStrictEqual(refreshedClaims);
-  });
-
-  test.each([
     { call: 'another audience', options: { audience: '<other_audience>' } },
     { call: 'a scope that leaves out part of the scope of the login', options: { scope: 'openid read:orders', mergeScopes: false } },
     { call: 'another audience and a narrower scope', options: { audience: '<other_audience>', scope: 'openid' } },
-  ])('should keep the user when it refreshes with $call', async ({ options }) => {
+  ])('should update the user and keep the claims the new ID token does not carry, with $call', async ({ options }) => {
     const serverClient = await refreshWith(options);
 
-    // The refresh is stored, but the claims of its ID token do not describe the user of the session.
-    await expect(serverClient.getUser()).resolves.toStrictEqual(oldUser);
+    await expect(serverClient.getUser()).resolves.toStrictEqual({ ...oldUser, ...refreshedClaims });
     expect((await serverClient.getSession())?.idToken).toBe('<id_token_2>');
   });
 
-  // The login can ask for more than the client is configured with (a per-login scope in startInteractiveLogin()). The
-  // session stores what the login asked for, and a refresh only counts as the refresh of the login when it covers that.
-  describe('when the login asked for more than the client is configured with', () => {
-    const configuredScope = 'openid profile offline_access';
-    const loginScopeWithEmail = 'openid profile email offline_access';
-
-    const refreshWithLoginScope = async (options: Record<string, unknown> | undefined) => {
-      const stateStore = await createStoreWithExpiredSession({
-        tokenSet: { audience: loginAudience, scope: 'openid profile', requestedScope: loginScopeWithEmail },
-      });
-      const serverClient = createServerClient(stateStore, { audience: loginAudience, scope: configuredScope });
-      const tokenResponse = new TokenResponse(
-        accessToken,
-        Math.floor(Date.now() / 1000) + 3600,
-        '<id_token_2>',
-        '<refresh_token_2>',
-        '<scope>',
-        asIdTokenClaims(refreshedClaims)
+  test('a refresh that asks for less than the login never removes a claim, also after an earlier narrower refresh', async () => {
+    // The login asked for `email`. A refresh for `openid` alone comes back with `sub` only, and #367 saves it in place
+    // of the login token set, so its key becomes `openid`. A later refresh for `openid profile` must still not remove
+    // `email`, which it did not ask for.
+    const loginUser = { sub: 'user_123', iss: issuer, name: 'Name', email: 'user@example.com', email_verified: true };
+    const stateStore = await createStoreWithExpiredSession({
+      user: loginUser,
+      tokenSet: { audience: loginAudience, scope: loginScope },
+    });
+    const serverClient = createServerClient(stateStore, { audience: loginAudience, scope: loginScope });
+    const refreshSpy = vi
+      .spyOn(AuthClient.prototype, 'getTokenByRefreshToken')
+      .mockResolvedValueOnce(
+        new TokenResponse(accessToken, 0, '<id_token_2>', undefined, 'openid', asIdTokenClaims({ sub: 'user_123', iss: issuer }))
+      )
+      .mockResolvedValueOnce(
+        new TokenResponse(
+          accessToken,
+          Math.floor(Date.now() / 1000) + 3600,
+          '<id_token_3>',
+          undefined,
+          'openid profile',
+          asIdTokenClaims({ sub: 'user_123', iss: issuer, name: 'New Name' })
+        )
       );
-      const refreshSpy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(tokenResponse);
 
-      try {
-        await serverClient.getAccessToken(options);
-      } finally {
-        refreshSpy.mockRestore();
-      }
+    try {
+      await serverClient.getAccessToken({ scope: 'openid', mergeScopes: false });
+      await serverClient.getAccessToken({ scope: 'openid profile', mergeScopes: false });
 
-      return serverClient;
-    };
-
-    test('should keep the user when the refresh asks for a scope narrower than the login', async () => {
-      // The call's scope is sent merged with the configured one, which is narrower than the scope of the login.
-      const serverClient = await refreshWithLoginScope({ audience: loginAudience, scope: 'profile' });
-
-      await expect(serverClient.getUser()).resolves.toStrictEqual(oldUser);
-    });
-
-    test('should update the user when the refresh sends no scope, although the configured scope is narrower than the login', async () => {
-      // Only what the caller passes is sent, so the configured scope is not asked for and Auth0 returns the login's grant.
-      const serverClient = await refreshWithLoginScope({ audience: loginAudience });
-
-      await expect(serverClient.getUser()).resolves.toStrictEqual(refreshedClaims);
-    });
-
-    test('should update the user when the refresh asks for the whole scope of the login', async () => {
-      const serverClient = await refreshWithLoginScope({ audience: loginAudience, scope: 'email' });
-
-      await expect(serverClient.getUser()).resolves.toStrictEqual(refreshedClaims);
-    });
-
-    test('should update the user when the refresh asks for nothing, so Auth0 returns the grant of the login', async () => {
-      const serverClient = await refreshWithLoginScope(undefined);
-
-      await expect(serverClient.getUser()).resolves.toStrictEqual(refreshedClaims);
-    });
+      expect(refreshSpy).toHaveBeenCalledTimes(2);
+      await expect(serverClient.getUser()).resolves.toStrictEqual({ ...loginUser, name: 'New Name' });
+    } finally {
+      refreshSpy.mockRestore();
+    }
   });
 });
 

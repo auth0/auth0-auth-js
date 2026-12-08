@@ -926,8 +926,9 @@ export interface GetAccessTokenHooks {
    * token is served.
    *
    * The context carries only `idTokenClaims`: the claims of the new ID token, or `undefined` when
-   * the refresh returned no ID token. A refresh keeps `user` as it is, also when it returned a new
-   * ID token; set the new claims on `user` here if you want them there.
+   * the refresh returned no ID token. When the hook runs, the state already has the claims of the
+   * new ID token written to `user`, and the claims it does not carry kept as they were; change it
+   * here if you want something else, for example to repeat what a login hook did to `user`.
    *
    * If the hook throws, the error reaches the caller unchanged and nothing is saved. With refresh
    * token rotation, Auth0 has already issued a new refresh token at that point, and it is lost;
@@ -1215,9 +1216,9 @@ export interface RequestSessionTransferTokenOptions {
    * Called only when the agent session's ID token had expired and was refreshed to be used as
    * the actor, after the new tokens are merged into the session and before it is saved. The same
    * hook as {@link GetAccessTokenHooks.beforeSessionSaved}: the returned state is saved exactly as
-   * returned, and the context carries the new ID token's `idTokenClaims`. The refresh keeps `user`
-   * as it is; set the new claims on `user` here if you want them there. Not called when no refresh
-   * happens.
+   * returned, and the context carries the new ID token's `idTokenClaims`. The state already has
+   * the claims of the new ID token written to `user` when the hook runs; change it here if you
+   * want something else. Not called when no refresh happens.
    *
    * If the hook throws, the error reaches the caller unchanged, nothing is saved, and no session
    * transfer token is requested. With refresh token rotation, Auth0 has already issued a new refresh
