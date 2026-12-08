@@ -129,6 +129,18 @@ describe('AuthClient.embedded', () => {
     expect(new EmbeddedAuthorizeError('m', { error: 'e', isRetryable: false })).toBeInstanceOf(Error);
   });
 
+  test('EMBEDDED_CAPABILITIES has the finish action of every enrollment, so Auth0 can offer each factor', () => {
+    for (const [start, finish] of [
+      ['action:enroll:totp:v1', 'action:confirm:totp:v1'],
+      ['action:enroll:phone:v1', 'action:verify:otp:v1'],
+      ['action:enroll:push:v1', 'action:verify:oob:v1'],
+      ['action:enroll:recovery-code:v1', 'action:confirm:recovery-code:v1'],
+    ] as const) {
+      expect(EMBEDDED_CAPABILITIES).toContain(start);
+      expect(EMBEDDED_CAPABILITIES).toContain(finish);
+    }
+  });
+
   test('runs a whole flow: start, identify, verify, exchange', async () => {
     scriptAuthorize(
       next('session-1', [{ action: 'action:identify:email:v1' }]),
@@ -155,6 +167,61 @@ describe('AuthClient.embedded', () => {
     expect(token.accessToken).toBe('at_embedded');
     expect(token.refreshToken).toBe('rt_embedded');
     expect(token.claims?.sub).toBe('user_embedded');
+  });
+
+  test('runs an enrollment: TOTP, then the recovery code Auth0 asks for, then the exchange', async () => {
+    const uri = 'otpauth://totp/acme:jane%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=acme';
+    const offers = [
+      { action: 'action:enroll:push:v1', app_name: 'Auth0 Guardian' },
+      { action: 'action:enroll:totp:v1' },
+      { action: 'action:enroll:phone:v1', delivery_methods: ['text', 'voice'] },
+    ];
+    scriptAuthorize(
+      next('session-1', [{ action: 'action:identify:email:v1' }]),
+      next('session-2', offers),
+      next('session-3', [{ action: 'action:confirm:totp:v1', uri }, ...offers]),
+      next('session-4', [{ action: 'action:enroll:recovery-code:v1' }]),
+      next('session-5', [{ action: 'action:confirm:recovery-code:v1', new_code: 'NEWCODE123' }]),
+      code('code-1')
+    );
+    scriptToken(() => tokens());
+    const { embedded } = newClient();
+
+    const start = await embedded.authorize({ connection: 'db', capabilities: EMBEDDED_CAPABILITIES });
+    const offered = await embedded.identify({ authSession: start.authSession, identifier: 'jane@example.com', type: 'email' });
+    if (offered.status !== 'next') throw new Error('expected a next step');
+    expect(offered.next).toEqual([
+      { action: 'action:enroll:push:v1', appName: 'Auth0 Guardian' },
+      { action: 'action:enroll:totp:v1' },
+      { action: 'action:enroll:phone:v1', deliveryMethods: ['text', 'voice'] },
+    ]);
+
+    const pending = await embedded.enrollTotp({ authSession: offered.authSession });
+    if (pending.status !== 'next') throw new Error('expected a next step');
+    expect(pending.next[0]).toEqual({ action: 'action:confirm:totp:v1', uri });
+
+    const recovery = await embedded.confirmTotp({ authSession: pending.authSession, otp: '123456' });
+    if (recovery.status !== 'next') throw new Error('expected a next step');
+    expect(recovery.next).toEqual([{ action: 'action:enroll:recovery-code:v1' }]);
+
+    const created = await embedded.enrollRecoveryCode({ authSession: recovery.authSession });
+    if (created.status !== 'next') throw new Error('expected a next step');
+    expect(created.next).toEqual([{ action: 'action:confirm:recovery-code:v1', newCode: 'NEWCODE123' }]);
+
+    const finished = await embedded.confirmRecoveryCode({ authSession: created.authSession });
+    if (finished.status !== 'code') throw new Error('expected a code');
+    const token = await embedded.getTokenByCode({ code: finished.code, codeVerifier: start.codeVerifier });
+
+    expect(authorizeCalls.map((c) => [c.body.action, c.body.auth_session])).toEqual([
+      [undefined, undefined],
+      ['action:identify:email:v1', 'session-1'],
+      ['action:enroll:totp:v1', 'session-2'],
+      ['action:confirm:totp:v1', 'session-3'],
+      ['action:enroll:recovery-code:v1', 'session-4'],
+      ['action:confirm:recovery-code:v1', 'session-5'],
+    ]);
+    expect(authorizeCalls[3]!.body.otp).toBe('123456');
+    expect(token.accessToken).toBe('at_embedded');
   });
 
   test('the exchange sends the code and the verifier from the start, authenticates the client, and sends no redirect_uri', async () => {

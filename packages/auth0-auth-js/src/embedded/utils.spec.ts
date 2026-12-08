@@ -17,6 +17,8 @@ describe('parseNextAction', () => {
       'action:identify:username:v1',
       'action:verify:password:v1',
       'action:verify:recovery-code:v1',
+      'action:enroll:totp:v1',
+      'action:enroll:recovery-code:v1',
     ])('%s is parsed to itself', (action) => {
       expect(parseNextAction({ action })).toEqual({ action });
     });
@@ -146,10 +148,113 @@ describe('parseNextAction', () => {
       });
     });
 
+    test('keeps the enrollment uri of a push enrollment', () => {
+      expect(parseNextAction({ action: 'action:verify:oob:v1', poll_in_ms: 2000, uri: 'otpauth://x' })).toEqual({
+        action: 'action:verify:oob:v1',
+        pollInMs: 2000,
+        uri: 'otpauth://x',
+      });
+    });
+
     test.each([['missing', undefined], ['a string', '2000'], ['negative', -1]])('poll_in_ms %s becomes unknown', (_n, v) => {
       expect(parseNextAction({ action: 'action:verify:oob:v1', poll_in_ms: v })).toEqual(
         unknown('action:verify:oob:v1')
       );
+    });
+
+    test('a uri that is not text becomes unknown', () => {
+      expect(parseNextAction({ action: 'action:verify:oob:v1', poll_in_ms: 2000, uri: 1 })).toEqual(
+        unknown('action:verify:oob:v1')
+      );
+    });
+
+    test('an empty uri is left out, so the item is still a poll', () => {
+      expect(parseNextAction({ action: 'action:verify:oob:v1', poll_in_ms: 2000, uri: '' })).toEqual({
+        action: 'action:verify:oob:v1',
+        pollInMs: 2000,
+      });
+    });
+  });
+
+  describe('action:confirm:totp:v1', () => {
+    test('is parsed to uri', () => {
+      const uri = 'otpauth://totp/acme:jane%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=acme';
+      expect(parseNextAction({ action: 'action:confirm:totp:v1', uri })).toEqual({ action: 'action:confirm:totp:v1', uri });
+    });
+
+    test.each([['no uri', {}], ['an empty uri', { uri: '' }], ['a uri that is not text', { uri: 7 }]])(
+      '%s becomes unknown',
+      (_name, fields) => {
+        expect(parseNextAction({ action: 'action:confirm:totp:v1', ...fields })).toEqual(
+          unknown('action:confirm:totp:v1')
+        );
+      }
+    );
+  });
+
+  describe('action:enroll:phone:v1', () => {
+    test('is parsed to deliveryMethods, dropping the methods the SDK does not know', () => {
+      expect(parseNextAction({ action: 'action:enroll:phone:v1', delivery_methods: ['text', 'whatsapp', 'voice'] })).toEqual({
+        action: 'action:enroll:phone:v1',
+        deliveryMethods: ['text', 'voice'],
+      });
+    });
+
+    test.each([
+      ['no delivery_methods', {}],
+      ['delivery_methods not an array', { delivery_methods: 'text' }],
+      ['no delivery method the SDK knows', { delivery_methods: ['whatsapp'] }],
+      ['an empty list of delivery methods', { delivery_methods: [] }],
+    ])('%s becomes unknown', (_name, fields) => {
+      expect(parseNextAction({ action: 'action:enroll:phone:v1', ...fields })).toEqual(unknown('action:enroll:phone:v1'));
+    });
+  });
+
+  describe('action:enroll:push:v1', () => {
+    test('is parsed to the app to install', () => {
+      expect(
+        parseNextAction({
+          action: 'action:enroll:push:v1',
+          app_name: 'Auth0 Guardian',
+          apple_app_link: 'https://apps.apple.com/app/id1093447833',
+          google_app_link: 'https://play.google.com/store/apps/details?id=com.auth0.guardian',
+        })
+      ).toEqual({
+        action: 'action:enroll:push:v1',
+        appName: 'Auth0 Guardian',
+        appleAppLink: 'https://apps.apple.com/app/id1093447833',
+        googleAppLink: 'https://play.google.com/store/apps/details?id=com.auth0.guardian',
+      });
+    });
+
+    test('leaves out the app fields that are absent', () => {
+      expect(parseNextAction({ action: 'action:enroll:push:v1' })).toEqual({ action: 'action:enroll:push:v1' });
+    });
+
+    test('keeps an https link in any letter case', () => {
+      expect(parseNextAction({ action: 'action:enroll:push:v1', apple_app_link: 'HTTPS://apps.apple.com/a' })).toEqual({
+        action: 'action:enroll:push:v1',
+        appleAppLink: 'HTTPS://apps.apple.com/a',
+      });
+    });
+
+    test.each([
+      ['javascript:', 'javascript:alert(1)'],
+      ['http:', 'http://apps.apple.com/a'],
+      ['a relative path', '/app'],
+      ['a leading space', ' https://apps.apple.com/a'],
+      ['empty', ''],
+    ])('drops a link that is %s, and keeps the rest of the item', (_name, link) => {
+      const raw = { action: 'action:enroll:push:v1', app_name: 'App', apple_app_link: link, google_app_link: link };
+      expect(parseNextAction(raw)).toEqual({ action: 'action:enroll:push:v1', appName: 'App' });
+    });
+
+    test.each([
+      ['an app_name that is not text', { app_name: 1 }],
+      ['an apple_app_link that is not text', { apple_app_link: {} }],
+      ['a google_app_link that is not text', { google_app_link: false }],
+    ])('%s becomes unknown', (_name, fields) => {
+      expect(parseNextAction({ action: 'action:enroll:push:v1', ...fields })).toEqual(unknown('action:enroll:push:v1'));
     });
   });
 

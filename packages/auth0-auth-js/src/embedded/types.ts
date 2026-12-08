@@ -25,6 +25,11 @@ export const EMBEDDED_CAPABILITIES = Object.freeze([
   'action:verify:oob:v1',
   'action:verify:recovery-code:v1',
   'action:confirm:recovery-code:v1',
+  'action:enroll:totp:v1',
+  'action:confirm:totp:v1',
+  'action:enroll:phone:v1',
+  'action:enroll:push:v1',
+  'action:enroll:recovery-code:v1',
   'action:signup:v1',
   'action:signup:confirm:v1',
 ] as const);
@@ -64,6 +69,7 @@ export type EmbeddedReason =
   | 'invalid_code'
   | 'authorization_pending'
   | 'slow_down'
+  | 'enrollment_expired'
   | 'invalid_identifier_or_password'
   | 'password_required'
   | 'password_not_accepted'
@@ -88,7 +94,9 @@ export type EmbeddedReason =
  * New actions are added to this union over time. A `switch` that ends in a `never` check, as in
  * the examples, fails to compile after an upgrade that adds one: add the case or fall back.
  *
- * `identifier`, `name`, `newCode` and `rawAction` come from the server. Render them as text.
+ * `identifier`, `name`, `newCode`, `appName` and `rawAction` come from the server. Render them as text.
+ * The `uri` of `action:confirm:totp:v1` and of `action:verify:oob:v1` holds an enrollment secret: show it to
+ * this user only, draw its QR code yourself (never with a QR image service), and never log it.
  *
  * @category Embedded Authorization
  */
@@ -99,7 +107,9 @@ export type NextAction =
         | 'action:identify:phone:v1'
         | 'action:identify:username:v1'
         | 'action:verify:password:v1'
-        | 'action:verify:recovery-code:v1';
+        | 'action:verify:recovery-code:v1'
+        | 'action:enroll:totp:v1'
+        | 'action:enroll:recovery-code:v1';
     }
   | {
       action: 'action:challenge:email:v1';
@@ -135,6 +145,11 @@ export type NextAction =
       action: 'action:verify:oob:v1';
       /** How long to wait between polls, in milliseconds. Polling sooner gets `slow_down`. */
       pollInMs: number;
+      /**
+       * Set only while a push enrollment waits: the enrollment URI for the authenticator app. Draw it as a QR
+       * code yourself, never with a QR image service. It is a credential: never log it.
+       */
+      uri?: string;
     }
   | {
       action: 'action:confirm:recovery-code:v1';
@@ -142,6 +157,28 @@ export type NextAction =
        * The new recovery code. Show it to the user once: the user must save it before continuing.
        */
       newCode: string;
+    }
+  | {
+      action: 'action:confirm:totp:v1';
+      /**
+       * The `otpauth://` URI of the new authenticator. Draw it as a QR code yourself, never with a QR image
+       * service; the `secret` query parameter is the key for manual entry. It is a credential: never log it.
+       */
+      uri: string;
+    }
+  | {
+      action: 'action:enroll:phone:v1';
+      /** The delivery methods the user can pick from. */
+      deliveryMethods: EmbeddedDeliveryMethod[];
+    }
+  | {
+      action: 'action:enroll:push:v1';
+      /** The name of the authenticator app to install, for display. */
+      appName?: string;
+      /** Where to get the app for iOS. Always an `https://` link: the SDK drops any other value. */
+      appleAppLink?: string;
+      /** Where to get the app for Android. Always an `https://` link: the SDK drops any other value. */
+      googleAppLink?: string;
     }
   | {
       action: 'action:signup:v1';
@@ -323,6 +360,31 @@ export interface EmbeddedVerifyPasswordOptions extends EmbeddedStepOptions {
 export interface EmbeddedVerifyRecoveryCodeOptions extends EmbeddedStepOptions {
   /** The recovery code the user typed. It is a credential: never log it. */
   code: string;
+}
+
+/**
+ * Options for {@link EmbeddedClient.confirmTotp}.
+ *
+ * @category Embedded Authorization
+ */
+export interface EmbeddedConfirmTotpOptions extends EmbeddedStepOptions {
+  /**
+   * The digits the user typed from the authenticator app. Send digits only: remove the spaces some apps show
+   * (`123 456`). Anything else is rejected with `invalid_request`.
+   */
+  otp: string;
+}
+
+/**
+ * Options for {@link EmbeddedClient.enrollPhone}.
+ *
+ * @category Embedded Authorization
+ */
+export interface EmbeddedEnrollPhoneOptions extends EmbeddedStepOptions {
+  /** The phone number the user typed, in international format with the country code (`+14155550100`). */
+  phone: string;
+  /** How to deliver the code. Pick from the `deliveryMethods` of the `action:enroll:phone:v1` item. */
+  deliveryMethod: EmbeddedDeliveryMethod;
 }
 
 /**

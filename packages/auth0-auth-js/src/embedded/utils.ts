@@ -29,8 +29,49 @@ function bare(
     | 'action:identify:username:v1'
     | 'action:verify:password:v1'
     | 'action:verify:recovery-code:v1'
+    | 'action:enroll:totp:v1'
+    | 'action:enroll:recovery-code:v1'
 ): ActionParser {
   return () => ({ action });
+}
+
+/**
+ * Reads the `delivery_methods` of a phone item. A method this SDK does not know cannot be chosen by the user, so
+ * it is dropped. With none left, the user has nothing to pick: `undefined`, so the item is unknown.
+ */
+function readDeliveryMethods(value: unknown): EmbeddedDeliveryMethod[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const methods = value.filter(
+    (method): method is EmbeddedDeliveryMethod => isString(method) && DELIVERY_METHODS.has(method)
+  );
+  return methods.length > 0 ? methods : undefined;
+}
+
+function isStringOrUndefined(value: unknown): value is string | undefined {
+  return value === undefined || isString(value);
+}
+
+/**
+ * An app store link is shown as a link, so only an `https:` URL is kept. Any other value is dropped, so the app
+ * never gets a `javascript:` or `http:` link.
+ */
+function httpsLinkOrUndefined(value: string | undefined): string | undefined {
+  return value !== undefined && /^https:\/\//i.test(value) ? value : undefined;
+}
+
+function parseEnrollPush(raw: JsonObject): NextAction | undefined {
+  const { app_name: appName, apple_app_link: rawAppleLink, google_app_link: rawGoogleLink } = raw;
+  if (!isStringOrUndefined(appName) || !isStringOrUndefined(rawAppleLink) || !isStringOrUndefined(rawGoogleLink)) {
+    return undefined;
+  }
+  const appleAppLink = httpsLinkOrUndefined(rawAppleLink);
+  const googleAppLink = httpsLinkOrUndefined(rawGoogleLink);
+  return {
+    action: 'action:enroll:push:v1',
+    ...(appName !== undefined && { appName }),
+    ...(appleAppLink !== undefined && { appleAppLink }),
+    ...(googleAppLink !== undefined && { googleAppLink }),
+  };
 }
 
 /**
@@ -97,13 +138,8 @@ const ACTION_PARSERS: ReadonlyMap<string, ActionParser> = new Map<string, Action
   [
     'action:challenge:phone:v1',
     (raw) => {
-      if (!isNonNegativeInteger(raw.index) || !isString(raw.identifier) || !Array.isArray(raw.delivery_methods)) return undefined;
-      // A delivery method this SDK does not know cannot be chosen by the user, so it is dropped. With none
-      // left, the user has nothing to pick: the item is unknown.
-      const deliveryMethods = raw.delivery_methods.filter(
-        (method): method is EmbeddedDeliveryMethod => isString(method) && DELIVERY_METHODS.has(method)
-      );
-      if (deliveryMethods.length === 0) return undefined;
+      const deliveryMethods = readDeliveryMethods(raw.delivery_methods);
+      if (!isNonNegativeInteger(raw.index) || !isString(raw.identifier) || !deliveryMethods) return undefined;
       return { action: 'action:challenge:phone:v1', index: raw.index, identifier: raw.identifier, deliveryMethods };
     },
   ],
@@ -129,13 +165,33 @@ const ACTION_PARSERS: ReadonlyMap<string, ActionParser> = new Map<string, Action
   [
     'action:verify:oob:v1',
     (raw) =>
-      isNonNegativeInteger(raw.poll_in_ms) ? { action: 'action:verify:oob:v1', pollInMs: raw.poll_in_ms } : undefined,
+      isNonNegativeInteger(raw.poll_in_ms) && isStringOrUndefined(raw.uri)
+        ? {
+            action: 'action:verify:oob:v1',
+            pollInMs: raw.poll_in_ms,
+            ...(raw.uri !== undefined && raw.uri !== '' && { uri: raw.uri }),
+          }
+        : undefined,
   ],
   [
     'action:confirm:recovery-code:v1',
     (raw) =>
       isString(raw.new_code) ? { action: 'action:confirm:recovery-code:v1', newCode: raw.new_code } : undefined,
   ],
+  ['action:enroll:totp:v1', bare('action:enroll:totp:v1')],
+  [
+    'action:confirm:totp:v1',
+    (raw) => (isString(raw.uri) && raw.uri !== '' ? { action: 'action:confirm:totp:v1', uri: raw.uri } : undefined),
+  ],
+  [
+    'action:enroll:phone:v1',
+    (raw) => {
+      const deliveryMethods = readDeliveryMethods(raw.delivery_methods);
+      return deliveryMethods ? { action: 'action:enroll:phone:v1', deliveryMethods } : undefined;
+    },
+  ],
+  ['action:enroll:push:v1', parseEnrollPush],
+  ['action:enroll:recovery-code:v1', bare('action:enroll:recovery-code:v1')],
   ['action:signup:v1', parseSignup],
   ['action:signup:confirm:v1', parseSignupConfirm],
 ]);
