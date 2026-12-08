@@ -2512,12 +2512,12 @@ In order to do this, the SDK needs access to a Refresh Token. By default, the SD
 
 ### Which token is returned without an `audience`
 
-Without an `audience`, `getAccessToken()` returns the access token of the latest login, even when that login asked for a different audience than the one configured on the client.
+Without an `audience`, `getAccessToken()` uses the audience of the latest login, even when that login asked for a different audience than the one configured on the client. The scope still applies: the latest login's token is returned only when it covers the `scope` you pass, or the configured scope. Otherwise it is refreshed, as below, as it is when it has expired.
 
 When that token has expired, the SDK refreshes it without requesting an audience, so Auth0 issues the new token for the audience of the session's refresh token. The SDK records that audience when a login returns a refresh token, so it knows whether the refresh will give the latest login's API a new token.
 
 > [!NOTE]
-> If the latest login returned no refresh token (for example, it did not request `offline_access`), the session keeps the refresh token of an earlier login, which Auth0 would refresh for that earlier login's audience. Once the latest login's token expires, `getAccessToken()` without an `audience` throws a `TokenByRefreshTokenError` without sending a refresh, as it does when the session has no refresh token at all. It never returns a token for another API. Request `offline_access` on every login, or pass `audience` to get a token for a specific API, as below.
+> If the latest login returned no refresh token (for example, it did not request `offline_access`), the session keeps the refresh token of an earlier login, which Auth0 would refresh for that earlier login's audience. If the session records that audience and it differs from the latest login's, then once the latest login's token expires, `getAccessToken()` without an `audience` throws a `TokenByRefreshTokenError` without sending a refresh, as it does when the session has no refresh token at all. In that case it never returns a token for another API. Request `offline_access` on every login, or pass `audience` to get a token for a specific API, as below.
 >
 > A session saved by an earlier version of the SDK, or whose refresh token was replaced outside the SDK, has no recorded audience until the next login that returns a refresh token. Until then, the SDK cannot tell, so a refresh without an `audience` is sent and stored under the latest login's audience, as before. The recorded audience can also be wrong once, when a tenant moves from reusable to rotating refresh tokens and the first refresh after the move passes an `audience`: Auth0 then issues the new refresh token for that audience, and the SDK cannot tell.
 
