@@ -8,8 +8,9 @@
 - [Showing a step and sending the input](#showing-a-step-and-sending-the-input)
 - [Steps](#steps)
     - [Identify](#identify)
-    - [Email codes](#email-codes)
+    - [Email and phone codes](#email-and-phone-codes)
     - [Password](#password)
+    - [Signup](#signup)
 - [Finishing: exchanging the code](#finishing-exchanging-the-code)
 - [Reasons: when the input was not enough](#reasons-when-the-input-was-not-enough)
 - [Error handling](#error-handling)
@@ -39,8 +40,8 @@ Store both on the server, in something encrypted or server-side only, and delete
 - **Tenant:** Embedded Authorize must be turned on for your tenant. If it is not, `/e/authorize` answers `404` and the SDK throws an `EmbeddedAuthorizeError` with `error: 'feature_disabled'`.
 - **Application:** a first-party application with Embedded Authorize enabled, OIDC conformant, and not set to require an organization.
 - **Client authentication:** the application must be **confidential**, with a `clientSecret`. (`useMtls` is accepted: the SDK sends no secret and your `customFetch` presents the certificate. Whether `/e/authorize` accepts it on your domain is not verified, so prefer `clientSecret`.) A public client, and a client that only has a `clientAssertionSigningKey` (private key JWT), cannot start a flow with this SDK: `authorize()` throws `MissingClientAuthError` or `NotSupportedError` before it sends anything.
-- **Connection:** a database connection enabled for the application, with the sign-in method your first step needs (an email one-time code, or a password).
-- **Steps that depend on your tenant:** some steps are offered only when your tenant has them turned on. Pass every action your screens can show as `capabilities`. Auth0 never offers an action that is not in that list.
+- **Connection:** a database connection enabled for the application, with the sign-in method your first step needs (an email or phone one-time code, or a password).
+- **Steps that depend on your tenant:** signup and voice delivery are offered only when your tenant has them turned on. Pass every action your screens can show as `capabilities`. Auth0 never offers an action that is not in that list.
 
 ```ts
 import { AuthClient } from '@auth0/auth0-auth-js';
@@ -74,7 +75,11 @@ const step = await authClient.embedded.authorize({
 
 `scope` must contain `openid` if you want an ID token. The server does not add it for you.
 
-`EMBEDDED_CAPABILITIES` is a frozen list of every action this SDK can send. Remove the ones your screens cannot show.
+`EMBEDDED_CAPABILITIES` is a frozen list of every action this SDK can send. Remove the ones your screens cannot show:
+
+```ts
+const capabilities = EMBEDDED_CAPABILITIES.filter((action) => action !== 'action:signup:v1');
+```
 
 ## Showing a step and sending the input
 
@@ -82,13 +87,16 @@ const step = await authClient.embedded.authorize({
 
 | `action` | Show | Send with |
 |----------|------|-----------|
-| `action:identify:email:v1`, `…username…` | A field for that identifier | `identify({ authSession, identifier, type })` |
+| `action:identify:email:v1`, `…phone…`, `…username…` | A field for that identifier | `identify({ authSession, identifier, type })` |
 | `action:challenge:email:v1` | A "send me a code" button for `identifier` (masked) | `challengeEmail({ authSession, index })` |
+| `action:challenge:phone:v1` | The same, with `deliveryMethods` (`text`, `voice`) | `challengePhone({ authSession, index, deliveryMethod })` |
 | `action:verify:otp:v1` | A code field. `channel` says where the code went | `verifyOtp({ authSession, otp })` |
 | `action:verify:password:v1` | A password field | `verifyPassword({ authSession, password })` |
+| `action:signup:v1` | A "Sign up" choice | `signup({ authSession })` |
+| `action:signup:confirm:v1` | A new password field, if `passwordComplexity` is present | `confirmSignup({ authSession, password?, customFields? })` |
 | `unknown` | Nothing. Fall back to a redirect login | n/a |
 
-`index` is the `index` of the item the user picked. It selects which of the user's email addresses to use.
+`index` is the `index` of the item the user picked. It selects which of the user's email addresses or phones to use.
 
 `identifier` and `rawAction` come from the server. Render them as text, never as markup.
 
@@ -123,18 +131,20 @@ Send what the user typed, and say what it is. `type` must match an `identify` it
 
 ```ts
 await authClient.embedded.identify({ authSession, identifier: 'jane@example.com', type: 'email' });
+await authClient.embedded.identify({ authSession, identifier: '+14155550100', type: 'phone' });
 await authClient.embedded.identify({ authSession, identifier: 'jane', type: 'username' });
 ```
 
-If `type` is not one of the two, `identify()` throws a `TypeError` and sends nothing.
+If `type` is not one of the three, `identify()` throws a `TypeError` and sends nothing.
 
 Auth0 does not say whether the identifier belongs to a user. A wrong identifier and a wrong code look the same, on purpose. Do not try to tell them apart in your screens.
 
-### Email codes
+### Email and phone codes
 
 ```ts
 // 1. The user picks "send me a code". `index` comes from the next item.
 const sent = await authClient.embedded.challengeEmail({ authSession, index: 0 });
+// For a phone: challengePhone({ authSession, index: 0, deliveryMethod: 'text' }) // or 'voice'
 
 // 2. The user types the code (digits only). Send the authSession the challenge returned.
 if (sent.status === 'next') {
@@ -144,7 +154,7 @@ if (sent.status === 'next') {
 
 A wrong code is **not** an error. You get a `next` step with a `reason` (`invalid_identifier_or_code` or `invalid_code`, see [Reasons](#reasons-when-the-input-was-not-enough)). Show the same screen with a message. After too many wrong codes the flow ends with an `EmbeddedAuthorizeError` (`access_denied`, reason `too_many_wrong_otp_attempts`).
 
-A code can fail to arrive without any sign. Offer a "send again" button that calls `challengeEmail` again.
+A code can fail to arrive without any sign. Offer a "send again" button that calls `challengeEmail` or `challengePhone` again.
 
 ### Password
 
@@ -153,6 +163,51 @@ await authClient.embedded.verifyPassword({ authSession, password });
 ```
 
 A wrong password gives `reason: 'invalid_identifier_or_password'`. Do not log or store the password.
+
+### Signup
+
+Signup is a path the user **chooses**, not something Auth0 offers after a failed sign-in. The first `next` contains `action:signup:v1` only when all of these hold:
+
+- your `capabilities` include `action:signup:confirm:v1`, and the identify, challenge and verify actions for at least one identifier the connection collects at signup;
+- the connection allows signup.
+
+Its `identifiers` and `authenticationMethods.password` say what the connection collects. Show a "Sign up" choice next to your sign-in fields.
+
+```ts
+// The user chose "Sign up".
+const collect = await authClient.embedded.signup({ authSession });
+// collect.next now asks for the identifiers the connection collects (email, phone).
+// Typically: identify() each identifier, then verifyOtp() the code Auth0 sent to it.
+
+// When the next step is `action:signup:confirm:v1`:
+await authClient.embedded.confirmSignup({ authSession: latest, password: 'a new password' });
+```
+
+Follow the `next` list at every step instead of a fixed order. Send `password` only when the `action:signup:confirm:v1` item has `passwordComplexity`, or after `reason: 'password_required'`.
+
+If the password is not accepted, you get a `next` step with `reason: 'invalid_password'`, `'password_not_accepted'` or `'password_leaked'` (found in a data breach). Show `passwordComplexity` (`minLength`, `characterTypes`) to help the user. Do not validate the password yourself: the connection's policy decides.
+
+If Auth0 does not offer signup (the connection does not allow it, or `action:signup:v1` was not in the `next` list), `signup()` throws an `EmbeddedAuthorizeError` with `error: 'invalid_request'`.
+
+#### Custom fields and pre-user-registration Actions
+
+Send the extra signup fields your pre-user-registration Action reads as `customFields`, with string values:
+
+```ts
+const result = await authClient.embedded.confirmSignup({
+  authSession: latest,
+  password: 'a new password',
+  customFields: { plan: 'pro', referrer: 'newsletter' },
+});
+
+if (result.status === 'next' && result.reason === 'validation_error') {
+  // The Action rejected the input. The flow is still open: show the message and the form again.
+  result.customErrorCode; // set by the Action
+  result.customErrorMessage; // text the tenant wrote: show it as text
+}
+```
+
+Auth0 limits them, in UTF-16 code units: at most 100 fields, each value at most 1000, and at most 6000 in total, counted as 5 plus, for each field, the length of the key and of the value plus 8. Over a limit, you get a `next` step with `reason: 'custom_fields_max_size_exceeded'`. A key with a control character or a value with a NUL character is an `EmbeddedAuthorizeError` with `error: 'invalid_request'` and `reason: 'invalid_custom_fields'`: the `authSession` is still valid, so fix the fields and send them again with it. The Action gets the fields as they are, so never put a password or another credential in them. When the Action denies the signup instead, `confirmSignup()` throws an `EmbeddedAuthorizeError` with `error: 'access_denied'` and the Action's `customErrorCode` and `customErrorMessage`.
 
 ## Finishing: exchanging the code
 
@@ -186,6 +241,10 @@ A `next` step can carry a `reason`. These are not errors. Show the screen again 
 | `invalid_identifier_or_code` | The identifier or code was rejected (on purpose, the same for a wrong code and an unknown user) |
 | `invalid_code` | A code was wrong |
 | `invalid_identifier_or_password` | The username or password was rejected |
+| `invalid_password`, `password_required`, `password_not_accepted`, `password_leaked` | The signup password was not accepted |
+| `custom_fields_max_size_exceeded` | The signup `customFields` are over a limit |
+| `validation_error` | A pre-user-registration Action rejected the signup input. Show `customErrorMessage` |
+| `invalid_phone`, `too_many_requests` | A phone could not be used. `too_many_requests` here is a `next` step: show the screen again, do not retry in a loop |
 | `unknown_error` | Something unexpected. Try again |
 
 The server adds values over time. Treat a reason you do not know as a generic "try again". The `EmbeddedReason` type includes a plain `string` for that reason.
@@ -206,7 +265,7 @@ try {
     e.statusCode;
     e.headers; // Set-Cookie removed. Read Retry-After here
     e.isRetryable; // true for 5xx, a tenant-wide 429 and network failures
-    e.customErrorCode; // set when a post-login Action denied the login
+    e.customErrorCode; // set when a post-login or pre-user-registration Action denied the flow
     e.customErrorMessage;
   }
   throw e;
@@ -215,7 +274,7 @@ try {
 
 | `error` | Usual cause | What to do |
 |---------|-------------|------------|
-| `access_denied` | The user is blocked: too many wrong codes, no eligible factor (`no_eligible_factors`), nothing left to offer (`no_next_steps`, usually `capabilities` that are too narrow for the connection), or a post-login Action denied the login | Stop. Show a message, or fall back to a redirect login |
+| `access_denied` | The user is blocked: too many wrong codes, no eligible factor (`no_eligible_factors`), nothing left to offer (`no_next_steps`, usually `capabilities` that are too narrow for the connection), or a post-login or pre-user-registration Action denied the flow | Stop. Show a message, or fall back to a redirect login |
 | `access_denied` with status `429` | A tenant-wide rate limit: you are calling too fast | Wait for `Retry-After`, then try again. `isRetryable` is `true` |
 | `invalid_grant` | The `authSession` expired (about 15 minutes after the start), is unknown, or was already used | Start again |
 | `invalid_request` | The call was wrong: an action that is not in the current `next`, a bad field, a connection that is not available | Fix the call. Do not retry as it is |

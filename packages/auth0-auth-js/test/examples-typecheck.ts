@@ -182,6 +182,9 @@ async function typeCheckEmbedded() {
   });
   const verifier: string = start.codeVerifier;
 
+  // confirmSignup: custom fields are string values
+  await client.embedded.confirmSignup({ authSession: start.authSession, customFields: { plan: 'pro' } });
+
   // A step is `next` or `code`, narrowed by `status`
   const step: EmbeddedStep = await client.embedded.verifyOtp({ authSession: start.authSession, otp: '123456' });
   if (step.status === 'code') {
@@ -195,7 +198,8 @@ async function typeCheckEmbedded() {
     void [tokens, full];
   } else {
     const reason: EmbeddedReason | undefined = step.reason;
-    void reason;
+    const actionMessage: string | undefined = step.customErrorMessage;
+    void [reason, actionMessage, step.customErrorCode];
     for (const item of step.next) {
       renderItem(item);
     }
@@ -207,13 +211,20 @@ async function typeCheckEmbedded() {
 function renderItem(item: NextAction): string {
   switch (item.action) {
     case 'action:identify:email:v1':
+    case 'action:identify:phone:v1':
     case 'action:identify:username:v1':
     case 'action:verify:password:v1':
       return item.action;
     case 'action:challenge:email:v1':
       return `${item.index} ${item.identifier}`;
+    case 'action:challenge:phone:v1':
+      return `${item.index} ${item.identifier} ${item.deliveryMethods.join(',')}`;
     case 'action:verify:otp:v1':
       return `${item.channel} ${item.identifier ?? ''}`;
+    case 'action:signup:v1':
+      return item.identifiers.map((i) => `${i.type}:${i.required}`).join(',');
+    case 'action:signup:confirm:v1':
+      return String(item.passwordComplexity?.minLength);
     case 'unknown':
       return item.rawAction;
     default: {

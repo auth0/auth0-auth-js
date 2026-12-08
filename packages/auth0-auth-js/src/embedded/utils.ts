@@ -1,4 +1,4 @@
-import type { NextAction } from './types.js';
+import type { EmbeddedDeliveryMethod, NextAction } from './types.js';
 
 type JsonObject = Record<string, unknown>;
 
@@ -14,7 +14,8 @@ function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
-const OTP_CHANNELS: ReadonlySet<string> = new Set(['email']);
+const DELIVERY_METHODS: ReadonlySet<string> = new Set<EmbeddedDeliveryMethod>(['text', 'voice']);
+const OTP_CHANNELS: ReadonlySet<string> = new Set(['email', 'sms', 'voice']);
 
 type ActionParser = (raw: JsonObject) => NextAction | undefined;
 
@@ -24,14 +25,64 @@ type ActionParser = (raw: JsonObject) => NextAction | undefined;
 function bare(
   action:
     | 'action:identify:email:v1'
+    | 'action:identify:phone:v1'
     | 'action:identify:username:v1'
     | 'action:verify:password:v1'
 ): ActionParser {
   return () => ({ action });
 }
 
+/**
+ * Reads `{ required: boolean }`, returning `undefined` for anything else.
+ */
+function readRequired(value: unknown): { required: boolean } | undefined {
+  return isObject(value) && typeof value.required === 'boolean' ? { required: value.required } : undefined;
+}
+
+function parseSignup(raw: JsonObject): NextAction | undefined {
+  if (!isObject(raw.identifiers)) return undefined;
+
+  const identifiers: { type: 'email' | 'phone'; required: boolean }[] = [];
+  for (const [wireName, type] of [
+    ['email', 'email'],
+    ['phone_number', 'phone'],
+  ] as const) {
+    if (raw.identifiers[wireName] === undefined) continue;
+    const entry = readRequired(raw.identifiers[wireName]);
+    if (!entry) return undefined;
+    identifiers.push({ type, ...entry });
+  }
+
+  if (raw.authentication_methods === undefined) {
+    return { action: 'action:signup:v1', identifiers };
+  }
+  if (!isObject(raw.authentication_methods)) return undefined;
+
+  if (raw.authentication_methods.password === undefined) {
+    return { action: 'action:signup:v1', identifiers };
+  }
+  const password = readRequired(raw.authentication_methods.password);
+  if (!password) return undefined;
+  return { action: 'action:signup:v1', identifiers, authenticationMethods: { password } };
+}
+
+function parseSignupConfirm(raw: JsonObject): NextAction | undefined {
+  const options = raw.password_complexity_options;
+  if (options === undefined) return { action: 'action:signup:confirm:v1' };
+  if (!isObject(options) || !Number.isInteger(options.min_length) || (options.min_length as number) < 1) {
+    return undefined;
+  }
+  if (options.character_types !== undefined && !Array.isArray(options.character_types)) return undefined;
+  const characterTypes = ((options.character_types as unknown[] | undefined) ?? []).filter(isString);
+  return {
+    action: 'action:signup:confirm:v1',
+    passwordComplexity: { minLength: options.min_length as number, characterTypes },
+  };
+}
+
 const ACTION_PARSERS: ReadonlyMap<string, ActionParser> = new Map<string, ActionParser>([
   ['action:identify:email:v1', bare('action:identify:email:v1')],
+  ['action:identify:phone:v1', bare('action:identify:phone:v1')],
   ['action:identify:username:v1', bare('action:identify:username:v1')],
   ['action:verify:password:v1', bare('action:verify:password:v1')],
   [
@@ -42,17 +93,32 @@ const ACTION_PARSERS: ReadonlyMap<string, ActionParser> = new Map<string, Action
         : undefined,
   ],
   [
+    'action:challenge:phone:v1',
+    (raw) => {
+      if (!isNonNegativeInteger(raw.index) || !isString(raw.identifier) || !Array.isArray(raw.delivery_methods)) return undefined;
+      // A delivery method this SDK does not know cannot be chosen by the user, so it is dropped. With none
+      // left, the user has nothing to pick: the item is unknown.
+      const deliveryMethods = raw.delivery_methods.filter(
+        (method): method is EmbeddedDeliveryMethod => isString(method) && DELIVERY_METHODS.has(method)
+      );
+      if (deliveryMethods.length === 0) return undefined;
+      return { action: 'action:challenge:phone:v1', index: raw.index, identifier: raw.identifier, deliveryMethods };
+    },
+  ],
+  [
     'action:verify:otp:v1',
     (raw) => {
       if (!isString(raw.channel) || !OTP_CHANNELS.has(raw.channel)) return undefined;
       if (raw.identifier !== undefined && !isString(raw.identifier)) return undefined;
       return {
         action: 'action:verify:otp:v1',
-        channel: raw.channel as 'email',
+        channel: raw.channel as 'email' | 'sms' | 'voice',
         ...(raw.identifier !== undefined && { identifier: raw.identifier }),
       };
     },
   ],
+  ['action:signup:v1', parseSignup],
+  ['action:signup:confirm:v1', parseSignupConfirm],
 ]);
 
 /**

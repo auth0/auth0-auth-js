@@ -5,6 +5,7 @@ export { EMBEDDED_CAPABILITIES } from './types.js';
 export type {
   EmbeddedCapability,
   EmbeddedIdentifierType,
+  EmbeddedDeliveryMethod,
   EmbeddedReason,
   NextAction,
   EmbeddedNextStep,
@@ -15,7 +16,9 @@ export type {
   EmbeddedStepOptions,
   EmbeddedIdentifyOptions,
   EmbeddedChallengeOptions,
+  EmbeddedChallengePhoneOptions,
   EmbeddedVerifyOtpOptions,
   EmbeddedVerifyPasswordOptions,
+  EmbeddedConfirmSignupOptions,
   EmbeddedGetTokenOptions,
 } from './types.js';

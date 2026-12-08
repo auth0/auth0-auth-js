@@ -230,6 +230,11 @@ describe('steps', () => {
       { action: 'action:identify:email:v1', email: 'jane@example.com' },
     ],
     [
+      'identify (phone)',
+      (c: EmbeddedClient) => c.identify({ authSession, identifier: '+14155550100', type: 'phone' }),
+      { action: 'action:identify:phone:v1', phone: '+14155550100' },
+    ],
+    [
       'identify (username)',
       (c: EmbeddedClient) => c.identify({ authSession, identifier: 'jane', type: 'username' }),
       { action: 'action:identify:username:v1', username: 'jane' },
@@ -240,6 +245,11 @@ describe('steps', () => {
       { action: 'action:challenge:email:v1', index: 1 },
     ],
     [
+      'challengePhone',
+      (c: EmbeddedClient) => c.challengePhone({ authSession, index: 0, deliveryMethod: 'voice' }),
+      { action: 'action:challenge:phone:v1', index: 0, delivery_method: 'voice' },
+    ],
+    [
       'verifyOtp (always type oob)',
       (c: EmbeddedClient) => c.verifyOtp({ authSession, otp: '123456' }),
       { action: 'action:verify:otp:v1', otp: '123456', type: 'oob' },
@@ -248,6 +258,33 @@ describe('steps', () => {
       'verifyPassword',
       (c: EmbeddedClient) => c.verifyPassword({ authSession, password: 'correct horse' }),
       { action: 'action:verify:password:v1', password: 'correct horse' },
+    ],
+    ['signup', (c: EmbeddedClient) => c.signup({ authSession }), { action: 'action:signup:v1' }],
+    [
+      'confirmSignup (with password)',
+      (c: EmbeddedClient) => c.confirmSignup({ authSession, password: 'new password' }),
+      { action: 'action:signup:confirm:v1', password: 'new password' },
+    ],
+    [
+      'confirmSignup (without password)',
+      (c: EmbeddedClient) => c.confirmSignup({ authSession }),
+      { action: 'action:signup:confirm:v1' },
+    ],
+    [
+      'confirmSignup (an empty password is left out)',
+      (c: EmbeddedClient) => c.confirmSignup({ authSession, password: '' }),
+      { action: 'action:signup:confirm:v1' },
+    ],
+    [
+      'confirmSignup (with password and custom fields)',
+      (c: EmbeddedClient) =>
+        c.confirmSignup({ authSession, password: 'new password', customFields: { plan: 'pro', referrer: '' } }),
+      { action: 'action:signup:confirm:v1', password: 'new password', custom_fields: { plan: 'pro', referrer: '' } },
+    ],
+    [
+      'confirmSignup (custom fields only, even when empty)',
+      (c: EmbeddedClient) => c.confirmSignup({ authSession, customFields: {} }),
+      { action: 'action:signup:confirm:v1', custom_fields: {} },
     ],
   ])('%s sends exactly the action fields, with no client credential', async (_name, call, fields) => {
     const { embedded, fetchMock } = setup();
@@ -294,6 +331,38 @@ describe('responses', () => {
     const { embedded } = setup({}, () => json(nextBody('session-3', emailNext, 'invalid_identifier_or_code'), 403));
 
     expect(await identify(embedded)).toMatchObject({ status: 'next', reason: 'invalid_identifier_or_code' });
+  });
+
+  test("a pre-user-registration Action's validation error keeps the flow open and carries its code and message", async () => {
+    const { embedded } = setup({}, () =>
+      json(
+        {
+          ...nextBody('session-4', [{ action: 'action:signup:confirm:v1' }], 'validation_error'),
+          custom_error_code: 'domain_not_allowed',
+          custom_error_message: 'Use your work email.',
+        },
+        403
+      )
+    );
+
+    expect(await embedded.confirmSignup({ authSession: 'session-3', password: 'pw' })).toEqual({
+      status: 'next',
+      authSession: 'session-4',
+      next: [{ action: 'action:signup:confirm:v1' }],
+      reason: 'validation_error',
+      customErrorCode: 'domain_not_allowed',
+      customErrorMessage: 'Use your work email.',
+    });
+  });
+
+  test('a non-string custom error code or message is left out of the next step', async () => {
+    const { embedded } = setup({}, () =>
+      json({ ...nextBody('session-4', emailNext), custom_error_code: 7, custom_error_message: null }, 403)
+    );
+
+    const step = await identify(embedded);
+    expect(step).not.toHaveProperty('customErrorCode');
+    expect(step).not.toHaveProperty('customErrorMessage');
   });
 
   test('an unknown item stays in the list, in place, next to the known ones', async () => {

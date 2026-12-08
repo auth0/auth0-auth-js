@@ -13,6 +13,7 @@ describe('parseNextAction', () => {
   describe('actions without fields', () => {
     test.each([
       'action:identify:email:v1',
+      'action:identify:phone:v1',
       'action:identify:username:v1',
       'action:verify:password:v1',
     ])('%s is parsed to itself', (action) => {
@@ -49,8 +50,50 @@ describe('parseNextAction', () => {
     });
   });
 
+  describe('action:challenge:phone:v1', () => {
+    test('is parsed to camelCase', () => {
+      expect(
+        parseNextAction({
+          action: 'action:challenge:phone:v1',
+          index: 2,
+          identifier: '+1******89',
+          delivery_methods: ['text', 'voice'],
+        })
+      ).toEqual({
+        action: 'action:challenge:phone:v1',
+        index: 2,
+        identifier: '+1******89',
+        deliveryMethods: ['text', 'voice'],
+      });
+    });
+
+    test('drops a delivery method the SDK does not know and non-string entries', () => {
+      expect(
+        parseNextAction({
+          action: 'action:challenge:phone:v1',
+          index: 0,
+          identifier: 'x',
+          delivery_methods: ['text', 'whatsapp', 7, null],
+        })
+      ).toEqual({ action: 'action:challenge:phone:v1', index: 0, identifier: 'x', deliveryMethods: ['text'] });
+    });
+
+    test.each([
+      ['no delivery_methods', { index: 0, identifier: 'x' }],
+      ['delivery_methods not an array', { index: 0, identifier: 'x', delivery_methods: 'text' }],
+      ['no index', { identifier: 'x', delivery_methods: ['text'] }],
+      ['no identifier', { index: 0, delivery_methods: ['text'] }],
+      ['no delivery method the SDK knows', { index: 0, identifier: 'x', delivery_methods: ['whatsapp'] }],
+      ['an empty list of delivery methods', { index: 0, identifier: 'x', delivery_methods: [] }],
+    ])('%s becomes unknown', (_name, fields) => {
+      expect(parseNextAction({ action: 'action:challenge:phone:v1', ...fields })).toEqual(
+        unknown('action:challenge:phone:v1')
+      );
+    });
+  });
+
   describe('action:verify:otp:v1', () => {
-    test.each(['email'])('channel %s is parsed', (channel) => {
+    test.each(['email', 'sms', 'voice'])('channel %s is parsed', (channel) => {
       expect(parseNextAction({ action: 'action:verify:otp:v1', channel })).toEqual({
         action: 'action:verify:otp:v1',
         channel,
@@ -72,6 +115,102 @@ describe('parseNextAction', () => {
       ['a non-string identifier', { channel: 'email', identifier: 1 }],
     ])('%s becomes unknown', (_name, fields) => {
       expect(parseNextAction({ action: 'action:verify:otp:v1', ...fields })).toEqual(unknown('action:verify:otp:v1'));
+    });
+  });
+
+  describe('action:signup:v1', () => {
+    const signup = (fields: Record<string, unknown>) => parseNextAction({ action: 'action:signup:v1', ...fields });
+
+    test('turns the identifier map into an ordered list', () => {
+      expect(
+        signup({ identifiers: { phone_number: { required: false }, email: { required: true } } })
+      ).toEqual({
+        action: 'action:signup:v1',
+        identifiers: [
+          { type: 'email', required: true },
+          { type: 'phone', required: false },
+        ],
+      });
+    });
+
+    test('accepts a single identifier', () => {
+      expect(signup({ identifiers: { phone_number: { required: true } } })).toEqual({
+        action: 'action:signup:v1',
+        identifiers: [{ type: 'phone', required: true }],
+      });
+    });
+
+    test('accepts no identifiers at all', () => {
+      expect(signup({ identifiers: {} })).toEqual({ action: 'action:signup:v1', identifiers: [] });
+    });
+
+    test('reads the password requirement', () => {
+      expect(
+        signup({
+          identifiers: { email: { required: true } },
+          authentication_methods: { password: { required: true }, passkey: { required: false } },
+        })
+      ).toEqual({
+        action: 'action:signup:v1',
+        identifiers: [{ type: 'email', required: true }],
+        authenticationMethods: { password: { required: true } },
+      });
+    });
+
+    test('leaves authenticationMethods out when there is no password entry', () => {
+      expect(
+        signup({ identifiers: { email: { required: true } }, authentication_methods: { passkey: { required: false } } })
+      ).toEqual({ action: 'action:signup:v1', identifiers: [{ type: 'email', required: true }] });
+    });
+
+    test.each([
+      ['no identifiers', {}],
+      ['identifiers not an object', { identifiers: [] }],
+      ['an identifier entry that is not an object', { identifiers: { email: true } }],
+      ['an identifier entry without a boolean required', { identifiers: { email: { required: 'yes' } } }],
+      ['authentication_methods not an object', { identifiers: {}, authentication_methods: 'password' }],
+      ['a password entry without a boolean required', { identifiers: {}, authentication_methods: { password: {} } }],
+    ])('%s becomes unknown', (_name, fields) => {
+      expect(signup(fields)).toEqual(unknown('action:signup:v1'));
+    });
+  });
+
+  describe('action:signup:confirm:v1', () => {
+    const confirm = (fields: Record<string, unknown>) =>
+      parseNextAction({ action: 'action:signup:confirm:v1', ...fields });
+
+    test('without password options is parsed to itself', () => {
+      expect(confirm({})).toEqual({ action: 'action:signup:confirm:v1' });
+    });
+
+    test('reads the password policy', () => {
+      expect(
+        confirm({ password_complexity_options: { min_length: 8, character_types: ['lowercase', 'number'] } })
+      ).toEqual({
+        action: 'action:signup:confirm:v1',
+        passwordComplexity: { minLength: 8, characterTypes: ['lowercase', 'number'] },
+      });
+    });
+
+    test('defaults characterTypes to an empty list and drops non-strings', () => {
+      expect(confirm({ password_complexity_options: { min_length: 6 } })).toEqual({
+        action: 'action:signup:confirm:v1',
+        passwordComplexity: { minLength: 6, characterTypes: [] },
+      });
+      expect(confirm({ password_complexity_options: { min_length: 6, character_types: ['special', 3] } })).toEqual({
+        action: 'action:signup:confirm:v1',
+        passwordComplexity: { minLength: 6, characterTypes: ['special'] },
+      });
+    });
+
+    test.each([
+      ['options that are not an object', { password_complexity_options: 8 }],
+      ['no min_length', { password_complexity_options: { character_types: [] } }],
+      ['a zero min_length', { password_complexity_options: { min_length: 0 } }],
+      ['a fractional min_length', { password_complexity_options: { min_length: 1.5 } }],
+      ['character_types that is not an array', { password_complexity_options: { min_length: 8, character_types: 'a' } }],
+    ])('%s becomes unknown', (_name, fields) => {
+      expect(confirm(fields)).toEqual(unknown('action:signup:confirm:v1'));
     });
   });
 

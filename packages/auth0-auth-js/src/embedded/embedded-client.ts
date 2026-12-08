@@ -15,13 +15,16 @@ import { EmbeddedAuthorizeError } from './errors.js';
 import type {
   EmbeddedAuthorizeOptions,
   EmbeddedChallengeOptions,
+  EmbeddedChallengePhoneOptions,
   EmbeddedClientOptions,
+  EmbeddedConfirmSignupOptions,
   EmbeddedGetTokenOptions,
   EmbeddedIdentifyOptions,
   EmbeddedIdentifierType,
   EmbeddedNextStep,
   EmbeddedStartStep,
   EmbeddedStep,
+  EmbeddedStepOptions,
   EmbeddedVerifyOtpOptions,
   EmbeddedVerifyPasswordOptions,
 } from './types.js';
@@ -33,6 +36,7 @@ const EMBEDDED_GRANT_TYPE = 'authorization_code';
 
 const IDENTIFY_ACTIONS: ReadonlyMap<EmbeddedIdentifierType, string> = new Map([
   ['email', 'action:identify:email:v1'],
+  ['phone', 'action:identify:phone:v1'],
   ['username', 'action:identify:username:v1'],
 ]);
 
@@ -224,6 +228,9 @@ export class EmbeddedClient {
         authSession: step.authSession,
         next: step.next,
         ...(step.reason !== undefined && { reason: step.reason }),
+        // A pre-user-registration Action that rejects the signup input keeps the flow open, and says why.
+        ...(parsed.customErrorCode !== undefined && { customErrorCode: parsed.customErrorCode }),
+        ...(parsed.customErrorMessage !== undefined && { customErrorMessage: parsed.customErrorMessage }),
       };
     }
 
@@ -326,17 +333,17 @@ export class EmbeddedClient {
   }
 
   /**
-   * Sends the email address or username the user typed.
+   * Sends the email address, phone number or username the user typed.
    *
    * @param options - The latest `authSession`, the identifier and what kind it is
    * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
-   * @throws {TypeError} When `type` is not `email` or `username`
+   * @throws {TypeError} When `type` is not `email`, `phone` or `username`
    * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
    */
   async identify(options: EmbeddedIdentifyOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
     const action = IDENTIFY_ACTIONS.get(options.type);
     if (!action) {
-      throw new TypeError("identify: 'type' must be 'email' or 'username'.");
+      throw new TypeError("identify: 'type' must be 'email', 'phone' or 'username'.");
     }
     return this.#step(options.authSession, action, { [options.type]: options.identifier }, requestOptions);
   }
@@ -350,6 +357,26 @@ export class EmbeddedClient {
    */
   async challengeEmail(options: EmbeddedChallengeOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
     return this.#step(options.authSession, 'action:challenge:email:v1', { index: options.index }, requestOptions);
+  }
+
+  /**
+   * Asks Auth0 to send a one-time code to one of the user's phones, by text or by voice.
+   *
+   * @param options - The latest `authSession`, the `index` of the `action:challenge:phone:v1` item and how to
+   * deliver the code
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
+   */
+  async challengePhone(
+    options: EmbeddedChallengePhoneOptions,
+    requestOptions?: RequestOptions
+  ): Promise<EmbeddedStep> {
+    return this.#step(
+      options.authSession,
+      'action:challenge:phone:v1',
+      { index: options.index, delivery_method: options.deliveryMethod },
+      requestOptions
+    );
   }
 
   /**
@@ -386,6 +413,52 @@ export class EmbeddedClient {
     requestOptions?: RequestOptions
   ): Promise<EmbeddedStep> {
     return this.#step(options.authSession, 'action:verify:password:v1', { password: options.password }, requestOptions);
+  }
+
+  /**
+   * Starts a signup the user chose. Offer it when the first step's `next` contains
+   * `action:signup:v1`.
+   *
+   * The next step asks for the identifiers the connection collects at signup (email, phone), so
+   * send them with {@link EmbeddedClient.identify} and the code Auth0 sends to each with
+   * {@link EmbeddedClient.verifyOtp}. Once an identifier is verified, `next` offers
+   * `action:signup:confirm:v1`. Always follow the `next` list instead of this order.
+   *
+   * @param options - The latest `authSession`
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request, for example when the
+   * connection does not allow signup
+   */
+  async signup(options: EmbeddedStepOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
+    return this.#step(options.authSession, 'action:signup:v1', {}, requestOptions);
+  }
+
+  /**
+   * Finishes a signup. Send the password when the connection collects one. An empty password is
+   * left out of the request, like no password. Send `customFields` when the tenant's
+   * pre-user-registration Action reads them.
+   *
+   * Input the connection does not accept is not an error: the result is a `next` step with
+   * `reason` set to `invalid_password`, `password_required`, `password_not_accepted`,
+   * `password_leaked` or `custom_fields_max_size_exceeded`. When a pre-user-registration Action
+   * rejects the input, `reason` is `validation_error` and the step carries the Action's
+   * `customErrorCode` and `customErrorMessage`.
+   *
+   * @param options - The latest `authSession` and, when needed, the new password and custom fields
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request, for example when a
+   * pre-user-registration Action denies the signup
+   */
+  async confirmSignup(options: EmbeddedConfirmSignupOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
+    return this.#step(
+      options.authSession,
+      'action:signup:confirm:v1',
+      {
+        ...(options.password ? { password: options.password } : {}),
+        ...(options.customFields !== undefined && { custom_fields: options.customFields }),
+      },
+      requestOptions
+    );
   }
 
   /**
