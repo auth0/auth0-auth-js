@@ -798,10 +798,11 @@ export interface GetAccessTokenOptions {
   /**
    * Optional audience for the requested access token. It is sent to Auth0 when a refresh is needed.
    *
-   * If not provided, the access token of the latest login is returned while it is valid. Once it has expired, the
-   * SDK refreshes without requesting an audience, so Auth0 issues the token for the audience of the session's refresh
-   * token. When that is known to belong to an earlier login (the latest login returned no refresh token), the latest
-   * login's token cannot be refreshed, and a `TokenByRefreshTokenError` is thrown without sending a refresh.
+   * If not provided, the token is looked up under the audience of the latest login, and it must still cover the asked
+   * (or configured) scope: a token that does not is refreshed, as one that has expired is. That refresh requests no
+   * audience, so Auth0 issues the token for the audience of the session's refresh token. When that is known to belong
+   * to an earlier login (the latest login returned no refresh token), the latest login's token cannot be refreshed, and
+   * a `TokenByRefreshTokenError` is thrown without sending a refresh.
    * @example 'https://api.example.com'
    */
   audience?: string;
