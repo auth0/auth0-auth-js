@@ -26,6 +26,7 @@ Using this SDK as-is in your application may not be trivial, as it is designed t
 - [6. Database Connections (Sign-up & Change Password)](#6-database-connections-sign-up--change-password)
 - [7. Anonymous Sessions](#7-anonymous-sessions)
 - [8. Passkeys](#8-passkeys)
+- [9. Embedded Authorize](#9-embedded-authorize)
 
 ### 1. Install the SDK
 
@@ -343,7 +344,7 @@ Logging in and logging out both end the anonymous session for you. Every login m
 > Anonymous Sessions are in Early Access and have to be enabled on your tenant.
 
 > [!NOTE]
-> `startInteractiveLogin()` automatically links an active anonymous session to the user at login via a Session Transfer Ticket. For login methods that do not go through `/authorize` (`passkey.complete()`, `passkey.getToken()`, `completePasswordless()`, `loginBackchannel()`, and similar), the link is unavailable — do the merge in your own application with the anonymous `sub`.
+> `startInteractiveLogin()` automatically links an active anonymous session to the user at login via a Session Transfer Ticket. For login methods that do not go through `/authorize` (`passkey.complete()`, `passkey.getToken()`, `embedded.*`, `completePasswordless()`, `loginBackchannel()`, and similar), the link is unavailable — do the merge in your own application with the anonymous `sub`.
 
 For the full API, the store options, the clearing behaviour and the details on linking an anonymous session to the user created at login, see the [Anonymous Sessions section in EXAMPLES.md](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-server-js/EXAMPLES.md#anonymous-sessions).
 
@@ -367,6 +368,28 @@ await auth0.passkey.complete({ credential, verification }, { request, reply });
 The lower-level `passkey.register()`, `passkey.challenge()` and `passkey.getToken()` keep no flow state and leave the `authSession` to your application. Use them only when you need to keep the flow yourself.
 
 For the dashboard setup, identifier verification, error handling and how the two sets of methods differ, see the [Passkeys section in EXAMPLES.md](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-server-js/EXAMPLES.md#login-and-signup-using-passkeys).
+
+### 9. Embedded Authorize
+
+The `ServerClient` exposes an `embedded` sub-client to sign users in with screens your application builds, while Auth0 decides the steps (`POST /e/authorize`, no redirect to Universal Login). Every method is one HTTP request of your application. The SDK keeps the flow, including the Auth0 `auth_session` and the PKCE verifier, in the Transaction Store, and when Auth0 is satisfied it exchanges the code for tokens and writes the session.
+
+```ts
+// Start. `result.next` lists what the user can do. Pick the screen by `action`, never by position.
+const result = await auth0.embedded.authorize({ connection: 'Username-Password-Authentication' }, { request, reply });
+
+// Send the user's input with the method that matches the action you showed.
+const step = await auth0.embedded.identify({ identifier: 'user@example.com', type: 'email' }, { request, reply });
+//   ...challengeEmail(), verifyOtp(), verifyPassword()
+
+if (step.status === 'authenticated') {
+  // The session is written. Redirect the user into your application.
+}
+// Otherwise show `step.next` (and `step.reason`, when the input was not enough) and repeat.
+```
+
+Use `embedded.getNext()` to show the current step again after a page reload. The application must be first-party and confidential (a `clientSecret`; `useMtls` is not verified at this endpoint), the tenant must have Embedded Authorize turned on, and the client must have no `organization`. The flow takes several cookies with `CookieTransactionStore`: read [Choosing a Transaction Store](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-server-js/EXAMPLES.md#choosing-a-transaction-store) before you go to production.
+
+For the prerequisites, the steps, the reasons and errors, what happens to the stored login after each result, and the security notes, see the [Embedded Authorize section in EXAMPLES.md](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-server-js/EXAMPLES.md#login-using-embedded-authorize).
 
 ## Feedback
 

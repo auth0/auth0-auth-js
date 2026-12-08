@@ -67,26 +67,37 @@
   - [Passing `StoreOptions`](#passing-storeoptions-5)
   - [Using a custom Transaction Store](#using-a-custom-transaction-store)
   - [Keeping the `authSession` yourself](#keeping-the-authsession-yourself)
+- [Login using Embedded Authorize](#login-using-embedded-authorize)
+  - [How it works](#how-it-works)
+  - [Starting a login](#starting-a-login-1)
+  - [Showing a step](#showing-a-step)
+  - [Wrong input is not an error](#wrong-input-is-not-an-error)
+  - [Example: Server Routes](#example-server-routes)
+  - [What happens to the stored login](#what-happens-to-the-stored-login)
+  - [Handling errors](#handling-errors-1)
+  - [Choosing a Transaction Store](#choosing-a-transaction-store)
+  - [Passing `StoreOptions`](#passing-storeoptions-6)
+  - [Security notes](#security-notes)
 - [Login using Custom Token Exchange](#login-using-custom-token-exchange)
   - [Performing a delegation exchange without a session](#performing-a-delegation-exchange-without-a-session)
   - [Using actor tokens for delegation](#using-actor-tokens-for-delegation)
-  - [Passing `StoreOptions`](#passing-storeoptions-6)
-- [Retrieving User Information](#retrieving-user-information)
   - [Passing `StoreOptions`](#passing-storeoptions-7)
+- [Retrieving User Information](#retrieving-user-information)
+  - [Passing `StoreOptions`](#passing-storeoptions-8)
 - [Impersonation via Session Transfer](#impersonation-via-session-transfer)
   - [Initiator: requesting a Session Transfer Token and redirecting](#initiator-requesting-a-session-transfer-token-and-redirecting)
   - [Target: redeeming the Session Transfer Token](#target-redeeming-the-session-transfer-token)
   - [Reading the `act` claim on the impersonation session](#reading-the-act-claim-on-the-impersonation-session)
 - [Retrieving the logged-in User](#retrieving-the-logged-in-user)
-  - [Passing `StoreOptions`](#passing-storeoptions-8)
-- [Retrieving the Session Data](#retrieving-the-session-data)
   - [Passing `StoreOptions`](#passing-storeoptions-9)
+- [Retrieving the Session Data](#retrieving-the-session-data)
+  - [Passing `StoreOptions`](#passing-storeoptions-10)
 - [Retrieving an Access Token](#retrieving-an-access-token)
   - [Using Multi-Resource Refresh Tokens (MRRT)](#using-multi-resource-refresh-tokens-mrrt)
   - [Modifying Token Scopes](#modifying-token-scopes)
-  - [Passing `StoreOptions`](#passing-storeoptions-10)
-- [Retrieving an Access Token for a Connection](#retrieving-an-access-token-for-a-connection)
   - [Passing `StoreOptions`](#passing-storeoptions-11)
+- [Retrieving an Access Token for a Connection](#retrieving-an-access-token-for-a-connection)
+  - [Passing `StoreOptions`](#passing-storeoptions-12)
 - [Accessing the full HTTP response](#accessing-the-full-http-response)
 - [Revoking a Refresh Token](#revoking-a-refresh-token)
   - [Revoking the session token](#revoking-the-session-token)
@@ -97,9 +108,9 @@
   - [Skipping the logout confirmation prompt](#skipping-the-logout-confirmation-prompt)
   - [Passing `state`](#passing-state)
   - [Choosing the logout endpoint](#choosing-the-logout-endpoint)
-  - [Passing `StoreOptions`](#passing-storeoptions-12)
-- [Handle Backchannel Logout](#handle-backchannel-logout)
   - [Passing `StoreOptions`](#passing-storeoptions-13)
+- [Handle Backchannel Logout](#handle-backchannel-logout)
+  - [Passing `StoreOptions`](#passing-storeoptions-14)
 - [Per-Request Options](#per-request-options)
   - [Argument shape](#argument-shape)
   - [Cancelling a request](#cancelling-a-request)
@@ -447,6 +458,8 @@ const serverClient = new ServerClient({
 ```
 
 A passkey flow started with `passkey.startSignup()` or `passkey.startLogin()` is kept in the Transaction Store under its own identifier, `__a0_passkey_tx`, which `passkeyTransactionIdentifier` changes. No identifier may be the start of another one, so that the cookies of the stores can never share a name. The passkey methods throw an `InvalidConfigurationError` when `passkeyTransactionIdentifier` starts with, or is the start of, `transactionIdentifier`, `stateIdentifier` or, when an `anonymousStore` is configured, `anonymousSessionIdentifier`. If you use your own transaction store, see [Using a custom Transaction Store](#using-a-custom-transaction-store).
+
+A login started with `embedded.authorize()` is kept under `__a0_embedded_tx` (and `__a0_embedded_tx.1`, `__a0_embedded_tx.2`, and so on, because it takes several entries), which `embeddedTransactionIdentifier` changes. The same prefix rule applies, and it also covers `passkeyTransactionIdentifier`. See [Choosing a Transaction Store](#choosing-a-transaction-store).
 
 ### Running parallel logins
 
@@ -948,7 +961,7 @@ The `session token` is stripped from the result, so it never reaches your applic
 
 An anonymous session ends in one of three ways.
 
-**Logging in ends it, automatically.** Every method that writes a user session drops the anonymous session right after: `completeInteractiveLogin()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `loginBackchannel()`, `loginWithCustomTokenExchange()`, `passkey.complete()`, `passkey.getToken()` and `mfa.verify()`. Nothing to call, and nothing left behind:
+**Logging in ends it, automatically.** Every method that writes a user session drops the anonymous session right after: `completeInteractiveLogin()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `loginBackchannel()`, `loginWithCustomTokenExchange()`, `passkey.complete()`, `passkey.getToken()`, `mfa.verify()` and the `embedded.*` step that finishes a login. Nothing to call, and nothing left behind:
 
 ```ts
 fastify.get('/auth/callback', async (request, reply) => {
@@ -1060,7 +1073,7 @@ try {
 
 No extra configuration is required. The ticket is a short-lived (30-second) stateless JWE and is consumed once. If minting the ticket fails for any reason, login continues without it — the anonymous session is simply not linked on that attempt (fail-open). Auth0 also fails open if the ticket has expired by the time `/authorize` processes it, so a slow network or a delayed redirect does not block login.
 
-The logins that do not go through `/authorize` cannot carry the ticket. `passkey.complete()`, `passkey.getToken()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `loginBackchannel()`, and `loginWithCustomTokenExchange()` take no anonymous session parameter, and Auth0 ignores any anonymous session on those endpoints. For those flows, do the merge in your own application as shown in [Merging what the visitor did before they logged in](#merging-what-the-visitor-did-before-they-logged-in).
+The logins that do not go through `/authorize` cannot carry the ticket. `passkey.complete()`, `passkey.getToken()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `loginBackchannel()`, and `loginWithCustomTokenExchange()` take no anonymous session parameter, and Auth0 ignores any anonymous session on those endpoints. The `embedded.*` steps send no anonymous session either, so they do not link it. For those flows, do the merge in your own application as shown in [Merging what the visitor did before they logged in](#merging-what-the-visitor-did-before-they-logged-in).
 
 ### Prerequisites for anonymous sessions
 
@@ -1901,7 +1914,7 @@ Read more above in [Configuring the Store](#configuring-the-store)
 
 ### Using a custom Transaction Store
 
-The passkey methods keep their flow in the same `transactionStore` as the redirect-login flows, under their own identifier (`__a0_passkey_tx` by default). `CookieTransactionStore` already does everything below. If you use your own store, for example one backed by Redis:
+The passkey methods keep their flow in the same `transactionStore` as the redirect-login flows, under their own identifier (`__a0_passkey_tx` by default). The `embedded.*` methods do the same under `__a0_embedded_tx`, and spread one login over several entries named `__a0_embedded_tx`, `__a0_embedded_tx.1`, `__a0_embedded_tx.2`, and so on: key all of them by the identifier you receive, and delete them when the SDK does. A store that ignores the identifier cannot hold the embedded login. `CookieTransactionStore` already does everything below. If you use your own store, for example one backed by Redis:
 
 - Keep entries on the server, or encrypt and authenticate them, as `CookieTransactionStore` does through `AbstractTransactionStore`. They hold secrets such as the `authSession`, and the domain that the SDK sends your client credentials to when it completes the flow.
 - Key entries by the `identifier` the SDK passes, for example as `<browser id>:<identifier>`, and keep every property of the `TransactionData` you receive. A store that ignores the identifier keeps one entry for both flows, so one flow replaces or reads the other's entry. Before the passkey methods, the SDK used only one identifier with this store, so check an existing store before you use them.
@@ -1953,6 +1966,234 @@ Handle the errors as in the [`passkey.complete()` table](#handling-errors-and-re
 - After a wrong code (`isRetryable`), call `passkey.getToken()` again with the same `authSession` (Auth0 returns it unchanged as `error.authSession`) and the same `credential`, sending codes only for the identifiers in `error.verificationRequired`.
 - Only Auth0 reports an `invalid_request`, for example for a missing code. The attempt usually stays open: fix the request and send it again with the same `authSession` and `credential`.
 - There is no `MissingTransactionError`. To start again, call `passkey.register()` or `passkey.challenge()`. Restarting a signup sends new codes, so let the user decide.
+
+## Login using Embedded Authorize
+
+Embedded Authorize lets your application show its own sign-in screens, while Auth0 decides which steps the user has to take. Your server calls `embedded.authorize()` to start, shows one of the actions Auth0 offers, and sends the user's input with the matching method (`identify()`, `challengeEmail()`, `verifyOtp()`, `verifyPassword()`). When Auth0 has everything it needs, the SDK exchanges the authorization code for tokens, writes the session like any other login, and tells you the user is signed in.
+
+It uses `POST /e/authorize` instead of a redirect to Universal Login. Use it when you must keep the user on your own screens. Prefer [`startInteractiveLogin()`](#starting-interactive-login) when you can: Universal Login gets new sign-in methods and security features without a change in your application.
+
+> [!IMPORTANT]
+> Before you use it, check the following.
+>
+> 1. **The tenant has Embedded Authorize turned on.** If it does not, `/e/authorize` answers `404` and the SDK throws an `EmbeddedAuthorizeError` with `error: 'feature_disabled'`.
+> 2. **The application** is first-party, has Embedded Authorize enabled, is OIDC conformant, and is **confidential**: configure a `clientSecret` on the `ServerClient`. A public client cannot use it. (`useMtls` is accepted by the SDK, which then sends no secret and leaves the certificate to your `customFetch`, but whether `/e/authorize` accepts it on your domain is not verified: prefer `clientSecret`.) An application configured only with a `clientAssertionSigningKey` (private key JWT) cannot start a flow: `embedded.authorize()` throws `NotSupportedError` before it sends anything. The application must not be set to require an organization, and the `ServerClient` must not have an `organization` or `authorizationParams.organization`: `/e/authorize` has no organization, so `embedded.authorize()` throws `InvalidConfigurationError` instead of silently ignoring it.
+> 3. **A database connection** is enabled for the application, with the sign-in method your first step needs: an email one-time code or a password.
+> 4. Sign-in methods and security features that depend on your tenant (for example signup and multi-factor authentication) are offered only when your tenant has them turned on and your `capabilities` allow them.
+
+### How it works
+
+Every `embedded.*` method is one HTTP request of your application. It reads the flow from the Transaction Store, sends one request to Auth0 with the stored `auth_session`, stores the new `auth_session`, and returns what to show next. The `auth_session` and the PKCE verifier stay in the Transaction Store, so they never reach your code or the browser's JavaScript. With `CookieTransactionStore`, they travel only inside encrypted `httpOnly` cookies.
+
+| Method | Use it for |
+|--------|------------|
+| `embedded.authorize()` | Start a login. Returns the first `next` list. |
+| `embedded.identify()` | `action:identify:email:v1`, `action:identify:username:v1` (and `...phone...`) |
+| `embedded.challengeEmail()` | `action:challenge:email:v1`: send a code to one of the user's email addresses |
+| `embedded.verifyOtp()` | `action:verify:otp:v1`: the code the user typed |
+| `embedded.verifyPassword()` | `action:verify:password:v1`: the password the user typed |
+| `embedded.getNext()` | Show the current step again after a page reload. No request to Auth0. It can delete the entries of a login that has expired or is not complete. |
+
+Every step method returns one of two results:
+
+```ts
+// More input is needed. Show one of the actions in `next`.
+{ status: 'next', next: NextAction[], reason?: EmbeddedReason }
+
+// Done. The session is written. Redirect the user into your application.
+{ status: 'authenticated' }
+```
+
+### Starting a login
+
+```ts
+const result = await serverClient.embedded.authorize(
+  { connection: 'Username-Password-Authentication' },
+  { request, reply } // StoreOptions, as for the other methods
+);
+
+// result.status === 'next'
+// result.next lists what the user can do now
+```
+
+`scope` and `audience` default to the ones in the client's [`authorizationParams`](#configuring-the-authorizationparams-globally). `openid` is always added to the scope, because the SDK needs the ID token to write the session.
+
+Starting a login replaces the one in progress in the same browser. A login expires 15 minutes after it starts, like Auth0's `auth_session`.
+
+#### Choosing `capabilities`
+
+`capabilities` is the list of actions your screens can show. **Auth0 offers only the actions you list**, and it offers a sign-in method only when you listed every action that method needs: for example `identify`, `challenge` and `verify` for a code, or `identify` and `verify:password` for a password. If you leave it out, the SDK lists the actions this version has a method for:
+
+```ts
+[
+  'action:identify:email:v1',
+  'action:identify:username:v1',
+  'action:challenge:email:v1',
+  'action:verify:otp:v1',
+  'action:verify:password:v1',
+];
+```
+
+Pass your own list when your screens show fewer or more actions. If nothing is left to offer, Auth0 ends the flow with `access_denied` and `reason: 'no_next_steps'`: your `capabilities` do not fit the connection. `EMBEDDED_CAPABILITIES` lists every action the underlying client can send, but this version of `ServerClient` has methods for the five above only.
+
+### Showing a step
+
+`next` is a list of `NextAction` items. **Pick the screen by `action`, never by the position in the list**, and do not let one item hide another: more than one can be offered at once (for example `action:verify:password:v1` next to `action:challenge:email:v1`).
+
+| `action` | Show | Send with |
+|----------|------|-----------|
+| `action:identify:email:v1`, `action:identify:username:v1` | A field for the identifier | `identify({ identifier, type })` |
+| `action:challenge:email:v1` | A "send me a code" button for `identifier` (masked) | `challengeEmail({ index })` |
+| `action:verify:otp:v1` | A code field. `channel` says where the code went | `verifyOtp({ otp, type? })` |
+| `action:verify:password:v1` | A password field | `verifyPassword({ password })` |
+| `unknown` | Nothing. Fall back to a redirect login | n/a |
+
+`index` is the `index` of the item the user picked. It selects which of the user's email addresses to use. `identifier` comes from Auth0: render it as text.
+
+`unknown` means Auth0 offered an action this version of the SDK does not know, or a known one with a field the SDK could not read. `NextAction` gets new members over time, so a `switch` that ends in a `never` check stops compiling after an upgrade that adds one. Handle `unknown`, for example with a link to `startInteractiveLogin()`.
+
+For a code, `verifyOtp()` sends `type: 'oob'` unless you say otherwise: a code Auth0 sent by email, SMS or voice. Use `type: 'totp'` for a code from an authenticator app. Take it from `channel` of the `action:verify:otp:v1` item: `email`, `sms` and `voice` mean `'oob'`, and `totp` means `'totp'`.
+
+### Wrong input is not an error
+
+When the input was not enough, Auth0 answers with a `next` step and a `reason`. These are not errors: show the screen again with a message.
+
+| `reason` | Meaning |
+|----------|---------|
+| `invalid_identifier_or_code` | The identifier or code was rejected. On purpose, the same for a wrong code and an unknown user |
+| `invalid_code` | A code was wrong, once the user is known |
+| `invalid_identifier_or_password` | The username or password was rejected |
+| `unknown_error` | Something unexpected. Try again |
+
+Auth0 adds reasons over time, and `EmbeddedReason` includes a plain `string` for that: treat a reason you do not know as a generic "try again". Do not try to tell a wrong identifier from a wrong code: Auth0 hides it on purpose.
+
+A code can fail to arrive without any sign, so offer a "send again" button that calls `challengeEmail()` again.
+
+### Example: Server Routes
+
+The following Fastify example starts a login, shows the current step after a reload, and sends one step per request. `renderStep` stands for your own code that picks the screen from `next`. The last argument of each SDK call could be a [`RequestOptions`](#per-request-options) object.
+
+```ts
+import {
+  EmbeddedAuthorizeError,
+  MissingTransactionError,
+  TokenByCodeError,
+} from '@auth0/auth0-server-js';
+
+// Start. Call it again to start over: it replaces the login in progress.
+fastify.post('/login', async (request, reply) => {
+  const result = await serverClient.embedded.authorize(
+    { connection: 'Username-Password-Authentication' },
+    { request, reply }
+  );
+  return renderStep(reply, result);
+});
+
+// After a reload: show the current step, or the start screen when there is no login in progress.
+fastify.get('/login', async (request, reply) => {
+  const next = await serverClient.embedded.getNext({ request, reply });
+  return next ? renderStep(reply, { status: 'next', next }) : reply.view('login-start');
+});
+
+// One route, one SDK call per request.
+fastify.post('/login/step', async (request, reply) => {
+  const e = serverClient.embedded;
+  const store = { request, reply };
+  const body = request.body as Record<string, string>;
+  const steps: Record<string, () => ReturnType<typeof e.identify>> = {
+    identify: () => e.identify({ identifier: body.identifier, type: body.type as 'email' | 'username' }, store),
+    challengeEmail: () => e.challengeEmail({ index: Number(body.index) }, store),
+    verifyOtp: () => e.verifyOtp({ otp: body.otp, type: body.otpType === 'totp' ? 'totp' : 'oob' }, store),
+    verifyPassword: () => e.verifyPassword({ password: body.password }, store),
+  };
+
+  if (!Object.hasOwn(steps, body.step)) {
+    return reply.code(400).send();
+  }
+
+  try {
+    const result = await steps[body.step]!();
+    return result.status === 'authenticated' ? reply.redirect('/profile') : renderStep(reply, result);
+  } catch (error) {
+    if (error instanceof MissingTransactionError) {
+      return reply.redirect('/login'); // expired or never started: start again
+    }
+    if (error instanceof EmbeddedAuthorizeError) {
+      if (error.error === 'invalid_grant') {
+        // A double submit, or the login expired. Show what is stored now: the step the first request
+        // produced, or the start screen when nothing is stored.
+        return reply.redirect('/login');
+      }
+      return error.isRetryable
+        ? renderStep(reply, { status: 'next', next: (await e.getNext(store)) ?? [], reason: 'unknown_error' })
+        : reply.redirect('/login/redirect'); // an app route that calls startInteractiveLogin()
+    }
+    if (error instanceof TokenByCodeError) {
+      return reply.redirect('/login'); // the code could not be exchanged: start again
+    }
+    throw error;
+  }
+});
+```
+
+Protect your own step routes against CSRF: anyone who can make the user's browser post to them can push input into the user's flow. And send each SDK call in its own request: the flow is read from the incoming request's cookies, so a second call in the same request would send a stale `auth_session`.
+
+### What happens to the stored login
+
+| Result of a step | Stored login | What you get |
+|------------------|--------------|--------------|
+| More input is needed | Replaced with the new `auth_session` and `next`. The 15 minutes do not restart. | `{ status: 'next' }` |
+| Auth0 issues the code | **Deleted before the code is exchanged**, so a failing exchange leaves no login behind. Then the session is written. | `{ status: 'authenticated' }`, or `TokenByCodeError` |
+| The user is blocked or the application is not allowed (`access_denied`, `unauthorized_client`, `invalid_client`, a 401 or 404) | Deleted | `EmbeddedAuthorizeError` |
+| `invalid_grant`: the `auth_session` expired, is unknown or was already used | Left as it is | `EmbeddedAuthorizeError`. Start again with `authorize()`. |
+| `invalid_request`, a rate limit (429), a server error (5xx), a network error, an answer the SDK cannot read (`invalid_response`), `unknown_error` | Kept: you may call again | `EmbeddedAuthorizeError` |
+| No login in progress, or it expired | n/a | `MissingTransactionError` |
+
+`invalid_grant` leaves the login alone on purpose. With replay protection on, Auth0 accepts each `auth_session` once. If two requests read the same stored login (a double click, or two tabs), the first wins and stores the next `auth_session`, and the other gets `invalid_grant`. Deleting on `invalid_grant` would delete the winner's login. Calling `authorize()` again replaces whatever is stored.
+
+"Kept" means you may call again. With replay protection on, a retry after a failure that reached Auth0's handler returns `invalid_grant`, and you start again. The SDK never resends a step on its own.
+
+### Handling errors
+
+| Error | When |
+|-------|------|
+| `MissingTransactionError` | No login in progress, it expired, or part of it is gone. Nothing was sent to Auth0. Start again. |
+| `EmbeddedAuthorizeError` | Auth0 rejected the step, or could not be reached. Read `error`, `reason`, `statusCode`, `headers` (`Set-Cookie` removed) and `isRetryable`. `error: 'feature_disabled'` means the tenant does not have Embedded Authorize turned on. |
+| `TokenByCodeError` | The final exchange of the code failed. The login is already deleted: start again. |
+| `SessionExpiredError` | The ID token's `session_expiry` is already in the past. Nothing is persisted. |
+| `InvalidConfigurationError` | An `organization` is configured, or `embeddedTransactionIdentifier` collides with another store identifier. Nothing was sent to Auth0. |
+| `MissingClientAuthError`, `NotSupportedError` | The client has no secret or mTLS, or only a client assertion key. Nothing was sent to Auth0. |
+
+`isRetryable` is `true` for a server error, a tenant-wide rate limit (a 429 that is not `too_many_requests`; wait for `Retry-After`) and a network failure (except an invalid domain). It is `false` for everything else, including `too_many_requests`: attack protection blocked this user or IP, so calling again does not help. Do not retry in a loop.
+
+The message and the fields of the error never contain the `auth_session`, a password, a code or your client secret. `error`, `reason`, `customErrorCode` and `customErrorMessage` are text the server sent: show them as text.
+
+### Choosing a Transaction Store
+
+The `auth_session` Auth0 returns is large (about 4 KB), so an encrypted login does not fit one cookie. The SDK stores it in several entries, each small enough for a cookie: `__a0_embedded_tx`, `__a0_embedded_tx.1`, `__a0_embedded_tx.2`, and so on. Expect about three cookies and 7 to 8 KB of `Cookie` header while a login is in progress. They are deleted when the login ends.
+
+That is more than the 4 KB of a single cookie, and close to the default limit of some reverse proxies (for example 8 KB for a request header line in nginx). If your proxy limits the `Cookie` header, or you want less data in the browser, **use a server-side Transaction Store** (for example one backed by Redis, see [Using a custom Transaction Store](#using-a-custom-transaction-store)). The SDK then writes the same entries there, keyed by the identifier, and the browser only needs to carry whatever your store uses to find them.
+
+`embeddedTransactionIdentifier` changes the first identifier (default `__a0_embedded_tx`). The same prefix rule as for `passkeyTransactionIdentifier` applies: it must not be the start of `transactionIdentifier`, `stateIdentifier`, `passkeyTransactionIdentifier` or `anonymousSessionIdentifier`, and none of them may be the start of it. `embedded.*` methods throw `InvalidConfigurationError` otherwise.
+
+If a custom store fails while the SDK keeps the new `auth_session`, the error is thrown. The same happens when the new `auth_session` is too large to store (`invalid_response`). Auth0 has already moved the flow on, so the stored login is out of date and the user has to start again.
+
+A server-side store has to keep the entries per browser. The identifiers are the same for every user, so use `storeOptions` to find the entries of the browser that made the request, for example under its session id in your own cookie. Write and delete the entries of one browser one request at a time, or atomically: two requests that overlap can leave a login that is not complete. The SDK takes an incomplete login as no login, and the user starts again.
+
+`embedded.getNext()` can delete what is left of a login that has expired or is not complete, so give it `storeOptions` that can set cookies when you use a cookie-backed store.
+
+### Passing `StoreOptions`
+
+Like the other methods, every `embedded.*` method that reads or writes a store takes `StoreOptions` after its options: `embedded.identify(options, storeOptions)`. `getNext(storeOptions)` takes them as its only argument. In resolver mode, `authorize()` uses them to resolve the domain, and the login keeps that domain: every later step and the token exchange go to the tenant that started it, whatever the resolver returns for the later request.
+
+### Security notes
+
+- `authSession`, the PKCE verifier, the authorization code, passwords, one-time codes and the client secret are never logged, never in error messages and never in the browser's JavaScript. Do not log the bodies of your own step routes.
+- PKCE is always on. The SDK sends an `S256` challenge and uses the verifier only in the final token request.
+- **Rate limits use your server's IP.** Auth0 sees the address of the server that calls `/e/authorize`, not the user's. IP-based limits therefore count all your users together, and one abusive user can lock out the others. Rate-limit your own step routes per user and per IP, and tell your Auth0 contact if this matters to you.
+- **No Auth0 session in the browser.** The login runs from your server and the SDK never passes Auth0's cookies to the browser, so the user has no single sign-on session at Auth0 after it. An application that uses a redirect login will ask them to sign in again. `logout()` clears your application's session.
+- **Anti-enumeration is Auth0's job.** A wrong code and an unknown user look the same. Do not add a signal in your screens or your own error handling.
+- Auth0 offers an action only when it is in `capabilities`, but always pick the screen from the `next` list you received.
 
 ## Login using Custom Token Exchange
 
@@ -3141,6 +3382,7 @@ The following methods throw `EnterpriseConnectNotSupportedError` in EC mode:
 | `mfa` (getter) | Session-dependent sub-client |
 | `passkey` (getter) | Session-dependent sub-client |
 | `database` (getter) | Session-dependent sub-client |
+| `embedded` (getter) | Session-dependent sub-client |
 
 ```ts
 import { EnterpriseConnectNotSupportedError } from '@auth0/auth0-server-js';
@@ -3275,7 +3517,7 @@ const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:3000' 
 
 ### Sub-client argument shapes
 
-The `database`, `passkey` and `mfa` sub-clients accept `requestOptions` too, but their argument shapes are not all the same. The three MFA methods that never touch the state store take `requestOptions` as their *second* argument. Their optional `storeOptions` comes *third*, and is only used to resolve the tenant in [Resolver Mode](#resolver-mode):
+The `database`, `passkey`, `embedded` and `mfa` sub-clients accept `requestOptions` too, but their argument shapes are not all the same. The three MFA methods that never touch the state store take `requestOptions` as their *second* argument. Their optional `storeOptions` comes *third*, and is only used to resolve the tenant in [Resolver Mode](#resolver-mode):
 
 | Method | Shape |
 |--------|-------|
@@ -3289,6 +3531,12 @@ The `database`, `passkey` and `mfa` sub-clients accept `requestOptions` too, but
 | `passkey.register` | `(options, storeOptions?, requestOptions?)` |
 | `passkey.challenge` | `(options?, storeOptions?, requestOptions?)` |
 | `passkey.getToken` | `(options, storeOptions?, requestOptions?)` |
+| `embedded.authorize` | `(options, storeOptions?, requestOptions?)` |
+| `embedded.identify` | `(options, storeOptions?, requestOptions?)` |
+| `embedded.challengeEmail` | `(options, storeOptions?, requestOptions?)` |
+| `embedded.verifyOtp` | `(options, storeOptions?, requestOptions?)` |
+| `embedded.verifyPassword` | `(options, storeOptions?, requestOptions?)` |
+| `embedded.getNext` | `(storeOptions?)`: sends no request |
 | `database.signUp` | `(options, storeOptions?, requestOptions?)` |
 | `database.changePassword` | `(options, storeOptions?, requestOptions?)` |
 

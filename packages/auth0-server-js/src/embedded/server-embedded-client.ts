@@ -1,0 +1,451 @@
+import { EmbeddedAuthorizeError } from '@auth0/auth0-auth-js';
+import type {
+  AuthClient,
+  EmbeddedCapability,
+  EmbeddedStep,
+  NextAction,
+  RequestOptions,
+  TokenResponse,
+} from '@auth0/auth0-auth-js';
+import { InvalidConfigurationError, MissingTransactionError } from '../errors.js';
+import { applySessionExpiryAtLogin, updateStateData } from '../state/utils.js';
+import { ensureOpenIdScope } from '../utils.js';
+import { EMBEDDED_FLOW_LIFETIME } from './embedded-flow.js';
+import type { EmbeddedFlow, EmbeddedFlowStore, StoredEmbeddedFlow } from './embedded-flow.js';
+import type {
+  EmbeddedAuthorizeOptions,
+  EmbeddedChallengeInput,
+  EmbeddedIdentifyInput,
+  EmbeddedNext,
+  EmbeddedResult,
+  EmbeddedVerifyOtpInput,
+  EmbeddedVerifyPasswordInput,
+} from './types.js';
+import type { StateStore } from '../types.js';
+
+/**
+ * @internal
+ * Options for constructing a ServerEmbeddedClient.
+ *
+ * Like the passkey client, it resolves the domain per call, so it keeps working in resolver (multi-tenant)
+ * mode: it receives the parent client's `resolveDomain` and `getAuthClient` helpers.
+ */
+export interface ServerEmbeddedClientOptions<TStoreOptions = unknown> {
+  resolveDomain: (storeOptions?: TStoreOptions) => Promise<string>;
+  getAuthClient: (domain: string) => AuthClient;
+  stateStore: StateStore<TStoreOptions>;
+  stateStoreIdentifier: string;
+  /**
+   * Where `authorize()` keeps the flow for the steps that follow.
+   */
+  flow: EmbeddedFlowStore<TStoreOptions>;
+  defaultScope?: string;
+  defaultAudience?: string;
+  /**
+   * Whether the client is configured with an organization. `/e/authorize` has none, so `authorize()` refuses.
+   */
+  organizationConfigured: boolean;
+  /**
+   * Called after a login has written the user session, so the parent client can clear the anonymous
+   * session. Must never throw: a login has already succeeded by the time it runs.
+   */
+  onUserSessionEstablished?: (storeOptions?: TStoreOptions) => Promise<void>;
+}
+
+/**
+ * The actions this version of the SDK has a method for. Auth0 offers only the actions the client lists,
+ * so an action without a method would be a screen the application cannot act on.
+ */
+const DEFAULT_EMBEDDED_CAPABILITIES: readonly EmbeddedCapability[] = Object.freeze([
+  'action:identify:email:v1',
+  'action:identify:username:v1',
+  'action:challenge:email:v1',
+  'action:verify:otp:v1',
+  'action:verify:password:v1',
+]);
+
+/**
+ * The step an `embedded.*` method sends: the Auth0 call, given the client for the flow's domain and the
+ * latest `auth_session`.
+ */
+type SendStep = (client: AuthClient['embedded'], authSession: string) => Promise<EmbeddedStep>;
+
+/**
+ * Whether a failed step ended the flow, so that nothing more can be done with its `auth_session`: the user
+ * is blocked or the application is not allowed to do this (`access_denied`, `unauthorized_client`,
+ * `invalid_client`), or the endpoint does not exist for the tenant.
+ *
+ * A rate limit (429) does not end it, and neither does a call that was wrong (`invalid_request`), a server
+ * error or a network error: the same `auth_session` may still be good. `invalid_grant` is left alone on
+ * purpose, see `#settleFailedStep`.
+ */
+const endsFlow = (error: EmbeddedAuthorizeError): boolean => {
+  if (error.statusCode === 429) {
+    return false;
+  }
+
+  return (
+    error.statusCode === 401 ||
+    error.statusCode === 404 ||
+    error.error === 'access_denied' ||
+    error.error === 'unauthorized_client' ||
+    error.error === 'invalid_client'
+  );
+};
+
+/**
+ * Embedded Authorize: sign users in with screens your application builds, while Auth0 decides the steps.
+ *
+ * Every method does one thing for one HTTP request of your application: it reads the flow from the
+ * Transaction Store, sends one request to Auth0 with the stored `auth_session`, stores the new
+ * `auth_session`, and returns what to show next. The `auth_session` and the PKCE verifier never reach your
+ * code or the browser. When Auth0 issues the authorization code, the SDK exchanges it for tokens, writes the
+ * session like any other login, and returns `{ status: 'authenticated' }`.
+ *
+ * @category Sub-clients
+ */
+export class ServerEmbeddedClient<TStoreOptions = unknown> {
+  readonly #options: ServerEmbeddedClientOptions<TStoreOptions>;
+
+  /**
+   * @internal
+   */
+  constructor(options: ServerEmbeddedClientOptions<TStoreOptions>) {
+    this.#options = options;
+  }
+
+  /**
+   * Starts a login and stores the flow in the Transaction Store (with `CookieTransactionStore`, the
+   * encrypted `__a0_embedded_tx` cookies).
+   *
+   * Sends `POST /e/authorize` with the connection, the `capabilities` and a fresh PKCE challenge, and
+   * returns what the user can do first. Show one of the `next` items and send the input with the matching
+   * method of this client.
+   *
+   * One login runs per browser at a time: starting a new one replaces the stored one. If Auth0 rejects the
+   * start, the stored flow, if any, is not touched. A flow expires 15 minutes after it starts.
+   *
+   * Which actions Auth0 offers depends on the actions you list in `capabilities` and on your tenant,
+   * application and connection. For example, a sign-in method is offered only when you listed every action
+   * it needs (`identify`, `challenge` and `verify` for a code, or `identify` and `verify:password`).
+   * Without `capabilities`, the default list is used: the actions this version has a method for.
+   *
+   * In resolver (multi-tenant) mode, `storeOptions` choose the domain, and the flow keeps it: every later step
+   * and the token exchange go to the tenant that started the flow.
+   *
+   * The application must be a first-party, confidential application with Embedded Authorize turned on, and a
+   * `clientSecret` configured. (With `useMtls` the SDK sends no secret, and your `customFetch` has to present the
+   * certificate: whether `/e/authorize` accepts it on your domain is not verified. Prefer `clientSecret`.) It must
+   * not be set to require an organization. `openid` is added to the scope when it is missing.
+   *
+   * @param options The connection, and optionally the `capabilities`, `scope` and `audience`.
+   * @param storeOptions Options passed to the Transaction Store, which this method writes to (a cookie-backed store needs what its `CookieHandler` uses to set the cookie), and used to resolve the domain in resolver mode.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the request to Auth0.
+   *
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request or cannot be reached. `isRetryable` says whether trying again can help. `error: 'feature_disabled'` means the tenant does not have Embedded Authorize turned on.
+   * @throws {InvalidConfigurationError} When the client has an `organization` (in the options or in `authorizationParams`), because `/e/authorize` has no organization, or when `embeddedTransactionIdentifier` and another store identifier are a prefix of one another. Auth0 is not called.
+   * @throws {MissingClientAuthError} When the client has neither `clientSecret` nor `useMtls`. Auth0 is not called.
+   * @throws {NotSupportedError} When the client only has `clientAssertionSigningKey`: starting a flow with a client assertion is not supported yet.
+   *
+   * @returns A promise resolving to what the user can do first.
+   */
+  async authorize(
+    options: EmbeddedAuthorizeOptions,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<EmbeddedNext> {
+    this.#options.flow.assertPrefixFree();
+
+    if (this.#options.organizationConfigured) {
+      throw new InvalidConfigurationError(
+        'Embedded Authorize does not support organizations: `/e/authorize` takes no organization, so the login would ' +
+          'ignore the one configured on the ServerClient. Remove `organization` and `authorizationParams.organization`, or use `startInteractiveLogin()`.'
+      );
+    }
+
+    const domain = await this.#options.resolveDomain(storeOptions);
+    const authClient = this.#options.getAuthClient(domain);
+    // A blank audience is no audience.
+    const audience = options.audience || this.#options.defaultAudience || undefined;
+
+    const step = await authClient.embedded.authorize(
+      {
+        connection: options.connection,
+        capabilities: options.capabilities ?? DEFAULT_EMBEDDED_CAPABILITIES,
+        scope: ensureOpenIdScope(options.scope ?? this.#options.defaultScope),
+        ...(audience !== undefined && { audience }),
+      },
+      requestOptions
+    );
+
+    await this.#options.flow.write(
+      {
+        authSession: step.authSession,
+        next: step.next,
+        domain,
+        codeVerifier: step.codeVerifier,
+        ...(audience !== undefined && { audience }),
+        expiresAt: Math.floor(Date.now() / 1000) + EMBEDDED_FLOW_LIFETIME,
+      },
+      storeOptions
+    );
+
+    return this.#toNext(step.next, step.reason);
+  }
+
+  /**
+   * Sends what the user typed to identify themselves: an email address, a phone number or a username.
+   *
+   * Call it for an `action:identify:email:v1`, `action:identify:phone:v1` or `action:identify:username:v1`
+   * item, with the matching `type`. Auth0 does not say whether the identifier belongs to a user: a wrong
+   * identifier and a wrong code look the same, on purpose. Do not try to tell them apart.
+   *
+   * The SDK does not check the identifier. Auth0 decides, and answers with a `reason` or an error.
+   *
+   * @param options What the user typed, and what it is.
+   * @param storeOptions Options passed to the Transaction Store, and to the State Store when this step finishes the login.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the request to Auth0.
+   *
+   * @throws {TypeError} When `type` is not `email`, `phone` or `username`. Auth0 is not called, and the flow is kept.
+   * @throws {MissingTransactionError} When no login is in progress or it has expired. Call `authorize()`. Auth0 is not called.
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the step or cannot be reached. See the documentation for what happens to the stored flow.
+   * @throws {TokenByCodeError} When this step finishes the login and the token exchange fails. The flow is already deleted: start again with `authorize()`.
+   * @throws {SessionExpiredError} When this step finishes the login and the ID token's `session_expiry` is already in the past; nothing is persisted.
+   * @throws {InvalidConfigurationError} When `embeddedTransactionIdentifier` and another store identifier are a prefix of one another. Auth0 is not called.
+   *
+   * @returns A promise resolving to the next step, or `{ status: 'authenticated' }`.
+   */
+  async identify(
+    options: EmbeddedIdentifyInput,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<EmbeddedResult> {
+    return this.#step(
+      (client, authSession) =>
+        client.identify({ identifier: options.identifier, type: options.type, authSession }, requestOptions),
+      storeOptions,
+      requestOptions
+    );
+  }
+
+  /**
+   * Asks Auth0 to send a one-time code to the user's email address.
+   *
+   * Call it for an `action:challenge:email:v1` item, with its `index`. The next step is an
+   * `action:verify:otp:v1` item: show a field for the code, and send it with {@link ServerEmbeddedClient.verifyOtp}.
+   * A code can fail to arrive without any sign, so offer a "send again" button that calls this again.
+   *
+   * @param options The `index` of the item the user picked.
+   * @param storeOptions Options passed to the Transaction Store, and to the State Store when this step finishes the login.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the request to Auth0.
+   *
+   * @throws {MissingTransactionError} When no login is in progress or it has expired. Call `authorize()`. Auth0 is not called.
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the step or cannot be reached. See the documentation for what happens to the stored flow.
+   * @throws {TokenByCodeError} When this step finishes the login and the token exchange fails. The flow is already deleted: start again with `authorize()`.
+   * @throws {SessionExpiredError} When this step finishes the login and the ID token's `session_expiry` is already in the past; nothing is persisted.
+   * @throws {InvalidConfigurationError} When `embeddedTransactionIdentifier` and another store identifier are a prefix of one another. Auth0 is not called.
+   *
+   * @returns A promise resolving to the next step, or `{ status: 'authenticated' }`.
+   */
+  async challengeEmail(
+    options: EmbeddedChallengeInput,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<EmbeddedResult> {
+    return this.#step(
+      (client, authSession) => client.challengeEmail({ index: options.index, authSession }, requestOptions),
+      storeOptions,
+      requestOptions
+    );
+  }
+
+  /**
+   * Sends the one-time code the user typed.
+   *
+   * Call it for an `action:verify:otp:v1` item. A wrong code is **not** an error: the result is a `next` step
+   * with `reason: 'invalid_code'` or `'invalid_identifier_or_code'`, so show the same screen again with a
+   * message. After too many wrong codes the flow ends with an `EmbeddedAuthorizeError`
+   * (`access_denied`, reason `too_many_wrong_otp_attempts`).
+   *
+   * `type` is `'oob'` by default: a code Auth0 sent by email, SMS or voice. Use `'totp'` for a code from an
+   * authenticator app. Take it from `channel` of the `action:verify:otp:v1` item.
+   *
+   * @param options The code, and optionally its `type`.
+   * @param storeOptions Options passed to the Transaction Store, and to the State Store when this step finishes the login.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the request to Auth0, and to the token exchange when this step finishes the login.
+   *
+   * @throws {MissingTransactionError} When no login is in progress or it has expired. Call `authorize()`. Auth0 is not called.
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the step or cannot be reached. See the documentation for what happens to the stored flow.
+   * @throws {TokenByCodeError} When this step finishes the login and the token exchange fails. The flow is already deleted: start again with `authorize()`.
+   * @throws {SessionExpiredError} When this step finishes the login and the ID token's `session_expiry` is already in the past; nothing is persisted.
+   * @throws {InvalidConfigurationError} When `embeddedTransactionIdentifier` and another store identifier are a prefix of one another. Auth0 is not called.
+   *
+   * @returns A promise resolving to the next step, or `{ status: 'authenticated' }`.
+   */
+  async verifyOtp(
+    options: EmbeddedVerifyOtpInput,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<EmbeddedResult> {
+    return this.#step(
+      (client, authSession) =>
+        client.verifyOtp({ otp: options.otp, type: options.type, authSession }, requestOptions),
+      storeOptions,
+      requestOptions
+    );
+  }
+
+  /**
+   * Sends the password the user typed.
+   *
+   * Call it for an `action:verify:password:v1` item. A wrong password is **not** an error: the result is a
+   * `next` step with `reason: 'invalid_identifier_or_password'`. Do not log or store the password.
+   *
+   * @param options The password.
+   * @param storeOptions Options passed to the Transaction Store, and to the State Store when this step finishes the login.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the request to Auth0, and to the token exchange when this step finishes the login.
+   *
+   * @throws {MissingTransactionError} When no login is in progress or it has expired. Call `authorize()`. Auth0 is not called.
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the step or cannot be reached. See the documentation for what happens to the stored flow.
+   * @throws {TokenByCodeError} When this step finishes the login and the token exchange fails. The flow is already deleted: start again with `authorize()`.
+   * @throws {SessionExpiredError} When this step finishes the login and the ID token's `session_expiry` is already in the past; nothing is persisted.
+   * @throws {InvalidConfigurationError} When `embeddedTransactionIdentifier` and another store identifier are a prefix of one another. Auth0 is not called.
+   *
+   * @returns A promise resolving to the next step, or `{ status: 'authenticated' }`.
+   */
+  async verifyPassword(
+    options: EmbeddedVerifyPasswordInput,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<EmbeddedResult> {
+    return this.#step(
+      (client, authSession) => client.verifyPassword({ password: options.password, authSession }, requestOptions),
+      storeOptions,
+      requestOptions
+    );
+  }
+
+  /**
+   * Returns what the user can do now, from the stored flow. No request is sent to Auth0.
+   *
+   * Use it after a page reload, to show the current step again, and to find out whether a login is in
+   * progress. Returns `undefined` when there is none, or when it has expired.
+   *
+   * It can delete what is left of a flow that has expired or is not complete, so `storeOptions` must be able to
+   * set cookies when you use a cookie-backed store.
+   *
+   * @param storeOptions Options passed to the Transaction Store.
+   *
+   * @returns A promise resolving to the current `next` list, or `undefined`.
+   */
+  async getNext(storeOptions?: TStoreOptions): Promise<NextAction[] | undefined> {
+    return (await this.#options.flow.read(storeOptions))?.next;
+  }
+
+  /**
+   * Sends one step to Auth0 for the stored flow, and keeps the flow in line with the answer.
+   *
+   * | Answer | Stored flow | Result |
+   * | --- | --- | --- |
+   * | `next` | Replaced: the new `auth_session` and `next`, the same expiry | `{ status: 'next' }` |
+   * | authorization code | Deleted, then the code is exchanged and the session written | `{ status: 'authenticated' }` |
+   * | error that ends the flow | Deleted | `EmbeddedAuthorizeError` |
+   * | `invalid_grant` | Left alone | `EmbeddedAuthorizeError` |
+   * | any other error | Kept | `EmbeddedAuthorizeError` |
+   */
+  async #step(
+    send: SendStep,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<EmbeddedResult> {
+    const flow = await this.#options.flow.read(storeOptions);
+
+    if (!flow) {
+      throw new MissingTransactionError(
+        'There is no embedded login in progress, or it has expired. Call `embedded.authorize()` first.'
+      );
+    }
+
+    const authClient = this.#options.getAuthClient(flow.domain);
+    let step: EmbeddedStep;
+
+    try {
+      step = await send(authClient.embedded, flow.authSession);
+    } catch (e: unknown) {
+      await this.#settleFailedStep(flow, e, storeOptions);
+      throw e;
+    }
+
+    if (step.status === 'next') {
+      const { parts, ...current } = flow;
+
+      await this.#options.flow.write({ ...current, authSession: step.authSession, next: step.next }, storeOptions, parts);
+
+      return this.#toNext(step.next, step.reason);
+    }
+
+    // The authorization code is single use and the flow has nothing left to do. Delete the flow before the
+    // exchange, so that a failing exchange cannot leave a flow that would only be answered with
+    // `invalid_grant`. Best effort: Auth0 has issued the code, so a failing store must not cost the user this login.
+    await this.#clearBestEffort(flow.parts, storeOptions);
+
+    const tokenResponse = await authClient.embedded.getTokenByCode(
+      { code: step.code, codeVerifier: flow.codeVerifier },
+      requestOptions
+    );
+
+    await this.#persistSession(flow, tokenResponse, storeOptions);
+
+    return { status: 'authenticated' };
+  }
+
+  #toNext(next: NextAction[], reason: EmbeddedNext['reason']): EmbeddedNext {
+    return { status: 'next', next, ...(reason !== undefined && { reason }) };
+  }
+
+  /**
+   * Deletes the flow when the failure ended it. Never throws: the error the caller has to handle is the one
+   * from Auth0, and a flow left behind expires.
+   *
+   * An `invalid_grant` leaves the flow alone. With replay protection on, two requests that read the same flow
+   * both send its `auth_session`: the first one wins and stores the next one, and the other gets `invalid_grant`.
+   * Deleting on `invalid_grant` would delete the winner's flow. The application restarts with `authorize()`,
+   * which replaces whatever is stored.
+   */
+  async #settleFailedStep(flow: StoredEmbeddedFlow, error: unknown, storeOptions?: TStoreOptions): Promise<void> {
+    if (error instanceof EmbeddedAuthorizeError && endsFlow(error)) {
+      await this.#clearBestEffort(flow.parts, storeOptions);
+    }
+  }
+
+  async #clearBestEffort(parts: number, storeOptions?: TStoreOptions): Promise<void> {
+    try {
+      await this.#options.flow.clear(parts, storeOptions);
+    } catch {
+      // see above
+    }
+  }
+
+  /**
+   * Writes the session for the user who just logged in, as `passkey.complete()` does: a session of the same
+   * user is merged, a session of another user is replaced, and the `session_expiry` ceiling is applied.
+   */
+  async #persistSession(
+    flow: EmbeddedFlow,
+    tokenResponse: TokenResponse,
+    storeOptions?: TStoreOptions
+  ): Promise<void> {
+    const { stateStore, stateStoreIdentifier } = this.#options;
+    const existingStateData = await stateStore.get(stateStoreIdentifier, storeOptions);
+
+    const stateData = applySessionExpiryAtLogin(
+      updateStateData(flow.audience ?? 'default', existingStateData, tokenResponse, { domain: flow.domain }),
+      tokenResponse.claims
+    );
+
+    await stateStore.set(stateStoreIdentifier, stateData, true, storeOptions);
+
+    // The visitor is authenticated now, so the anonymous session they may have had is over.
+    await this.#options.onUserSessionEstablished?.(storeOptions);
+  }
+}
