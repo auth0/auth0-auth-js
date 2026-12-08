@@ -14,6 +14,14 @@ import type { ApiResponse, TokenResponse } from '../src/types.js';
 import type { GrantRequestFn } from '../src/passwordless/types.js';
 import type { SignUpResult } from '../src/database/types.js';
 import type { PasskeyCredentialResponse } from '../src/passkey/types.js';
+import { EMBEDDED_CAPABILITIES, EmbeddedAuthorizeError } from '../src/embedded/index.js';
+import type {
+  EmbeddedCapability,
+  EmbeddedReason,
+  EmbeddedStartStep,
+  EmbeddedStep,
+  NextAction,
+} from '../src/embedded/index.js';
 
 // Dummy client instance (type-level only)
 declare const client: AuthClient;
@@ -163,6 +171,61 @@ async function typeCheckBackchannelAuthenticationGrantNoFullResponse() {
 }
 
 // ----------------------------------------------------------------------------
+// T-EMBEDDED: Embedded Authorize public types
+// ----------------------------------------------------------------------------
+
+async function typeCheckEmbedded() {
+  // authorize() accepts the frozen default list and returns a start step with the verifier
+  const start: EmbeddedStartStep = await client.embedded.authorize({
+    connection: 'db',
+    capabilities: EMBEDDED_CAPABILITIES,
+  });
+  const verifier: string = start.codeVerifier;
+
+  // A step is `next` or `code`, narrowed by `status`
+  const step: EmbeddedStep = await client.embedded.verifyOtp({ authSession: start.authSession, otp: '123456' });
+  if (step.status === 'code') {
+    // getTokenByCode: no flag -> TokenResponse; fullResponse -> ApiResponse<TokenResponse>
+    const tokens: TokenResponse = await client.embedded.getTokenByCode({ code: step.code, codeVerifier: verifier });
+    const full: ApiResponse<TokenResponse> = await client.embedded.getTokenByCode({
+      code: step.code,
+      codeVerifier: verifier,
+      fullResponse: true,
+    });
+    void [tokens, full];
+  } else {
+    const reason: EmbeddedReason | undefined = step.reason;
+    void reason;
+    for (const item of step.next) {
+      renderItem(item);
+    }
+  }
+}
+
+// `NextAction` narrows by `action`. The `never` check fails to compile when a new member is added
+// without a case, which is what a consumer's exhaustive switch relies on.
+function renderItem(item: NextAction): string {
+  switch (item.action) {
+    case 'action:identify:email:v1':
+      return item.action;
+    case 'action:challenge:email:v1':
+      return `${item.index} ${item.identifier}`;
+    case 'action:verify:otp:v1':
+      return `${item.channel} ${item.identifier ?? ''}`;
+    case 'unknown':
+      return item.rawAction;
+    default: {
+      const exhaustive: never = item;
+      return exhaustive;
+    }
+  }
+}
+
+// Every capability is a valid `action` of the same wire name
+const _capability: EmbeddedCapability = 'action:verify:otp:v1';
+const _error = new EmbeddedAuthorizeError('m', { error: 'e', isRetryable: false });
+
+// ----------------------------------------------------------------------------
 // T-AUTH-GRANTREQFN-EXPORT: GrantRequestFn is exported from passwordless
 // ----------------------------------------------------------------------------
 
@@ -172,3 +235,6 @@ const _grantRequestFnCheck: GrantRequestFn = null!;
 void typeCheckFullResponseOverloads;
 void typeCheckBackchannelAuthenticationGrantNoFullResponse;
 void _grantRequestFnCheck;
+void typeCheckEmbedded;
+void _capability;
+void _error;

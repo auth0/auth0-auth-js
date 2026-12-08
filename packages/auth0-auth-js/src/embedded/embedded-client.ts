@@ -1,0 +1,422 @@
+import { calculatePKCECodeChallenge, randomPKCECodeVerifier } from 'openid-client';
+import type { ApiResponse, FullResponseOption, RequestOptions, TokenResponse } from '../types.js';
+import { composeRequestFetch } from '../request-fetch.js';
+import { getTelemetryConfig, type TelemetryConfig } from '../telemetry.js';
+import {
+  MissingCapturedResponseError,
+  MissingClientAuthError,
+  NotSupportedError,
+  NotSupportedErrorCode,
+  TokenByCodeError,
+  toOAuth2Error,
+} from '../errors.js';
+import { attachHttpMetadata, filterSensitiveHeaders } from '../utils.js';
+import { EmbeddedAuthorizeError } from './errors.js';
+import type {
+  EmbeddedAuthorizeOptions,
+  EmbeddedChallengeOptions,
+  EmbeddedClientOptions,
+  EmbeddedGetTokenOptions,
+  EmbeddedIdentifyOptions,
+  EmbeddedIdentifierType,
+  EmbeddedNextStep,
+  EmbeddedStartStep,
+  EmbeddedStep,
+  EmbeddedVerifyOtpOptions,
+} from './types.js';
+import type { GrantRequestFn } from '../passkey/types.js';
+import { parseAuthorizationCode, parseErrorBody, parseInsufficientAuthorization, parseJson } from './utils.js';
+
+/** Grant type for the token request that finishes an embedded flow. */
+const EMBEDDED_GRANT_TYPE = 'authorization_code';
+
+const IDENTIFY_ACTIONS: ReadonlyMap<EmbeddedIdentifierType, string> = new Map([
+  ['email', 'action:identify:email:v1'],
+]);
+
+/**
+ * Whether a thrown value is a caller-initiated cancellation (an aborted signal or a timeout),
+ * which is not a network failure and must reach the caller unchanged.
+ */
+function isAbort(e: unknown): boolean {
+  const name = typeof e === 'object' && e !== null ? (e as { name?: unknown }).name : undefined;
+  return name === 'AbortError' || name === 'TimeoutError';
+}
+
+const MACHINE_TOKEN = /^[A-Za-z][A-Za-z0-9_]{1,63}$/;
+
+/**
+ * A short machine token that says why a request failed (for example `ENOTFOUND`, `ECONNREFUSED`
+ * or `ERR_INVALID_URL`), read from the error's `cause.code` or `code`. Never the message: it can
+ * name the host or a proxy, and the request carries credentials. The error `name` is not used:
+ * a failed `fetch` is always a `TypeError`, which says nothing.
+ */
+function describeFetchFailure(e: unknown): string | undefined {
+  const pick = (value: unknown) => (typeof value === 'string' && MACHINE_TOKEN.test(value) ? value : undefined);
+  const error = typeof e === 'object' && e !== null ? (e as { code?: unknown; cause?: unknown }) : {};
+  const cause = typeof error.cause === 'object' && error.cause !== null ? (error.cause as { code?: unknown }) : {};
+  return pick(cause.code) ?? pick(error.code);
+}
+
+function isParsableUrl(url: string): boolean {
+  try {
+    new URL(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Makes a string the server sent safe to put in an error message: control characters, which could
+ * forge a log line, and bidirectional or line-separator characters are removed, and the length is
+ * capped.
+ */
+function sanitizeForMessage(value: string): string {
+  return value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, '').slice(0, 200);
+}
+
+/**
+ * Sub-client for Embedded Authorize: sign users in with screens you build, while Auth0 decides
+ * the steps.
+ *
+ * You start a flow with {@link EmbeddedClient.authorize}. Auth0 answers with the steps the user
+ * can take (`next`). You render one, send the user's input with the matching method, and get the
+ * next list, until Auth0 issues an authorization code. You exchange the code for tokens with
+ * {@link EmbeddedClient.getTokenByCode}.
+ *
+ * This client is stateless: it keeps nothing between calls. You keep the latest `authSession`
+ * (it changes with every step) and the `codeVerifier` (returned once, at the start) yourself, on
+ * the server. Both are credentials.
+ *
+ * Needs a first-party, confidential application with Embedded Authorize turned on, and a tenant
+ * where the feature is enabled.
+ *
+ * @example
+ * ```typescript
+ * const start = await authClient.embedded.authorize({
+ *   connection: 'Username-Password-Authentication',
+ *   capabilities: EMBEDDED_CAPABILITIES,
+ *   scope: 'openid profile email',
+ * });
+ * const { codeVerifier } = start;
+ *
+ * // Render start.next, collect the input, then:
+ * let step = await authClient.embedded.identify({
+ *   authSession: start.authSession,
+ *   identifier: 'user@example.com',
+ *   type: 'email',
+ * });
+ * // ...more steps, each with the latest step.authSession, until:
+ * if (step.status === 'code') {
+ *   const tokens = await authClient.embedded.getTokenByCode({ code: step.code, codeVerifier });
+ * }
+ * ```
+ *
+ * @category Embedded Authorization
+ */
+export class EmbeddedClient {
+  #url: string;
+  #clientId: string;
+  #clientSecret?: string;
+  #useMtls: boolean;
+  #hasClientAssertion: boolean;
+  #customFetch: typeof fetch;
+  #telemetryConfig: TelemetryConfig;
+  #grantRequest: GrantRequestFn;
+
+  /**
+   * @internal
+   */
+  constructor(options: EmbeddedClientOptions) {
+    this.#url = `${options.baseUrl ?? `https://${options.domain}`}/e/authorize`;
+    this.#clientId = options.clientId;
+    this.#clientSecret = options.clientSecret;
+    this.#useMtls = options.useMtls ?? false;
+    this.#hasClientAssertion = options.hasClientAssertion ?? false;
+    this.#customFetch = options.customFetch ?? ((...args) => fetch(...args));
+    this.#telemetryConfig = options.telemetryConfig ?? getTelemetryConfig();
+    this.#grantRequest = options.grantRequest;
+  }
+
+  /**
+   * Builds the fetch used for a raw (non-`openid-client`) request, composing the
+   * caller's {@link RequestOptions} over the sub-client's base fetch.
+   */
+  #fetchFor(requestOptions?: RequestOptions): typeof fetch {
+    return composeRequestFetch(this.#customFetch, requestOptions, this.#telemetryConfig);
+  }
+
+  /**
+   * The client credential for the start request. Later steps carry none: the `auth_session` is
+   * the credential.
+   */
+  #startClientAuth(): Record<string, string> {
+    if (this.#useMtls) {
+      return {};
+    }
+    if (this.#clientSecret) {
+      return { client_secret: this.#clientSecret };
+    }
+    if (this.#hasClientAssertion) {
+      throw new NotSupportedError(
+        NotSupportedErrorCode.EMBEDDED_CLIENT_ASSERTION_NOT_SUPPORTED,
+        'Starting an embedded authorization with a client assertion (private_key_jwt) is not supported. ' +
+          'Configure a client secret or mTLS.'
+      );
+    }
+    throw new MissingClientAuthError();
+  }
+
+  /**
+   * Sends one request to `/e/authorize` and turns the answer into a step or a thrown error.
+   */
+  async #send(
+    body: Record<string, unknown>,
+    requestOptions?: RequestOptions,
+    { isStart = false }: { isStart?: boolean } = {}
+  ): Promise<EmbeddedStep> {
+    let response: Response;
+    let text: string;
+    try {
+      response = await this.#fetchFor(requestOptions)(this.#url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      text = await response.text();
+    } catch (e) {
+      // The caller cancelled (any abort reason, or a timeout): that is not a network failure.
+      if (isAbort(e) || requestOptions?.signal?.aborted) throw e;
+      // Only Node puts `ERR_INVALID_URL` on the error `fetch` throws for a URL it cannot parse. Deno
+      // and others put nothing, so check the URL itself and the result is the same on every runtime.
+      const failure = isParsableUrl(this.#url) ? describeFetchFailure(e) : 'ERR_INVALID_URL';
+      throw new EmbeddedAuthorizeError(`The request to Auth0 failed${failure ? ` (${failure})` : ''}.`, {
+        error: 'network_error',
+        reason: failure,
+        // An invalid URL is a configuration mistake, not something that retrying fixes.
+        isRetryable: failure !== 'ERR_INVALID_URL',
+      });
+    }
+
+    const json = parseJson(text);
+
+    if (response.ok) {
+      const code = parseAuthorizationCode(json);
+      // A start cannot be answered with a code: nothing was authenticated yet.
+      if (code && !isStart) {
+        return { status: 'code', code };
+      }
+      throw this.#invalidResponse(response);
+    }
+
+    const parsed = parseErrorBody(json);
+
+    if (response.status === 403 && parsed?.error === 'insufficient_authorization') {
+      const step = parseInsufficientAuthorization(json);
+      if (!step) {
+        throw this.#invalidResponse(response);
+      }
+      return {
+        status: 'next',
+        authSession: step.authSession,
+        next: step.next,
+        ...(step.reason !== undefined && { reason: step.reason }),
+      };
+    }
+
+    throw this.#toError(response, parsed);
+  }
+
+  #invalidResponse(response: Response): EmbeddedAuthorizeError {
+    return new EmbeddedAuthorizeError('Auth0 returned a response this SDK could not read.', {
+      error: 'invalid_response',
+      statusCode: response.status,
+      headers: filterSensitiveHeaders(response.headers),
+      isRetryable: false,
+    });
+  }
+
+  #toError(response: Response, parsed: ReturnType<typeof parseErrorBody>): EmbeddedAuthorizeError {
+    const status = response.status;
+    // Without a JSON `error`: a plain 404 means the feature is off for the tenant.
+    const fallback = status === 404 ? 'feature_disabled' : status >= 500 ? 'server_error' : 'unknown_error';
+    const error = parsed?.error ?? fallback;
+    const reason = parsed?.errorDescription;
+
+    const message =
+      error === 'feature_disabled'
+        ? 'Embedded Authorize is not enabled for this tenant.'
+        : `Embedded authorization failed: ${sanitizeForMessage(error)}${reason ? ` (${sanitizeForMessage(reason)})` : ''}.`;
+
+    // A 5xx and a tenant-wide rate limit (429 with another error, and a Retry-After) can clear up by
+    // themselves. `too_many_requests` is attack protection blocking this user or IP: calling again
+    // does not help, so it is not retryable. Mobile treats it as terminal as well.
+    const isRetryable = status >= 500 || (status === 429 && error !== 'too_many_requests');
+
+    return new EmbeddedAuthorizeError(message, {
+      error,
+      reason,
+      statusCode: status,
+      headers: filterSensitiveHeaders(response.headers),
+      customErrorCode: parsed?.customErrorCode,
+      customErrorMessage: parsed?.customErrorMessage,
+      isRetryable,
+    });
+  }
+
+  #step(
+    authSession: string,
+    action: string,
+    fields: Record<string, unknown>,
+    requestOptions?: RequestOptions
+  ): Promise<EmbeddedStep> {
+    return this.#send({ client_id: this.#clientId, auth_session: authSession, action, ...fields }, requestOptions);
+  }
+
+  /**
+   * Starts an embedded authorization flow.
+   *
+   * Creates the PKCE pair (always `S256`), sends the start request with the client credential and
+   * returns the first step together with the `codeVerifier`. Keep the verifier with the
+   * `authSession` and pass it to {@link EmbeddedClient.getTokenByCode} at the end.
+   *
+   * @param options - The connection, the actions your screens can render, and optional scope and audience
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @returns The first step. It is always a `next` step.
+   * @throws {MissingClientAuthError} When the client has no client secret and does not use mTLS
+   * @throws {NotSupportedError} When the client only has a client assertion signing key
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request (for example `unauthorized_client` when the
+   * application is not enabled for Embedded Authorize, or `invalid_request` for an unavailable connection)
+   *
+   * @example
+   * ```typescript
+   * const step = await authClient.embedded.authorize({
+   *   connection: 'Username-Password-Authentication',
+   *   capabilities: EMBEDDED_CAPABILITIES,
+   * });
+   * ```
+   */
+  async authorize(options: EmbeddedAuthorizeOptions, requestOptions?: RequestOptions): Promise<EmbeddedStartStep> {
+    // Fail on a client that can never finish before any PKCE work or network call.
+    const clientAuth = this.#startClientAuth();
+
+    const codeVerifier = randomPKCECodeVerifier();
+    const codeChallenge = await calculatePKCECodeChallenge(codeVerifier);
+
+    const step = await this.#send(
+      {
+        client_id: this.#clientId,
+        ...clientAuth,
+        connection: options.connection,
+        capabilities: [...options.capabilities],
+        ...(options.scope && { scope: options.scope }),
+        ...(options.audience && { audience: options.audience }),
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+      },
+      requestOptions,
+      { isStart: true }
+    );
+
+    // `#send` refuses a code on the start, so the step is always a `next` step here.
+    return { ...(step as EmbeddedNextStep), codeVerifier };
+  }
+
+  /**
+   * Sends the email address the user typed.
+   *
+   * @param options - The latest `authSession`, the identifier and what kind it is
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {TypeError} When `type` is not `email`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
+   */
+  async identify(options: EmbeddedIdentifyOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
+    const action = IDENTIFY_ACTIONS.get(options.type);
+    if (!action) {
+      throw new TypeError("identify: 'type' must be 'email'.");
+    }
+    return this.#step(options.authSession, action, { [options.type]: options.identifier }, requestOptions);
+  }
+
+  /**
+   * Asks Auth0 to send a one-time code to one of the user's email addresses.
+   *
+   * @param options - The latest `authSession` and the `index` of the `action:challenge:email:v1` item
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
+   */
+  async challengeEmail(options: EmbeddedChallengeOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
+    return this.#step(options.authSession, 'action:challenge:email:v1', { index: options.index }, requestOptions);
+  }
+
+  /**
+   * Sends the one-time code the user typed.
+   *
+   * A wrong code is not an error: the result is a `next` step with `reason` set to
+   * `invalid_code` or `invalid_identifier_or_code`.
+   *
+   * @param options - The latest `authSession` and the digits
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @throws {EmbeddedAuthorizeError} When Auth0 rejects the request
+   */
+  async verifyOtp(options: EmbeddedVerifyOtpOptions, requestOptions?: RequestOptions): Promise<EmbeddedStep> {
+    return this.#step(
+      options.authSession,
+      'action:verify:otp:v1',
+      { otp: options.otp, type: 'oob' },
+      requestOptions
+    );
+  }
+
+  /**
+   * Exchanges the authorization code from the final step for tokens. This is not
+   * {@link AuthClient.getTokenByCode}, which finishes a redirect login.
+   *
+   * Sends `code` and `code_verifier` to the token endpoint with the client's normal
+   * authentication. It sends no `redirect_uri`: there is no redirect in this flow. The code can be
+   * used once and expires quickly, so call this right away. A failed exchange means the user must
+   * start again.
+   *
+   * The ID token claims are validated like in the other token grants (issuer, audience, expiry).
+   * There is no `nonce` check, because this flow sends none.
+   *
+   * @param options - The `code` and the `codeVerifier` returned when the flow started
+   * @param requestOptions - Per-request `signal`, `headers` or `customFetch`
+   * @returns The tokens
+   * @throws {TokenByCodeError} When the exchange fails
+   * @throws {MissingClientAuthError} When the client has no credentials
+   *
+   * @example
+   * ```typescript
+   * const tokens = await authClient.embedded.getTokenByCode({
+   *   code: step.code,
+   *   codeVerifier,
+   * });
+   * ```
+   */
+  async getTokenByCode(
+    options: EmbeddedGetTokenOptions & { fullResponse: true },
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<TokenResponse>>;
+  async getTokenByCode(options: EmbeddedGetTokenOptions, requestOptions?: RequestOptions): Promise<TokenResponse>;
+  async getTokenByCode(
+    options: EmbeddedGetTokenOptions & FullResponseOption,
+    requestOptions?: RequestOptions
+  ): Promise<TokenResponse | ApiResponse<TokenResponse>> {
+    const params = new URLSearchParams({ code: options.code, code_verifier: options.codeVerifier });
+
+    try {
+      return await this.#grantRequest(EMBEDDED_GRANT_TYPE, params, requestOptions, options.fullResponse);
+    } catch (e) {
+      if (e instanceof MissingCapturedResponseError || e instanceof MissingClientAuthError) throw e;
+      const apiError = toOAuth2Error(e);
+      const err = new TokenByCodeError(
+        apiError.error_description || 'Failed to exchange the authorization code for tokens.',
+        apiError
+      );
+      attachHttpMetadata(err, e);
+      throw err;
+    }
+  }
+}

@@ -19,6 +19,7 @@ packages/auth0-auth-js/
 │   ├── passwordless/            # PasswordlessClient sub-client (OTP / magic-link)
 │   ├── database/                # DatabaseClient sub-client (sign-up, change-password)
 │   ├── anonymous-session/       # AnonymousSessionClient sub-client
+│   ├── embedded/                # EmbeddedClient sub-client (Embedded Authorize, POST /e/authorize)
 │   └── test-utils/              # Test-only token/JWK helpers (not exported)
 ├── examples/                    # Markdown usage docs (linked from EXAMPLES.md) — no .ts fixtures
 ├── test/                        # load-env.ts (integration), examples-typecheck.ts fixture
@@ -26,7 +27,7 @@ packages/auth0-auth-js/
 └── vitest.config.ts · vitest.config.workers.ts · vitest.config.integration.ts
 ```
 
-`AuthClient` exposes sub-clients as instance fields: `mfa`, `passkey`, `passwordless`, `database`, `anonymous`.
+`AuthClient` exposes sub-clients as instance fields: `mfa`, `passkey`, `passwordless`, `database`, `anonymous`, `embedded`.
 
 ---
 
