@@ -250,14 +250,35 @@ describe('steps', () => {
       { action: 'action:challenge:phone:v1', index: 0, delivery_method: 'voice' },
     ],
     [
-      'verifyOtp (always type oob)',
+      'challengePush',
+      (c: EmbeddedClient) => c.challengePush({ authSession, index: 2 }),
+      { action: 'action:challenge:push:v1', index: 2 },
+    ],
+    [
+      'verifyOtp (type defaults to oob)',
       (c: EmbeddedClient) => c.verifyOtp({ authSession, otp: '123456' }),
       { action: 'action:verify:otp:v1', otp: '123456', type: 'oob' },
+    ],
+    [
+      'verifyOtp (totp)',
+      (c: EmbeddedClient) => c.verifyOtp({ authSession, otp: '654321', type: 'totp' }),
+      { action: 'action:verify:otp:v1', otp: '654321', type: 'totp' },
     ],
     [
       'verifyPassword',
       (c: EmbeddedClient) => c.verifyPassword({ authSession, password: 'correct horse' }),
       { action: 'action:verify:password:v1', password: 'correct horse' },
+    ],
+    ['verifyOob', (c: EmbeddedClient) => c.verifyOob({ authSession }), { action: 'action:verify:oob:v1' }],
+    [
+      'verifyRecoveryCode',
+      (c: EmbeddedClient) => c.verifyRecoveryCode({ authSession, code: 'ABCD-EFGH' }),
+      { action: 'action:verify:recovery-code:v1', code: 'ABCD-EFGH' },
+    ],
+    [
+      'confirmRecoveryCode',
+      (c: EmbeddedClient) => c.confirmRecoveryCode({ authSession }),
+      { action: 'action:confirm:recovery-code:v1' },
     ],
     ['signup', (c: EmbeddedClient) => c.signup({ authSession }), { action: 'action:signup:v1' }],
     [

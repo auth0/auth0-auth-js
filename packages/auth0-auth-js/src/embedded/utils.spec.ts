@@ -16,6 +16,7 @@ describe('parseNextAction', () => {
       'action:identify:phone:v1',
       'action:identify:username:v1',
       'action:verify:password:v1',
+      'action:verify:recovery-code:v1',
     ])('%s is parsed to itself', (action) => {
       expect(parseNextAction({ action })).toEqual({ action });
     });
@@ -92,8 +93,27 @@ describe('parseNextAction', () => {
     });
   });
 
+  describe('action:challenge:push:v1', () => {
+    test('is parsed', () => {
+      expect(parseNextAction({ action: 'action:challenge:push:v1', index: 1, name: "Jane's phone" })).toEqual({
+        action: 'action:challenge:push:v1',
+        index: 1,
+        name: "Jane's phone",
+      });
+    });
+
+    test.each([
+      ['no name', { index: 1 }],
+      ['no index', { name: 'n' }],
+    ])('%s becomes unknown', (_name, fields) => {
+      expect(parseNextAction({ action: 'action:challenge:push:v1', ...fields })).toEqual(
+        unknown('action:challenge:push:v1')
+      );
+    });
+  });
+
   describe('action:verify:otp:v1', () => {
-    test.each(['email', 'sms', 'voice'])('channel %s is parsed', (channel) => {
+    test.each(['email', 'sms', 'voice', 'totp'])('channel %s is parsed', (channel) => {
       expect(parseNextAction({ action: 'action:verify:otp:v1', channel })).toEqual({
         action: 'action:verify:otp:v1',
         channel,
@@ -115,6 +135,36 @@ describe('parseNextAction', () => {
       ['a non-string identifier', { channel: 'email', identifier: 1 }],
     ])('%s becomes unknown', (_name, fields) => {
       expect(parseNextAction({ action: 'action:verify:otp:v1', ...fields })).toEqual(unknown('action:verify:otp:v1'));
+    });
+  });
+
+  describe('action:verify:oob:v1', () => {
+    test('is parsed to pollInMs', () => {
+      expect(parseNextAction({ action: 'action:verify:oob:v1', poll_in_ms: 2000 })).toEqual({
+        action: 'action:verify:oob:v1',
+        pollInMs: 2000,
+      });
+    });
+
+    test.each([['missing', undefined], ['a string', '2000'], ['negative', -1]])('poll_in_ms %s becomes unknown', (_n, v) => {
+      expect(parseNextAction({ action: 'action:verify:oob:v1', poll_in_ms: v })).toEqual(
+        unknown('action:verify:oob:v1')
+      );
+    });
+  });
+
+  describe('action:confirm:recovery-code:v1', () => {
+    test('is parsed to newCode', () => {
+      expect(parseNextAction({ action: 'action:confirm:recovery-code:v1', new_code: 'ABCD-1234' })).toEqual({
+        action: 'action:confirm:recovery-code:v1',
+        newCode: 'ABCD-1234',
+      });
+    });
+
+    test('a missing new_code becomes unknown', () => {
+      expect(parseNextAction({ action: 'action:confirm:recovery-code:v1' })).toEqual(
+        unknown('action:confirm:recovery-code:v1')
+      );
     });
   });
 

@@ -69,7 +69,7 @@ export class EmbeddedAuthorizeError extends Error {
   public error: string;
   /**
    * The server's `error_description`. A machine-readable value such as
-   * `too_many_wrong_otp_attempts` or `no_eligible_factors`. The server adds
+   * `too_many_wrong_otp_attempts`, `challenge_expired` or `no_eligible_factors`. The server adds
    * values over time and some are free text, so do not treat the list as closed. For a
    * `network_error` it is a short code such as `ENOTFOUND` or `ERR_INVALID_URL`, when the
    * runtime gives one.

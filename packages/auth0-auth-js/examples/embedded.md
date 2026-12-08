@@ -10,6 +10,8 @@
     - [Identify](#identify)
     - [Email and phone codes](#email-and-phone-codes)
     - [Password](#password)
+    - [Push approval](#push-approval)
+    - [Recovery codes](#recovery-codes)
     - [Signup](#signup)
 - [Finishing: exchanging the code](#finishing-exchanging-the-code)
 - [Reasons: when the input was not enough](#reasons-when-the-input-was-not-enough)
@@ -41,7 +43,7 @@ Store both on the server, in something encrypted or server-side only, and delete
 - **Application:** a first-party application with Embedded Authorize enabled, OIDC conformant, and not set to require an organization.
 - **Client authentication:** the application must be **confidential**, with a `clientSecret`. (`useMtls` is accepted: the SDK sends no secret and your `customFetch` presents the certificate. Whether `/e/authorize` accepts it on your domain is not verified, so prefer `clientSecret`.) A public client, and a client that only has a `clientAssertionSigningKey` (private key JWT), cannot start a flow with this SDK: `authorize()` throws `MissingClientAuthError` or `NotSupportedError` before it sends anything.
 - **Connection:** a database connection enabled for the application, with the sign-in method your first step needs (an email or phone one-time code, or a password).
-- **Steps that depend on your tenant:** signup and voice delivery are offered only when your tenant has them turned on. Pass every action your screens can show as `capabilities`. Auth0 never offers an action that is not in that list.
+- **Steps that depend on your tenant:** signup, multi-factor steps and voice delivery are offered only when your tenant has them turned on. Pass every action your screens can show as `capabilities`. Auth0 never offers an action that is not in that list.
 
 ```ts
 import { AuthClient } from '@auth0/auth0-auth-js';
@@ -90,15 +92,19 @@ const capabilities = EMBEDDED_CAPABILITIES.filter((action) => action !== 'action
 | `action:identify:email:v1`, `…phone…`, `…username…` | A field for that identifier | `identify({ authSession, identifier, type })` |
 | `action:challenge:email:v1` | A "send me a code" button for `identifier` (masked) | `challengeEmail({ authSession, index })` |
 | `action:challenge:phone:v1` | The same, with `deliveryMethods` (`text`, `voice`) | `challengePhone({ authSession, index, deliveryMethod })` |
-| `action:verify:otp:v1` | A code field. `channel` says where the code went | `verifyOtp({ authSession, otp })` |
+| `action:verify:otp:v1` | A code field. `channel` says where the code went | `verifyOtp({ authSession, otp, type? })` |
 | `action:verify:password:v1` | A password field | `verifyPassword({ authSession, password })` |
+| `action:challenge:push:v1` | A "send a push to `name`" button | `challengePush({ authSession, index })` |
+| `action:verify:oob:v1` | "Waiting for approval", polling every `pollInMs` | `verifyOob({ authSession })` |
+| `action:verify:recovery-code:v1` | A recovery code field | `verifyRecoveryCode({ authSession, code })` |
+| `action:confirm:recovery-code:v1` | The new code `newCode`, with "I saved it" | `confirmRecoveryCode({ authSession })` |
 | `action:signup:v1` | A "Sign up" choice | `signup({ authSession })` |
 | `action:signup:confirm:v1` | A new password field, if `passwordComplexity` is present | `confirmSignup({ authSession, password?, customFields? })` |
 | `unknown` | Nothing. Fall back to a redirect login | n/a |
 
-`index` is the `index` of the item the user picked. It selects which of the user's email addresses or phones to use.
+`index` is the `index` of the item the user picked. It selects which of the user's email addresses, phones or devices to use.
 
-`identifier` and `rawAction` come from the server. Render them as text, never as markup.
+`identifier`, `name`, `newCode` and `rawAction` come from the server. Render them as text, never as markup.
 
 **`unknown`** means the server offered something this SDK does not model, or a known action with a field this SDK could not read (then `rawAction` is a known action name). `NextAction` gets new members over time. A `switch` that ends in a `never` check stops compiling after an upgrade that adds one, so handle it: add the case or fall back to a redirect login.
 
@@ -152,6 +158,8 @@ if (sent.status === 'next') {
 }
 ```
 
+`type` on `verifyOtp` is `'oob'` by default: a code Auth0 sent by email, SMS or voice. Use `type: 'totp'` for a code from an authenticator app. Take it from `channel` of the `action:verify:otp:v1` item: `email`, `sms` and `voice` mean `'oob'`, and `totp` means `'totp'`.
+
 A wrong code is **not** an error. You get a `next` step with a `reason` (`invalid_identifier_or_code` or `invalid_code`, see [Reasons](#reasons-when-the-input-was-not-enough)). Show the same screen with a message. After too many wrong codes the flow ends with an `EmbeddedAuthorizeError` (`access_denied`, reason `too_many_wrong_otp_attempts`).
 
 A code can fail to arrive without any sign. Offer a "send again" button that calls `challengeEmail` or `challengePhone` again.
@@ -163,6 +171,37 @@ await authClient.embedded.verifyPassword({ authSession, password });
 ```
 
 A wrong password gives `reason: 'invalid_identifier_or_password'`. Do not log or store the password.
+
+### Push approval
+
+```ts
+const pushed = await authClient.embedded.challengePush({ authSession, index: 0 });
+
+// Then poll, `pollInMs` after each answer, from the `action:verify:oob:v1` item.
+// Send the latest authSession: `pushed.authSession` first, then the one of each poll answer.
+const result = await authClient.embedded.verifyOob({ authSession: pushed.authSession });
+// result.status === 'next' and result.reason === 'authorization_pending' means: not answered yet. Poll again.
+```
+
+Wait `pollInMs` after the previous answer arrived, `slow_down` included, and start the timer when the answer arrives: Auth0 counts the wait from the moment it answered the last poll, so a fixed-rate timer polls too early now and then, and a poll that is too early gets `slow_down` and starts the wait again. The SDK does not poll for you. Poll from your own route, one call per request, and always send the latest `authSession`.
+
+If the user denies the push, or it times out, the flow ends with an `EmbeddedAuthorizeError` (`access_denied`, reason `authorization_rejected` or `challenge_expired`).
+
+### Recovery codes
+
+```ts
+const used = await authClient.embedded.verifyRecoveryCode({ authSession, code: 'ABCD-EFGH' });
+```
+
+After a recovery code is used, Auth0 issues a new one. The next step is `action:confirm:recovery-code:v1` with `newCode`. Show it on that screen and ask the user to save it, then send the `authSession` of that step:
+
+```ts
+if (used.status === 'next') {
+  await authClient.embedded.confirmRecoveryCode({ authSession: used.authSession });
+}
+```
+
+Auth0 has already replaced the old recovery code when `verifyRecoveryCode()` succeeds. If the new code is lost before the user saved it (the flow is dropped, or the 15 minutes pass), the user has no valid recovery code left. Keep the `newCode` with the flow until `confirmRecoveryCode()`, and do not offer "start over" on that screen.
 
 ### Signup
 
@@ -239,7 +278,9 @@ A `next` step can carry a `reason`. These are not errors. Show the screen again 
 | `reason` | Meaning |
 |----------|---------|
 | `invalid_identifier_or_code` | The identifier or code was rejected (on purpose, the same for a wrong code and an unknown user) |
-| `invalid_code` | A code was wrong |
+| `invalid_code` | A code or recovery code was wrong |
+| `authorization_pending` | The push has not been approved yet. Poll again |
+| `slow_down` | You polled too soon. Wait longer |
 | `invalid_identifier_or_password` | The username or password was rejected |
 | `invalid_password`, `password_required`, `password_not_accepted`, `password_leaked` | The signup password was not accepted |
 | `custom_fields_max_size_exceeded` | The signup `customFields` are over a limit |
@@ -261,7 +302,7 @@ try {
 } catch (e) {
   if (e instanceof EmbeddedAuthorizeError) {
     e.error; // 'access_denied', 'invalid_request', 'invalid_grant', ...
-    e.reason; // 'too_many_wrong_otp_attempts', 'no_eligible_factors', ...
+    e.reason; // 'too_many_wrong_otp_attempts', 'challenge_expired', 'no_eligible_factors', ...
     e.statusCode;
     e.headers; // Set-Cookie removed. Read Retry-After here
     e.isRetryable; // true for 5xx, a tenant-wide 429 and network failures
@@ -274,7 +315,7 @@ try {
 
 | `error` | Usual cause | What to do |
 |---------|-------------|------------|
-| `access_denied` | The user is blocked: too many wrong codes, no eligible factor (`no_eligible_factors`), nothing left to offer (`no_next_steps`, usually `capabilities` that are too narrow for the connection), or a post-login or pre-user-registration Action denied the flow | Stop. Show a message, or fall back to a redirect login |
+| `access_denied` | The user is blocked: too many wrong codes, a denied push, no eligible factor (`no_eligible_factors`), nothing left to offer (`no_next_steps`, usually `capabilities` that are too narrow for the connection), or a post-login or pre-user-registration Action denied the flow | Stop. Show a message, or fall back to a redirect login |
 | `access_denied` with status `429` | A tenant-wide rate limit: you are calling too fast | Wait for `Retry-After`, then try again. `isRetryable` is `true` |
 | `invalid_grant` | The `authSession` expired (about 15 minutes after the start), is unknown, or was already used | Start again |
 | `invalid_request` | The call was wrong: an action that is not in the current `next`, a bad field, a connection that is not available | Fix the call. Do not retry as it is |
@@ -294,7 +335,7 @@ The error's message, `cause` and fields never contain the `authSession`, a passw
 
 ## Security
 
-- **`authSession`, `codeVerifier`, the authorization code, passwords and one-time codes are credentials.** Keep them on the server. Never put them in a URL, a log or an error report, and never send the `authSession` or `codeVerifier` to the browser.
+- **`authSession`, `codeVerifier`, the authorization code, passwords, one-time codes and recovery codes are credentials.** Keep them on the server. Never put them in a URL, a log or an error report, and never send the `authSession` or `codeVerifier` to the browser.
 - **Always send the latest `authSession`.** Each call returns a new one. Auth0 can reject a session that was already used (`invalid_grant`). Never resend a step automatically after a failure: start again, or ask the user to try again.
 - **One request at a time per flow.** Two calls with the same `authSession` at once race, and the loser fails. Disable the button while a call is running.
 - **Protect your own step routes against CSRF.** Anyone who can make the user's browser post to your step route can push input into their flow.

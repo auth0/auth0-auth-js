@@ -19,6 +19,7 @@ export type {
   EmbeddedChallengePhoneOptions,
   EmbeddedVerifyOtpOptions,
   EmbeddedVerifyPasswordOptions,
+  EmbeddedVerifyRecoveryCodeOptions,
   EmbeddedConfirmSignupOptions,
   EmbeddedGetTokenOptions,
 } from './types.js';
