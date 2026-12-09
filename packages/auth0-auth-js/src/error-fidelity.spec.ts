@@ -29,6 +29,7 @@ const openIdConfiguration = (withMtlsAlias = false) => ({
   authorization_endpoint: `https://${domain}/authorize`,
   token_endpoint: `https://${domain}/oauth/token`,
   userinfo_endpoint: `https://${domain}/userinfo`,
+  revocation_endpoint: `https://${domain}/oauth/revoke`,
   backchannel_authentication_endpoint: `https://${domain}/bc-authorize`,
   jwks_uri: `https://${domain}/.well-known/jwks.json`,
   ...(withMtlsAlias && {
@@ -603,6 +604,151 @@ describe('other token calls read the Auth0 error from a 5xx reply', () => {
     expect(err.cause?.error).toBe('');
     expect(err.statusCode).toBe(502);
   });
+});
+
+describe('every token call reads the Auth0 error from a 5xx reply, bare and with fullResponse', () => {
+  type Failure = {
+    code: string;
+    message: string;
+    cause?: { error: string; error_description: string };
+    statusCode?: number;
+  };
+  const url = new URL(`https://${domain}?code=123&state=xyz`);
+
+  const calls: [string, string, (full: object) => Promise<unknown>][] = [
+    [
+      'getTokenForConnection',
+      'token_for_connection_error',
+      (full) => newClient().getTokenForConnection({ connection: 'google-oauth2', accessToken: 'at', ...full }),
+    ],
+    [
+      'exchangeToken (Token Vault)',
+      'token_exchange_error',
+      (full) =>
+        newClient().exchangeToken({
+          connection: 'google-oauth2',
+          subjectToken: 'at',
+          subjectTokenType: 'urn:ietf:params:oauth:token-type:access_token',
+          ...full,
+        }),
+    ],
+    [
+      'exchangeToken (Custom Token Exchange)',
+      'token_exchange_error',
+      (full) =>
+        newClient().exchangeToken({ subjectTokenType: 'urn:acme:legacy-token', subjectToken: 'legacy', ...full }),
+    ],
+    [
+      'getTokenByMagicLinkCode',
+      'token_by_code_error',
+      (full) => newClient().getTokenByMagicLinkCode(url, { expectedState: 'xyz', ...full }),
+    ],
+    [
+      'getTokenByPassword',
+      'token_by_password_error',
+      (full) => newClient().getTokenByPassword({ username: 'u', password: 'p', ...full }),
+    ],
+    [
+      'getTokenByPasswordlessEmail',
+      'passwordless_verify_error',
+      (full) => newClient().getTokenByPasswordlessEmail({ email: 'a@b.co', code: '123456', ...full }),
+    ],
+    [
+      'getTokenByPasswordlessSms',
+      'passwordless_verify_error',
+      (full) => newClient().getTokenByPasswordlessSms({ phoneNumber: '+15555550100', code: '123456', ...full }),
+    ],
+    [
+      'getTokenByRefreshToken',
+      'token_by_refresh_token_error',
+      (full) => newClient().getTokenByRefreshToken({ refreshToken: 'rt', ...full }),
+    ],
+    [
+      'getTokenByClientCredentials',
+      'token_by_client_credentials_error',
+      (full) => newClient().getTokenByClientCredentials({ audience: 'https://api.example/', ...full }),
+    ],
+    [
+      'mfa.verify',
+      'mfa_verify_error',
+      (full) => newClient().mfa.verify({ mfaToken: 'mfa-tok', factorType: 'otp', otp: '123456', ...full }),
+    ],
+  ];
+
+  test.each(
+    calls.flatMap(
+      ([name, code, call]) =>
+        [
+          [name, 'bare', code, call, {}],
+          [name, 'fullResponse', code, call, { fullResponse: true }],
+        ] as const
+    )
+  )('%s keeps the Auth0 error of a 500 reply (%s)', async (_name, _mode, code, call, full) => {
+    server.use(http.post(tokenEndpoint, () => HttpResponse.json(authJsonError, { status: 500 })));
+
+    const err = await catchError<Failure>(call(full));
+
+    expect(err.code).toBe(code);
+    expect(err.cause?.error).toBe('access_denied');
+    expect(err.cause?.error_description).toBe('Denied by an Action');
+    expect(err.statusCode).toBe(500);
+    if (code === 'mfa_verify_error') {
+      expect(err.message).toBe('Denied by an Action');
+    }
+  });
+
+  test('revokeToken keeps the Auth0 error of a 500 reply', async () => {
+    server.use(http.post(`https://${domain}/oauth/revoke`, () => HttpResponse.json(authJsonError, { status: 500 })));
+
+    const err = await catchError<Failure>(newClient().revokeToken({ token: 'rt' }));
+
+    expect(err.code).toBe('token_revocation_error');
+    expect(err.cause?.error).toBe('access_denied');
+    expect(err.cause?.error_description).toBe('Denied by an Action');
+    expect(err.statusCode).toBe(500);
+  });
+
+  test.each([false, true])(
+    'getTokenByMagicLinkCode: a request that does not complete has an empty error (fullResponse: %s)',
+    async (fullResponse) => {
+      server.use(http.post(tokenEndpoint, () => HttpResponse.error()));
+
+      const err = await catchError<Failure>(
+        newClient().getTokenByMagicLinkCode(url, {
+          expectedState: 'xyz',
+          ...(fullResponse && { fullResponse: true as const }),
+        })
+      );
+
+      expect(err.code).toBe('token_by_code_error');
+      expect(err.cause?.error).toBe('');
+    }
+  );
+
+  test.each([false, true])(
+    'getTokenByMagicLinkCode: a 403 mfa_required lets the caller continue with MFA (fullResponse: %s)',
+    async (fullResponse) => {
+      server.use(
+        http.post(tokenEndpoint, () =>
+          HttpResponse.json(
+            { error: 'mfa_required', error_description: 'Multifactor authentication required', mfa_token: 'mfa-tok' },
+            { status: 403 }
+          )
+        )
+      );
+
+      const err = await catchError<{ cause?: { mfa_token?: string }; statusCode?: number }>(
+        newClient().getTokenByMagicLinkCode(url, {
+          expectedState: 'xyz',
+          ...(fullResponse && { fullResponse: true as const }),
+        })
+      );
+
+      expect(isMfaRequiredError(err)).toBe(true);
+      expect(err.cause?.mfa_token).toBe('mfa-tok');
+      expect(err.statusCode).toBe(403);
+    }
+  );
 });
 
 describe('getUserInfo reads a reply that has no WWW-Authenticate header', () => {

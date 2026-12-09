@@ -83,8 +83,10 @@ export function extractHttpMetadata(cause: unknown): { statusCode?: number; head
  * The structured error types (`WWWAuthenticateChallengeError`, `ResponseBodyError`) carry
  * `status` and `response` directly on the thrown value, so both are captured. An
  * `OperationProcessingError` (raised when a non-2xx response has no `WWW-Authenticate` header,
- * e.g. HTTP 429 or a gateway 5xx) carries neither, so `statusCode` / `headers` are left unset
- * in that case — the underlying client exposes no way to recover them.
+ * e.g. HTTP 429 or a gateway 5xx) carries neither on the thrown value. Its raw `Response` is in
+ * `cause`, which this synchronous function does not read, so `statusCode` / `headers` are left unset
+ * in that case. {@link toOAuth2ErrorAsync} recovers them (and the `{error, error_description}` body)
+ * from that `Response`.
  *
  * Response headers are copied with `set-cookie` removed so a session cookie can never leak onto
  * a thrown error. (Filtering is inlined rather than importing `utils.filterSensitiveHeaders`,
