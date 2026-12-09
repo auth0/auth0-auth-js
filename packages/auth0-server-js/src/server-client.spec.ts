@@ -8,7 +8,7 @@ import {
   MissingTransactionError,
   SessionExpiredError,
 } from './errors.js';
-import { AuthClient, TokenByCodeError, TokenResponse, TokenRevocationError, TokenByRefreshTokenError, TokenExchangeError, isMfaRequiredError, OrganizationValidationError, EnterpriseConnectNotSupportedError } from '@auth0/auth0-auth-js';
+import { AuthClient, TokenByCodeError, TokenResponse, TokenForConnectionError, TokenRevocationError, TokenByRefreshTokenError, TokenExchangeError, isMfaRequiredError, OrganizationValidationError, EnterpriseConnectNotSupportedError } from '@auth0/auth0-auth-js';
 
 import * as Auth0AuthJs from '@auth0/auth0-auth-js';
 
@@ -5177,6 +5177,16 @@ describe('getAccessToken - configured audience and scope are not sent on a refre
     const saved = mockStateStore.set.mock.calls[0]![1] as StateData;
     expect(saved.tokenSets).toHaveLength(1);
     expect(saved.tokenSets[0]!.audience).toBe(configuredAudience);
+  });
+
+  test('with refresh only, sends neither', async () => {
+    const { serverClient, spy } = setup([
+      { audience: configuredAudience, accessToken: '<access_token>', expiresAt: (Date.now() + 500000) / 1000, scope: configuredScope },
+    ]);
+
+    await serverClient.getAccessToken({ refresh: true }, {});
+
+    expect(spy).toHaveBeenCalledWith({ refreshToken: '<refresh_token>' }, undefined);
   });
 
   test('with only an audience, sends that audience and no scope', async () => {
@@ -14180,6 +14190,557 @@ describe('anonymous session clearing', () => {
     expect(capturedBody.audience).toBe('urn:auth0:anon_transfer');
   });
 });
+describe('getAccessToken - refresh and tokenRefreshBuffer', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+
+  const audience = 'https://api.example.com';
+
+  const refreshResponse = (
+    options: { scope?: string; tokenType?: string; idToken?: boolean; refreshToken?: string } = {}
+  ) => {
+    const response = new TokenResponse(
+      '<access_token_refreshed>',
+      now() + 3600,
+      options.idToken === false ? undefined : '<id_token_refreshed>',
+      options.refreshToken,
+      options.scope ?? 'read:data',
+      options.idToken === false
+        ? undefined
+        : asIdTokenClaims({ iss: `https://${domain}/`, sub: 'user_123', iat: now(), exp: now() + 3600, name: 'New' })
+    );
+    response.tokenType = options.tokenType ?? 'bearer';
+    return response;
+  };
+
+  const session = (tokenSets: StateData['tokenSets'] = []): StateData => ({
+    user: { sub: 'user_123', iss: `https://${domain}/`, name: 'Old' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets,
+    domain,
+    internal: { sid: '<sid>', createdAt: now() },
+  });
+
+  const cachedTokenSet = (expiresIn: number, overrides: Partial<StateData['tokenSets'][number]> = {}) => ({
+    audience,
+    accessToken: '<access_token_cached>',
+    scope: 'read:data',
+    expiresAt: now() + expiresIn,
+    ...overrides,
+  });
+
+  /** A state store whose `get` returns whatever was last `set`, so consecutive calls see the update. */
+
+  const setup = (options: { stored?: StateData; tokenRefreshBuffer?: number } = {}) => {
+    let current = options.stored;
+    const stateStore = {
+      get: vi.fn(async () => current),
+      set: vi.fn(async (_identifier: string, stateData: StateData) => {
+        current = stateData;
+      }),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+      ...(options.tokenRefreshBuffer !== undefined && { tokenRefreshBuffer: options.tokenRefreshBuffer }),
+    });
+    return { serverClient, stateStore, saved: () => current };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('refresh option', () => {
+    test('refresh: true skips a valid cached token, then returns and saves the new one', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse());
+      const { serverClient, stateStore, saved } = setup({ stored: session([cachedTokenSet(3600)]) });
+
+      const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data', refresh: true }, {});
+
+      expect(spy).toHaveBeenCalledOnce();
+      expect(tokenSet.accessToken).toBe('<access_token_refreshed>');
+      expect(stateStore.set).toHaveBeenCalledOnce();
+      expect(saved()!.tokenSets).toHaveLength(1);
+      expect(saved()!.tokenSets[0]!.accessToken).toBe('<access_token_refreshed>');
+    });
+
+    test.each([{ refresh: false }, {}])('%o serves the cached token without a token call', async (options) => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken');
+      const { serverClient, stateStore } = setup({ stored: session([cachedTokenSet(3600)]) });
+
+      const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data', ...options }, {});
+
+      expect(spy).not.toHaveBeenCalled();
+      expect(tokenSet.accessToken).toBe('<access_token_cached>');
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('the one-argument form { refresh: true } is read as token options, not store options', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse());
+      const stored = session([cachedTokenSet(3600, { audience: 'default', scope: undefined })]);
+      const { serverClient, stateStore } = setup({ stored });
+
+      const tokenSet = await serverClient.getAccessToken({ refresh: true });
+
+      expect(spy).toHaveBeenCalledOnce();
+      expect(tokenSet.accessToken).toBe('<access_token_refreshed>');
+      // Not passed down as store options.
+      expect(stateStore.get).toHaveBeenCalledWith('__a0_session', undefined);
+    });
+  });
+
+  describe('tokenRefreshBuffer', () => {
+    test('default 0: a token with seconds left is served from the cache', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken');
+      const { serverClient } = setup({ stored: session([cachedTokenSet(5)]) });
+
+      const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data' }, {});
+
+      expect(spy).not.toHaveBeenCalled();
+      expect(tokenSet.accessToken).toBe('<access_token_cached>');
+    });
+
+    test('buffer 60: a token expiring in 30s is refreshed', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse());
+      const { serverClient } = setup({ stored: session([cachedTokenSet(30)]), tokenRefreshBuffer: 60 });
+
+      const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data' }, {});
+
+      expect(spy).toHaveBeenCalledOnce();
+      expect(tokenSet.accessToken).toBe('<access_token_refreshed>');
+    });
+
+    test('buffer 60: a token expiring in 120s is served from the cache', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken');
+      const { serverClient } = setup({ stored: session([cachedTokenSet(120)]), tokenRefreshBuffer: 60 });
+
+      const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data' }, {});
+
+      expect(spy).not.toHaveBeenCalled();
+      expect(tokenSet.accessToken).toBe('<access_token_cached>');
+    });
+
+    test.each([-1, NaN, Infinity, -Infinity, '60' as unknown as number])(
+      'the constructor rejects %s',
+      (tokenRefreshBuffer) => {
+        expect(() => setup({ tokenRefreshBuffer })).toThrowError(
+          new InvalidConfigurationError('tokenRefreshBuffer must be a finite number >= 0')
+        );
+      }
+    );
+
+    test('the constructor rejects an explicit null, and accepts an explicit 0', () => {
+      expect(() => setup({ tokenRefreshBuffer: null as unknown as number })).toThrowError(
+        new InvalidConfigurationError('tokenRefreshBuffer must be a finite number >= 0')
+      );
+      expect(() => setup({ tokenRefreshBuffer: 0 })).not.toThrow();
+    });
+
+    test('buffer 60 without a refresh token: a token expiring in 30s is still served, not thrown', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken');
+      const { serverClient } = setup({
+        stored: { ...session([cachedTokenSet(30)]), refreshToken: undefined },
+        tokenRefreshBuffer: 60,
+      });
+
+      const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data' }, {});
+
+      expect(spy).not.toHaveBeenCalled();
+      expect(tokenSet.accessToken).toBe('<access_token_cached>');
+    });
+
+    test('buffer 60 without a refresh token: an expired token still throws', async () => {
+      const { serverClient } = setup({
+        stored: { ...session([cachedTokenSet(-10)]), refreshToken: undefined },
+        tokenRefreshBuffer: 60,
+      });
+
+      await expect(serverClient.getAccessToken({ audience, scope: 'read:data' }, {})).rejects.toThrowError(
+        TokenByRefreshTokenError
+      );
+    });
+
+    test('applies to cached connection tokens', async () => {
+      const spy = vi
+        .spyOn(AuthClient.prototype, 'getTokenForConnection')
+        .mockResolvedValue(refreshResponse({ idToken: false }));
+      const stored: StateData = {
+        ...session(),
+        connectionTokenSets: [
+          { connection: 'google-oauth2', accessToken: '<connection_cached>', scope: undefined, expiresAt: now() + 30 },
+        ],
+      };
+
+      const withoutBuffer = setup({ stored });
+      expect(
+        (await withoutBuffer.serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).accessToken
+      ).toBe('<connection_cached>');
+      expect(spy).not.toHaveBeenCalled();
+
+      const withBuffer = setup({ stored, tokenRefreshBuffer: 60 });
+      expect(
+        (await withBuffer.serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).accessToken
+      ).toBe('<access_token_refreshed>');
+      expect(spy).toHaveBeenCalledOnce();
+    });
+  });
+});
+
+describe('getAccessTokenForConnection - subject token and cleanup', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token' as const;
+
+  const exchanged = () => new TokenResponse('<connection_token_new>', now() + 3600, undefined, undefined, '<scope>');
+
+  const entry = (accessToken: string, expiresIn: number, loginHint?: string) => ({
+    connection: 'google-oauth2',
+    ...(loginHint && { loginHint }),
+    accessToken,
+    scope: '<scope>',
+    expiresAt: now() + expiresIn,
+  });
+
+  const session = (overrides: Partial<StateData> = {}): StateData => ({
+    user: { sub: 'user_123' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets: [],
+    internal: { sid: '<sid>', createdAt: now() },
+    ...overrides,
+  });
+
+  /** A state store whose `get` returns whatever was last `set`. */
+  const setup = (
+    options: {
+      stored?: StateData;
+      tokenRefreshBuffer?: number;
+      audience?: string;
+      failingSet?: boolean;
+    } = {}
+  ) => {
+    let current = options.stored;
+    const stateStore = {
+      get: vi.fn(async () => current),
+      set: vi.fn(async (_identifier: string, stateData: StateData) => {
+        if (options.failingSet) {
+          throw new Error('store down');
+        }
+        current = stateData;
+      }),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+      ...(options.audience && { authorizationParams: { audience: options.audience } }),
+      ...(options.tokenRefreshBuffer !== undefined && { tokenRefreshBuffer: options.tokenRefreshBuffer }),
+    });
+    return { serverClient, stateStore, saved: () => current };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('no token to exchange', () => {
+    test('without a refresh token, a cached token inside the buffer is still returned', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenForConnection');
+      const { serverClient } = setup({
+        stored: session({ refreshToken: undefined, connectionTokenSets: [entry('<cached>', 30)] }),
+        tokenRefreshBuffer: 60,
+      });
+
+      const result = await serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' });
+
+      expect(result.accessToken).toBe('<cached>');
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    test('without a refresh token, an expired cached token throws', async () => {
+      const { serverClient } = setup({
+        stored: session({ refreshToken: undefined, connectionTokenSets: [entry('<cached>', -10)] }),
+      });
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toThrowError(
+        new TokenForConnectionError(
+          'A refresh token was not found but is required to be able to retrieve an access token for a connection.'
+        )
+      );
+    });
+  });
+
+  describe('subjectTokenType', () => {
+    test('the access token type sends the access token for the configured audience, without a refresh token', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockResolvedValue(exchanged());
+      const { serverClient } = setup({
+        audience: 'https://api.example.com',
+        stored: session({
+          refreshToken: undefined,
+          tokenSets: [
+            { audience: 'https://other.example.com', accessToken: '<other_at>', expiresAt: now() + 3600, scope: 'a' },
+            { audience: 'https://api.example.com', accessToken: '<api_at>', expiresAt: now() + 3600, scope: 'b' },
+          ],
+        }),
+      });
+
+      const result = await serverClient.getAccessTokenForConnection({
+        connection: 'google-oauth2',
+        subjectTokenType: ACCESS_TOKEN_TYPE,
+      });
+
+      expect(result.accessToken).toBe('<connection_token_new>');
+      expect(spy).toHaveBeenCalledWith(
+        { connection: 'google-oauth2', loginHint: undefined, accessToken: '<api_at>' },
+        undefined
+      );
+    });
+
+    test('without a configured audience, the access token type uses the default audience entry', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockResolvedValue(exchanged());
+      const { serverClient } = setup({
+        stored: session({
+          tokenSets: [{ audience: 'default', accessToken: '<login_at>', expiresAt: now() + 3600, scope: 'openid' }],
+        }),
+      });
+
+      await serverClient.getAccessTokenForConnection({ connection: 'google-oauth2', subjectTokenType: ACCESS_TOKEN_TYPE });
+
+      expect(spy.mock.calls[0]![0]).toEqual({ connection: 'google-oauth2', loginHint: undefined, accessToken: '<login_at>' });
+    });
+
+    test('the access token type throws when the session has no access token for the audience', async () => {
+      const { serverClient } = setup({ stored: session() });
+
+      await expect(
+        serverClient.getAccessTokenForConnection({ connection: 'google-oauth2', subjectTokenType: ACCESS_TOKEN_TYPE })
+      ).rejects.toThrowError(
+        new TokenForConnectionError(
+          'An access token was not found but is required to be able to retrieve an access token for a connection.'
+        )
+      );
+    });
+
+    test('the access token type skips an expired session token and exchanges a valid one of the audience', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockResolvedValue(exchanged());
+      const { serverClient } = setup({
+        audience: 'https://api.example.com',
+        stored: session({
+          tokenSets: [
+            { audience: 'https://api.example.com', accessToken: '<expired_at>', expiresAt: now() - 10, scope: 'a' },
+            { audience: 'https://api.example.com', accessToken: '<valid_at>', expiresAt: now() + 3600, scope: 'b' },
+          ],
+        }),
+      });
+
+      await serverClient.getAccessTokenForConnection({ connection: 'google-oauth2', subjectTokenType: ACCESS_TOKEN_TYPE });
+
+      expect(spy.mock.calls[0]![0]).toEqual({ connection: 'google-oauth2', loginHint: undefined, accessToken: '<valid_at>' });
+    });
+
+    test('the access token type with only an expired session token serves a cached connection token inside the buffer', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenForConnection');
+      const { serverClient } = setup({
+        audience: 'https://api.example.com',
+        tokenRefreshBuffer: 60,
+        stored: session({
+          tokenSets: [{ audience: 'https://api.example.com', accessToken: '<expired_at>', expiresAt: now() - 10, scope: 'a' }],
+          connectionTokenSets: [entry('<cached>', 30)],
+        }),
+      });
+
+      const result = await serverClient.getAccessTokenForConnection({
+        connection: 'google-oauth2',
+        subjectTokenType: ACCESS_TOKEN_TYPE,
+      });
+
+      expect(result.accessToken).toBe('<cached>');
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    test('the default sends the refresh token', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockResolvedValue(exchanged());
+      const { serverClient } = setup({ stored: session() });
+
+      await serverClient.getAccessTokenForConnection({ connection: 'google-oauth2', loginHint: 'a@example.com' });
+
+      expect(spy.mock.calls[0]![0]).toEqual({
+        connection: 'google-oauth2',
+        loginHint: 'a@example.com',
+        refreshToken: '<refresh_token>',
+      });
+    });
+  });
+
+  describe('failed exchange', () => {
+    const failure = () => new TokenForConnectionError("Failed to exchange token for connection 'google-oauth2'.");
+
+    test('removes the expired cached entry, keeps the others, and throws the exchange error', async () => {
+      const error = failure();
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockRejectedValue(error);
+      const { serverClient, stateStore, saved } = setup({
+        stored: session({
+          connectionTokenSets: [{ ...entry('<other>', 3600), connection: 'github' }, entry('<dead>', -10)],
+        }),
+      });
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toBe(error);
+
+      expect(stateStore.set).toHaveBeenCalledOnce();
+      expect(saved()!.connectionTokenSets!.map((t) => t.accessToken)).toEqual(['<other>']);
+    });
+
+    test('removes the list when its last entry is removed', async () => {
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockRejectedValue(failure());
+      const { serverClient, saved } = setup({ stored: session({ connectionTokenSets: [entry('<dead>', -10)] }) });
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toThrow();
+
+      expect(saved()).not.toHaveProperty('connectionTokenSets');
+    });
+
+    test('keeps a cached entry that has not expired yet (inside the buffer)', async () => {
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockRejectedValue(failure());
+      const { serverClient, stateStore } = setup({
+        stored: session({ connectionTokenSets: [entry('<still_valid>', 30)] }),
+        tokenRefreshBuffer: 60,
+      });
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toThrow();
+
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('writes nothing when there was no cached entry', async () => {
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockRejectedValue(failure());
+      const { serverClient, stateStore } = setup({ stored: session() });
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toThrow();
+
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('writes nothing for an error that is not an exchange error', async () => {
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockRejectedValue(new Error('discovery failed'));
+      const { serverClient, stateStore } = setup({ stored: session({ connectionTokenSets: [entry('<dead>', -10)] }) });
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toThrowError(
+        'discovery failed'
+      );
+
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('throws the exchange error when removing the entry fails', async () => {
+      const error = failure();
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockRejectedValue(error);
+      const { serverClient } = setup({
+        stored: session({ connectionTokenSets: [entry('<dead>', -10)] }),
+        failingSet: true,
+      });
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toBe(error);
+    });
+
+    test('throws the exchange error when the store throws synchronously', async () => {
+      const error = failure();
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockRejectedValue(error);
+      const { serverClient, stateStore } = setup({ stored: session({ connectionTokenSets: [entry('<dead>', -10)] }) });
+      stateStore.set.mockImplementation((() => {
+        throw new Error('sync store error');
+      }) as never);
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toBe(error);
+    });
+
+    test('removes a cached entry that expired while the exchange ran', async () => {
+      // Five seconds left at the start, so it is not expired then; the exchange fails ten seconds later.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockImplementation(async () => {
+          vi.setSystemTime(Date.now() + 10_000);
+          throw failure();
+        });
+        const { serverClient, saved } = setup({
+          stored: session({ connectionTokenSets: [entry('<about_to_expire>', 5)] }),
+          tokenRefreshBuffer: 60,
+        });
+
+        await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toThrow();
+
+        expect(saved()).not.toHaveProperty('connectionTokenSets');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe('the session changes while the exchange runs', () => {
+    const failure = () => new TokenForConnectionError("Failed to exchange token for connection 'google-oauth2'.");
+
+    /** Runs the exchange, and lets `during` write the session (another request) while it runs. */
+    const runWith = async (result: 'success' | 'failure', during: (set: (s: StateData | undefined) => void) => void) => {
+      const { serverClient, saved, stateStore } = setup({ stored: session({ connectionTokenSets: [entry('<dead>', -10)] }) });
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockImplementation(async () => {
+        during((next) => stateStore.set('__a0_session', next as StateData));
+        if (result === 'failure') {
+          throw failure();
+        }
+        return exchanged();
+      });
+      const call = serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' });
+      return { call, saved, stateStore };
+    };
+
+    test.each(['success', 'failure'] as const)('%s: a logout during the exchange is not undone', async (result) => {
+      const { call, saved } = await runWith(result, (set) => set(undefined));
+
+      if (result === 'success') {
+        await expect(call).resolves.toMatchObject({ accessToken: '<connection_token_new>' });
+      } else {
+        await expect(call).rejects.toThrow();
+      }
+      expect(saved()).toBeUndefined();
+    });
+
+    test.each(['success', 'failure'] as const)(
+      '%s: a refresh token rotated during the exchange is kept',
+      async (result) => {
+        const { call, saved } = await runWith(result, (set) =>
+          set(session({ refreshToken: '<rotated_refresh_token>', connectionTokenSets: [entry('<dead>', -10)] }))
+        );
+
+        await call.catch(() => undefined);
+
+        expect(saved()!.refreshToken).toBe('<rotated_refresh_token>');
+        expect(saved()!.connectionTokenSets?.map((t) => t.accessToken) ?? []).toEqual(
+          result === 'success' ? ['<connection_token_new>'] : []
+        );
+      }
+    );
+
+    test('failure: a connection token renewed by another call during the exchange is not removed', async () => {
+      const { call, saved } = await runWith('failure', (set) =>
+        set(session({ connectionTokenSets: [entry('<renewed_elsewhere>', 3600)] }))
+      );
+
+      await expect(call).rejects.toThrow();
+
+      expect(saved()!.connectionTokenSets!.map((t) => t.accessToken)).toEqual(['<renewed_elsewhere>']);
+    });
+  });
+});
+
+
 
 describe('passkey.getToken - a login starts a fresh session', () => {
   const now = () => Math.floor(Date.now() / 1000);
@@ -17409,6 +17970,112 @@ describe('completeLinkUser and completeUnlinkUser pass beforeSessionSaved to com
       expect.objectContaining({ appState: { a: 1 }, idTokenClaims: expect.objectContaining({ sub: 'user_123' }) })
     );
     expect(stateStore.set.mock.calls[0]![1]).toBe(replaced);
+  });
+});
+
+describe('getAccessToken - refresh and tokenRefreshBuffer with the latest login and the scope key', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const A = 'https://api-a';
+  const B = 'https://api-b';
+
+  const setup = (tokenSets: StateData['tokenSets'], clientOptions: Record<string, unknown> = {}) => {
+    let current: StateData = {
+      user: { sub: 'user_123' },
+      idToken: '<id_token>',
+      refreshToken: '<refresh_token>',
+      tokenSets,
+      internal: { sid: '<sid>', createdAt: now() },
+    };
+    const stateStore = {
+      get: vi.fn(async () => current),
+      set: vi.fn(async (_identifier: string, stateData: StateData) => {
+        current = stateData;
+      }),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+      ...clientOptions,
+    });
+    return { serverClient, saved: () => current };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test('refresh: true without an audience refreshes the latest login, not the audience of the client', async () => {
+    const spy = vi
+      .spyOn(AuthClient.prototype, 'getTokenByRefreshToken')
+      .mockResolvedValue(new TokenResponse('<b_new>', now() + 3600, undefined, undefined, 'openid profile'));
+    const { serverClient, saved } = setup(
+      [
+        { audience: B, accessToken: '<b_old>', scope: 'openid profile', expiresAt: now() + 3600 },
+        { audience: A, accessToken: '<a>', scope: 'openid profile', expiresAt: now() + 3600 },
+      ],
+      { authorizationParams: { audience: A } }
+    );
+
+    const result = await serverClient.getAccessToken({ refresh: true });
+
+    // Nothing is sent, so Auth0 refreshes the grant of the stored refresh token: the latest login's.
+    expect(spy).toHaveBeenCalledWith({ refreshToken: '<refresh_token>' }, undefined);
+    expect(result.accessToken).toBe('<b_new>');
+    expect(saved().tokenSets.map((t) => `${t.audience}:${t.accessToken}`)).toEqual([`${B}:<b_new>`, `${A}:<a>`]);
+  });
+
+  test('a token inside the buffer does not win over a valid one with more scopes', async () => {
+    const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken');
+    const { serverClient } = setup(
+      [
+        // Fewer scopes, so it would be picked first, but it expires inside the buffer.
+        { audience: A, accessToken: '<almost_expired>', scope: 'openid profile', expiresAt: now() + 10 },
+        { audience: A, accessToken: '<valid>', scope: 'openid profile email', expiresAt: now() + 3600 },
+      ],
+      { authorizationParams: { audience: A, scope: 'openid profile' }, tokenRefreshBuffer: 60 }
+    );
+
+    const result = await serverClient.getAccessToken();
+
+    expect(result.accessToken).toBe('<valid>');
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  test('without a buffer, the token with fewer scopes is still the one served', async () => {
+    const { serverClient } = setup(
+      [
+        { audience: A, accessToken: '<fewer_scopes>', scope: 'openid profile', expiresAt: now() + 10 },
+        { audience: A, accessToken: '<valid>', scope: 'openid profile email', expiresAt: now() + 3600 },
+      ],
+      { authorizationParams: { audience: A, scope: 'openid profile' } }
+    );
+
+    expect((await serverClient.getAccessToken()).accessToken).toBe('<fewer_scopes>');
+  });
+
+  test("getAccessTokenForConnection with the access token as subject finds the token of a client audience '' under 'default'", async () => {
+    const spy = vi
+      .spyOn(AuthClient.prototype, 'getTokenForConnection')
+      .mockResolvedValue(new TokenResponse('<connection_token>', now() + 3600, undefined, undefined, '<scope>'));
+    const { serverClient } = setup(
+      [{ audience: 'default', accessToken: '<subject>', scope: 'openid', expiresAt: now() + 3600 }],
+      { authorizationParams: { audience: '' } }
+    );
+
+    await serverClient.getAccessTokenForConnection({
+      connection: 'google-oauth2',
+      subjectTokenType: 'urn:ietf:params:oauth:token-type:access_token',
+    });
+
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({ connection: 'google-oauth2', accessToken: '<subject>' }),
+      undefined
+    );
   });
 });
 
