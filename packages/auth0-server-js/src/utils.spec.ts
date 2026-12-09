@@ -1,7 +1,10 @@
 import { describe, expect, test } from 'vitest';
 import type { AuthorizationParameters } from './types.js';
 import {
+  cacheKeyScope,
   compareScopes,
+  digestAnonymousSessionToken,
+  mergeScopes,
   normalizeAudience,
   normalizeNullParams,
   resolveAudience,
@@ -9,6 +12,12 @@ import {
   audienceLabel,
   DEFAULT_AUDIENCE_LABEL,
 } from './utils.js';
+
+test('digestAnonymousSessionToken returns the hex-encoded SHA-256 digest', async () => {
+  expect(await digestAnonymousSessionToken('abc')).toBe(
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+  );
+});
 
 test('should match scopes when more scopes are available', () => {
   const scopes = 'a b';
@@ -208,6 +217,38 @@ test('normalizeNullParams - keeps empty values, including an empty audience, so 
   const normalized = normalizeNullParams({ audience: '', scope: '', prompt: '' } as AuthorizationParameters);
 
   expect(normalized).toStrictEqual({ audience: '', scope: '', prompt: '' });
+});
+
+test('compareScopes - splits on any whitespace and ignores duplicates', () => {
+  expect(compareScopes('a\tb  c', 'c\nb')).toBe(true);
+  expect(compareScopes('a b', 'a a b')).toBe(true);
+});
+
+test.each([
+  ['the same scopes in another order', 'a b', 'b a', true],
+  ['the same scopes with a duplicate', 'a b b', 'a b', true],
+  ['more scopes', 'a b c', 'a b', false],
+  ['fewer scopes', 'a', 'a b', false],
+  ['an empty side', '', 'a', false],
+  ['two undefined sides', undefined, undefined, true],
+])('compareScopes - strict: %s', (_, scopes, requiredScopes, expected) => {
+  expect(compareScopes(scopes, requiredScopes, { strict: true })).toBe(expected);
+});
+
+test.each([
+  ['both', 'openid profile', 'read write', 'openid profile read write'],
+  ['without duplicates, keeping first-seen order', 'b a', 'a c b', 'b a c'],
+  ['a missing first side', undefined, 'a', 'a'],
+  ['a missing second side', 'a  b', undefined, 'a b'],
+  ['two missing sides', undefined, undefined, ''],
+])('mergeScopes - merges %s', (_, scopes1, scopes2, expected) => {
+  expect(mergeScopes(scopes1, scopes2)).toBe(expected);
+});
+
+test('cacheKeyScope - is the requested scope, else the granted scope', () => {
+  expect(cacheKeyScope({ scope: 'a', requestedScope: 'a b' })).toBe('a b');
+  expect(cacheKeyScope({ scope: 'a' })).toBe('a');
+  expect(cacheKeyScope({ scope: undefined })).toBeUndefined();
 });
 
 describe('audienceLabel', () => {

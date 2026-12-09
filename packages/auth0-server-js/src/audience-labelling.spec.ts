@@ -29,6 +29,8 @@ let refreshTokenAudiences = new Map<string, string | undefined>();
 // The audience of the next authorization code, which the `/authorize` request carried (the code grant does not).
 let codeAudience: string | undefined;
 let backchannelAudience: string | undefined;
+// When set, the mock grants this scope whatever was asked, as Auth0 does when it narrows a grant without an error.
+let grantedScope: string | undefined;
 
 /** An unsigned JWT-shaped access token whose `aud` is the audience Auth0 issued it for. */
 const accessTokenFor = (audience: string | undefined, n: number) =>
@@ -120,7 +122,7 @@ const server = setupServer(
       id_token: await generateToken(domain, 'user_123', '<client_id>'),
       expires_in: 60,
       token_type: 'Bearer',
-      scope: form.get('scope') ?? scope,
+      scope: grantedScope ?? form.get('scope') ?? scope,
       ...(refreshToken && { refresh_token: refreshToken }),
     });
   })
@@ -135,6 +137,7 @@ afterEach(() => {
   refreshTokenAudiences = new Map();
   codeAudience = undefined;
   backchannelAudience = undefined;
+  grantedScope = undefined;
   tokenRequests = [];
   backchannelRequests = [];
   passwordlessStarts = [];
@@ -168,7 +171,7 @@ class MemoryTransactionStore implements TransactionStore {
   }
 }
 
-function setup(clientAudience: string | undefined = 'api-a') {
+function setup(clientAudience: string | undefined = 'api-a', clientScope?: string) {
   const stateStore = new MemoryStateStore();
   const transactionStore = new MemoryTransactionStore();
   const serverClient = new ServerClient({
@@ -181,6 +184,7 @@ function setup(clientAudience: string | undefined = 'api-a') {
     authorizationParams: {
       redirect_uri: `https://${domain}/callback`,
       ...(clientAudience !== undefined && { audience: clientAudience }),
+      ...(clientScope && { scope: clientScope }),
     },
   });
 
@@ -818,6 +822,90 @@ describe('audience labelling', () => {
     await serverClient.completeInteractiveLogin(new URL(`https://${domain}/callback?code=123`));
     expect(audiences()).toEqual(['api-x']);
     expect(issuedAudience(stateStore.data!.tokenSets[0]!.accessToken)).toBe('api-x');
+  });
+
+  // Auth0 can grant less than was asked for without an error. Every path that saves a token keeps the scope it asked
+  // for as the key of the token, so the next call for that scope is served from the cache and does not refresh.
+  describe('every save path keeps the scope it asked for when Auth0 grants less', () => {
+    const asked = 'openid profile read:orders';
+    const granted = 'openid profile';
+
+    const paths: Array<[string, (client: ServerClient) => Promise<unknown>]> = [
+      [
+        'loginBackchannel',
+        (client) =>
+          client.loginBackchannel({
+            loginHint: { sub: 'user_123' },
+            bindingMessage: '<binding_message>',
+            authorizationParams: { scope: asked },
+          }),
+      ],
+      [
+        'completePasswordless (OTP)',
+        (client) =>
+          client.completePasswordless({
+            connection: 'email',
+            email: 'user@example.com',
+            verificationCode: '123456',
+            authorizationParams: { scope: asked },
+          }),
+      ],
+      [
+        'loginWithCustomTokenExchange',
+        (client) =>
+          client.loginWithCustomTokenExchange({
+            subjectToken: '<subject_token>',
+            subjectTokenType: 'urn:acme:legacy-token',
+            scope: asked,
+          }),
+      ],
+    ];
+
+    test.each(paths)('%s', async (_name, run) => {
+      grantedScope = granted;
+      const { serverClient, stateStore } = setup('api-a');
+
+      await run(serverClient);
+
+      const saved = stateStore.data!.tokenSets[0]!;
+      expect(saved.scope).toBe(granted);
+      expect(saved.requestedScope).toBe(asked);
+      const requestsBefore = tokenRequests.length;
+
+      const cached = await serverClient.getAccessToken({ scope: asked });
+
+      expect(tokenRequests.length).toBe(requestsBefore);
+      expect(cached.accessToken).toBe(saved.accessToken);
+      expect(cached).not.toHaveProperty('requestedScope');
+    });
+
+    test('the session transfer actor refresh keys the token on the configured scope', async () => {
+      const { serverClient, stateStore } = setup('api-a', asked);
+      stateStore.data = {
+        user: { sub: 'user_123' },
+        idToken: await generateToken(domain, 'user_123', '<client_id>', undefined, undefined, '-1h'),
+        refreshToken: '<refresh_token>',
+        tokenSets: [{ audience: 'api-c', accessToken: '<c>', scope: asked, expiresAt: Date.now() / 1000 - 10 }],
+        domain,
+        internal: { sid: '<sid>', createdAt: Math.floor(Date.now() / 1000) },
+      };
+      grantedScope = granted;
+
+      await serverClient.requestSessionTransferToken({
+        subjectToken: '<customer_proof>',
+        subjectTokenType: 'urn:acme:customer-subject',
+      });
+
+      const refreshed = stateStore.data!.tokenSets.find((t) => t.accessToken !== '<c>')!;
+      expect(refreshed.scope).toBe(granted);
+      expect(refreshed.requestedScope).toBe(asked);
+      const requestsBefore = tokenRequests.length;
+
+      const cached = await serverClient.getAccessToken();
+
+      expect(tokenRequests.length).toBe(requestsBefore);
+      expect(cached.accessToken).toBe(refreshed.accessToken);
+    });
   });
 
   test("the session transfer actor refresh stores under the refresh token's audience when it is known", async () => {

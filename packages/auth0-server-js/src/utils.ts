@@ -82,6 +82,22 @@ export const normalizeNullParams = (
 };
 
 /**
+ * Normalizes a domain for comparison: the host, lowercased, without a scheme, and with the path only when `keepPath`
+ * is set (`keepDomainPath`, for an issuer that is not at the root of its host).
+ *
+ * @param value A domain, with or without `http://` or `https://`
+ * @param keepPath Whether to keep the path of a URL
+ * @returns The host, lowercased, followed by the path when it is kept.
+ * @throws {TypeError} When the value is not a valid host.
+ */
+export const normalizeDomain = (value: string, keepPath = false): string => {
+  const trimmed = value.trim();
+  const parsed = /^https?:\/\//i.test(trimmed) ? new URL(trimmed) : new URL(`https://${trimmed}`);
+  const path = keepPath && parsed.pathname !== '/' ? parsed.pathname : '';
+  return `${parsed.host.toLowerCase()}${path}`;
+};
+
+/**
  * Ensures that the "openid" scope is always included in the scope string.
  *
  * @param scope - The scope provided by the user (optional)
@@ -102,12 +118,36 @@ export const ensureOpenIdScope = (scope?: string) => {
 };
 
 /**
+ * Splits a space-separated scope string into its scopes, on any whitespace.
+ */
+export const splitScopes = (scope: string | undefined): string[] => (scope ? scope.trim().split(/\s+/).filter(Boolean) : []);
+
+
+/**
+ * Returns the SHA-256 digest, hex encoded, of an anonymous session token. A login transaction stores
+ * this digest instead of the token, so it holds no credential for the anonymous identity.
+ *
+ * @param sessionToken The anonymous session token
+ * @returns The digest, as 64 hex characters.
+ */
+export const digestAnonymousSessionToken = async (sessionToken: string): Promise<string> => {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionToken));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+};
+
+/**
  * Compares two sets of scopes to determine if all required scopes are present in the provided scopes.
+ * Order and duplicates do not matter.
  * @param scopes Scopes to compare
  * @param requiredScopes Scopes required to be present in the scopes
+ * @param options.strict When true, `scopes` must also hold no other scope: the two sets are equal.
  * @returns True if all required scopes are present in the scopes, false otherwise
  */
-export const compareScopes = (scopes: string | undefined, requiredScopes: string | undefined) => {
+export const compareScopes = (
+  scopes: string | undefined,
+  requiredScopes: string | undefined,
+  options: { strict?: boolean } = {}
+) => {
   // When the scopes and requiredScopes are exactly the same, return true
   // This handles cases where both are empty or undefined or both are the same string
   if (scopes === requiredScopes) {
@@ -118,11 +158,32 @@ export const compareScopes = (scopes: string | undefined, requiredScopes: string
     return false;
   }
 
-  const scopesSet = new Set(scopes.trim().split(' ').filter(Boolean));
-  const requiredScopesArray = requiredScopes.trim().split(' ').filter(Boolean);
+  const scopesSet = new Set(splitScopes(scopes));
+  const requiredScopesSet = new Set(splitScopes(requiredScopes));
+  const hasAllRequiredScopes = [...requiredScopesSet].every((scope) => scopesSet.has(scope));
 
-  return requiredScopesArray.every((scope) => scopesSet.has(scope));
+  return options.strict ? hasAllRequiredScopes && scopesSet.size === requiredScopesSet.size : hasAllRequiredScopes;
 };
+
+/**
+ * Merges two space-separated scope strings into one, without duplicates. The scopes keep the order in
+ * which they first appear; they are not sorted.
+ * @returns The merged scope, or an empty string when both are empty.
+ */
+export const mergeScopes = (scopes1: string | undefined, scopes2: string | undefined): string =>
+  [...new Set([...splitScopes(scopes1), ...splitScopes(scopes2)])].join(' ');
+
+/**
+ * The scope a stored token is keyed on: the scope that was asked for when it was saved
+ * (`requestedScope`), falling back to what was granted when the two are the same or the token
+ * was saved without one.
+ *
+ * Keying on the request is what makes a trimmed grant cacheable. Auth0 answers a request for a
+ * scope the caller is not entitled to with a success and a narrower `scope`, so looking the token
+ * up by its granted scope would miss for ever and request a new token on every call.
+ */
+export const cacheKeyScope = (tokenSet: { scope: string | undefined; requestedScope?: string }): string | undefined =>
+  tokenSet.requestedScope ?? tokenSet.scope;
 
 // The shape of a `state` from `crypto.randomUUID()`, the only `state` the SDK generates for a transaction.
 const GENERATED_STATE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
