@@ -150,8 +150,12 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    *
    * Applies to the cached tokens served by `getAccessToken`, `getAccessTokenForConnection` and
    * `anonymous.getAccessToken`. Use it so a token does not expire between being served and
-   * reaching the API (latency, clock skew). It only moves a refresh earlier: without a refresh token
-   * (or, for a connection token, without a token to exchange), a cached token is served until it expires.
+   * reaching the API (latency, clock skew). It only moves a renewal earlier, so it applies when the method can renew:
+   * - `getAccessToken`: when the session has a refresh token that this call may use. Otherwise a cached token is
+   *   served until it expires.
+   * - `getAccessTokenForConnection`: when there is a token to exchange. Otherwise a cached connection token is served
+   *   until it expires.
+   * - `anonymous.getAccessToken`: always; it renews with the anonymous session token.
    */
   tokenRefreshBuffer?: number;
   /**

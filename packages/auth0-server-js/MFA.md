@@ -330,7 +330,7 @@ await serverClient.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, st
 | `origin` | Auth0 answered `mfa_required` to | What `verify()` saves |
 |---|---|---|
 | `'login'` | a login method: `completePasswordless()`, `completePasswordlessMagicLink()`, `passkey.getToken()`, `passkey.complete()` or `loginWithCustomTokenExchange()` | The session of a login: this token set goes first, `user`, `sid` and the session start time come from its ID token, and a different user or organization starts a fresh session. |
-| `'refresh'` (default) | `getAccessToken()`, which is a step-up of the session you already have | The session keeps its `user`, `sid`, start time and `session_expiry` ceiling, and the token set is added after the ones it has. Without an `audience`, the token is stored under the audience of the latest login, as `getAccessToken()` stores a refresh, so pass the `audience` of the `getAccessToken()` call when it had one. |
+| `'refresh'` (default) | `getAccessToken()`, which is a step-up of the session you already have | The session keeps its `user`, `sid`, start time and `session_expiry` ceiling. The token set replaces the one saved for the same audience and scope, or is added after the others when there is none. Without an `audience`, the token is stored under the audience of the latest login, as `getAccessToken()` stores a refresh, so pass the `audience` of the `getAccessToken()` call when it had one. |
 
 ```ts
 try {
@@ -344,6 +344,10 @@ try {
 ```
 
 Without `origin: 'login'`, a login that completes for a user who still has a session keeps that session's old identity, and its token set is added after the others. Because the new refresh token belongs to this login, a later `getAccessToken()` without an audience can then store its token under the wrong audience.
+
+The MFA token does not tell the SDK which audience the login asked for, so `verify()` with `origin: 'login'` stores the token under the client's audience. When the login passed its own `audience` (for example `completePasswordless({ ..., authorizationParams: { audience } })`), keep it with the MFA challenge and pass the same `audience` to `verify()`. When the login asked for no audience although the client has one, pass `audience: undefined`.
+
+After a step-up of `getAccessToken()`, pass `origin: 'refresh'` explicitly. Without `origin` the step-up is only assumed, so the SDK does not carry over the recorded audience of the session's refresh token to the rotated one, and a later `getAccessToken()` without an `audience` can no longer tell that the refresh token belongs to another API.
 
 To target a specific audience when storing the token set, pass `audience` in the verify options:
 
@@ -374,7 +378,7 @@ await serverClient.mfa.verify(
 );
 ```
 
-If that call used `mergeScopes: false`, pass `mergeScopes: false` to `verify` too. Auth0 then issues the token for that `scope` alone, and the SDK saves it for that `scope` alone. Without it, the token would be saved for the configured scope as well, and a later `getAccessToken()` for the configured scope could be served this narrower token:
+If that call used `mergeScopes: false`, pass `mergeScopes: false` to `verify` too. The scope Auth0 issues the token for was set by that `getAccessToken()` call, which sent the `scope` alone; `mergeScopes` on `verify` only makes the SDK save the token under that same key, the `scope` alone. Without it, the token would be saved for the configured scope as well, and a later `getAccessToken()` for the configured scope could be served this narrower token:
 
 ```ts
 // The step-up came from getAccessToken({ scope: 'transfer:funds', mergeScopes: false })

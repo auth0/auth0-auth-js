@@ -1875,8 +1875,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * shows up the next time the tokens are refreshed. The claims about the login that started the session (`sid`,
    * `auth_time`, `amr`, `acr`, `nonce`, `session_expiry` and `act`) keep their values from that login, because a
    * refresh is not a new login. `iat` and `exp` belong to the latest ID token, so use `auth_time`, when it is present,
-   * for the time of the login. A refresh for another `audience`, or for a `scope` that leaves out part of the scope of
-   * the login, leaves the user as it is.
+   * for the time of the login. Every refresh that returns an ID token writes the claims it carries over the user, also
+   * one for another `audience` or for less scope than the login; a claim it does not carry keeps its value.
    *
    * This does not accept `RequestOptions`. It is a pure read from the state store and makes no
    * network call, so a per-request `signal`/`headers`/`customFetch` could not take effect. The
@@ -2111,9 +2111,11 @@ export class ServerClient<TStoreOptions = unknown> {
       throw new SessionExpiredError();
     }
 
-    // The buffer moves a refresh earlier, so it only applies when the session can refresh. Without a refresh token, a
-    // cached token is served until it expires, as `getAccessTokenForConnection()` and nextjs-auth0 do.
-    const refreshBuffer = stateData?.refreshToken ? this.#tokenRefreshBuffer : 0;
+    // The buffer moves a refresh earlier, so it only applies when this call can refresh: the session has a refresh
+    // token and, without an `audience`, that token is not known to belong to another audience (that refresh is refused
+    // below). Otherwise a cached token is served until it expires, as `getAccessTokenForConnection()` and nextjs-auth0 do.
+    const refreshRefused = !requestedAudience && !!refreshTokenAudience && refreshTokenAudience !== audience;
+    const refreshBuffer = stateData?.refreshToken && !refreshRefused ? this.#tokenRefreshBuffer : 0;
     const tokenSetIndex = stateData ? findTokenSetIndex(stateData.tokenSets, audience, scope, refreshBuffer) : -1;
     const tokenSet = tokenSetIndex === -1 ? undefined : stateData?.tokenSets[tokenSetIndex];
 
@@ -2133,7 +2135,7 @@ export class ServerClient<TStoreOptions = unknown> {
     // refresh token's audience, so when that is known to be another login's (the latest login returned no refresh
     // token), the latest login's token cannot be refreshed. Fail as for a missing refresh token, rather than refresh
     // and return another API's token. Only a session that does not know its refresh token's audience still refreshes.
-    if (!requestedAudience && refreshTokenAudience && refreshTokenAudience !== audience) {
+    if (refreshRefused) {
       throw new TokenByRefreshTokenError(
         "The access token has expired and the session's refresh token belongs to another audience. Pass `audience` to get a token for a specific API, or the user needs to re-authenticate."
       );

@@ -34,6 +34,7 @@ import { StatelessStateStore } from './store/stateless-state-store.js';
 import { StatefulStateStore } from './store/stateful-state-store.js';
 import type { CookieHandler } from './store/cookie-handler.js';
 import { NullStateStore } from './enterprise-connect.js';
+import { fingerprintRefreshToken } from './state/utils.js';
 
 type ServerMetadata = Awaited<ReturnType<AuthClient['getServerMetadata']>>;
 const asIdTokenClaims = (claims: Record<string, unknown>) =>
@@ -14355,6 +14356,38 @@ describe('getAccessToken - refresh and tokenRefreshBuffer', () => {
       expect(tokenSet.accessToken).toBe('<access_token_cached>');
     });
 
+    test("buffer 60, no audience, the refresh token known to be another audience's: a valid token is served", async () => {
+      // The latest login returned no refresh token, so the session keeps an earlier login's, for another API. A refresh
+      // without an audience is refused, so the buffer does not apply and a token that is still valid is served.
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken');
+      const stored = session([cachedTokenSet(30)]);
+      stored.internal = {
+        ...stored.internal,
+        refreshTokenAudience: 'https://other.example.com',
+        refreshTokenFingerprint: fingerprintRefreshToken('<refresh_token>'),
+      };
+      const { serverClient } = setup({ stored, tokenRefreshBuffer: 60 });
+
+      const tokenSet = await serverClient.getAccessToken({ scope: 'read:data' }, {});
+
+      expect(spy).not.toHaveBeenCalled();
+      expect(tokenSet.accessToken).toBe('<access_token_cached>');
+    });
+
+    test("buffer 60, no audience, the refresh token known to be another audience's: an expired token still throws", async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken');
+      const stored = session([cachedTokenSet(-10)]);
+      stored.internal = {
+        ...stored.internal,
+        refreshTokenAudience: 'https://other.example.com',
+        refreshTokenFingerprint: fingerprintRefreshToken('<refresh_token>'),
+      };
+      const { serverClient } = setup({ stored, tokenRefreshBuffer: 60 });
+
+      await expect(serverClient.getAccessToken({ scope: 'read:data' }, {})).rejects.toThrowError(/belongs to another audience/);
+      expect(spy).not.toHaveBeenCalled();
+    });
+
     test('buffer 60 without a refresh token: an expired token still throws', async () => {
       const { serverClient } = setup({
         stored: { ...session([cachedTokenSet(-10)]), refreshToken: undefined },
@@ -14719,7 +14752,11 @@ describe('getAccessTokenForConnection - subject token and cleanup', () => {
           set(session({ refreshToken: '<rotated_refresh_token>', connectionTokenSets: [entry('<dead>', -10)] }))
         );
 
-        await call.catch(() => undefined);
+        if (result === 'success') {
+          await expect(call).resolves.toMatchObject({ accessToken: '<connection_token_new>' });
+        } else {
+          await expect(call).rejects.toThrowError("Failed to exchange token for connection 'google-oauth2'.");
+        }
 
         expect(saved()!.refreshToken).toBe('<rotated_refresh_token>');
         expect(saved()!.connectionTokenSets?.map((t) => t.accessToken) ?? []).toEqual(
