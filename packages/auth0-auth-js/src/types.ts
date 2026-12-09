@@ -160,16 +160,28 @@ export interface RequestOptions {
    * configuration used for the request, attaches the proof, and retries once
    * when the server answers `use_dpop_nonce`. Omit for bearer tokens.
    *
-   * The same key pair must be reused across the authorization-code exchange and
-   * every subsequent refresh / token exchange for a session, so the resulting
-   * tokens stay bound to one key. Generate one with `openid-client`'s
-   * `randomDPoPKeyPair()` and persist it alongside the session.
+   * Reuse the same key pair for the code exchange and every later refresh or
+   * token exchange, so the tokens stay bound to one key. One key pair for the
+   * whole application is enough; a per-session key is not required.
+   *
+   * Use an ES256 (P-256) key, for example from `openid-client`'s
+   * `randomDPoPKeyPair()` or
+   * `crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])`.
+   * Auth0 accepts ES256 keys only and the SDK does not check the algorithm, so
+   * a key of another algorithm is rejected by the server with
+   * `invalid_dpop_proof`. Keys are non-extractable by default; to store a key
+   * outside the process, generate it as extractable (for example
+   * `randomDPoPKeyPair('ES256', { extractable: true })`).
    *
    * Note: this binds the token at the token endpoint. `getUserInfo` also sends
-   * a proof (with the `ath` claim) to `/userinfo` when it is given a key pair.
-   * The matching `dpop_jkt` (JWK thumbprint) on the authorize request is passed
-   * via `authorizationParams`, and proofs for your own resource servers remain
-   * the caller's responsibility.
+   * a proof (with the `ath` claim) to `/userinfo` when it is given a key pair,
+   * and then always uses the `DPoP` authorization scheme. The server may still
+   * issue a Bearer token (for example when the API/audience does not have DPoP
+   * enabled), and a Bearer token sent with the `DPoP` scheme is rejected (401).
+   * So check `tokenType` on the token response and pass `dpopKeyPair` to
+   * `getUserInfo` only when it is `'dpop'`. The matching `dpop_jkt` (JWK
+   * thumbprint) on the authorize request is passed via `authorizationParams`,
+   * and proofs for your own resource servers remain the caller's responsibility.
    *
    * @see {@link https://www.rfc-editor.org/rfc/rfc9449 RFC 9449 - OAuth 2.0 DPoP}
    */
@@ -962,7 +974,7 @@ export class TokenResponse {
   authorizationDetails?: AuthorizationDetails[];
 
   /**
-   * The type of the token (typically "Bearer").
+   * The type of the token, lowercased: `'bearer'` or `'dpop'`.
    */
   tokenType?: string;
 
