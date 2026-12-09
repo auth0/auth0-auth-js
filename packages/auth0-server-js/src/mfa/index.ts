@@ -1,5 +1,5 @@
 export { ServerMfaClient } from './server-mfa-client.js';
-export type { MfaVerifyResponse } from './types.js';
+export type { MfaVerifyResponse, ServerMfaVerifyOptions } from './types.js';
 export type {
   MfaFactorType,
   MfaVerifyOtpOptions,

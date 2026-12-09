@@ -1,5 +1,50 @@
 import type { StateData, StateStore } from '../types.js';
-import type { AuthClient } from '@auth0/auth0-auth-js';
+import type { AuthClient, MfaVerifyOptions } from '@auth0/auth0-auth-js';
+
+/**
+ * Options for {@link ServerMfaClient.verify}: the MFA token, factor type and code, plus the scope that was
+ * asked for.
+ */
+export type ServerMfaVerifyOptions = MfaVerifyOptions & {
+  /**
+   * The `scope` passed to the `getAccessToken()` call that Auth0 answered with `mfa_required`. Not sent to
+   * Auth0: the MFA token carries the request. The SDK merges it with the configured scope, as
+   * `getAccessToken()` does, and saves it with the new token, so the next `getAccessToken()` for the same
+   * scope finds the token even when Auth0 granted fewer scopes. When omitted, the token is matched on its
+   * granted scope.
+   */
+  scope?: string;
+  /**
+   * What Auth0 answered with `mfa_required`, so the SDK saves the result the right way. The MFA token is sealed, so
+   * the SDK cannot tell this itself; the code that caught the error knows.
+   *
+   * - `'login'`: a login method (`completePasswordless`, `completePasswordlessMagicLink`, `passkey.getToken`,
+   *   `passkey.complete` or `loginWithCustomTokenExchange`) answered with `mfa_required`. Verifying completes that
+   *   login, and Auth0 issues a new refresh token family for it. The session is saved as after any login: the token
+   *   set of this login goes first, and `user`, `internal.sid` and `internal.createdAt` come from its ID token. A
+   *   change of organization starts a fresh session.
+   * - `'refresh'`: `getAccessToken()` answered with `mfa_required`, which is a step-up of the session that already
+   *   exists. Auth0 continues the refresh token family of that session, so the session keeps its `user`,
+   *   `internal.sid`, `internal.createdAt` and `session_expiry` ceiling (`sessionExpiresAt`). The new token set
+   *   replaces the one saved for the same audience and scope, or is added after the others when there is none. Without an
+   *   `audience`, the token is stored under the audience of the latest login, as `getAccessToken()` stores a refresh:
+   *   the refresh was for that login's grant. Pass the `audience` of the `getAccessToken()` call when it had one.
+   *
+   * When omitted, `verify()` behaves as `'refresh'`. A login completed that way, for a user who still has a session,
+   * keeps the old identity, and a bare `getAccessToken()` can then store a token under the wrong audience, so pass
+   * `'login'` after a login method. Pass `'refresh'` explicitly after a step-up too: without `origin` the step-up is
+   * only assumed, so the recorded audience of the session's refresh token is not carried over to the rotated one.
+   */
+  origin?: 'login' | 'refresh';
+  /**
+   * The `mergeScopes` passed to that same `getAccessToken()` call. Pass `false` when that call used
+   * `mergeScopes: false`, so the token is saved for `scope` alone and not also for the configured scope, which Auth0
+   * did not issue it for. Not sent to Auth0.
+   *
+   * @default true
+   */
+  mergeScopes?: boolean;
+};
 
 /**
  * Response from a successful MFA verification.
@@ -36,6 +81,8 @@ export interface ServerMfaClientOptions<TStoreOptions = unknown> {
   stateStore: StateStore<TStoreOptions>;
   stateStoreIdentifier: string;
   defaultAudience: string;
+  /** The configured scope, merged with the `scope` of `verify` as `getAccessToken()` merges it. */
+  defaultScope?: string;
   /**
    * Whether a stored session may be merged with a login at `domain`. In resolver mode the store
    * can hold another tenant's session; `verify` starts a fresh session instead of merging into it.
