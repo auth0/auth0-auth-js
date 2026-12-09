@@ -1,4 +1,4 @@
-import { type IDToken } from 'openid-client';
+import type { IDToken } from 'openid-client';
 import { OrganizationValidationError } from './errors.js';
 
 /**

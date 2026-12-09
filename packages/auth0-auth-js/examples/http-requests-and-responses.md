@@ -6,6 +6,7 @@
     - [Cancelling a request](#cancelling-a-request)
     - [Passing per-request headers](#passing-per-request-headers)
     - [Using a one-off fetch](#using-a-one-off-fetch)
+    - [Using DPoP](#using-dpop)
 - [Accessing the Full HTTP Response](#accessing-the-full-http-response)
     - [Methods that support `fullResponse`](#methods-that-support-fullresponse)
     - [TypeScript overload gotcha](#typescript-overload-gotcha)
@@ -24,6 +25,8 @@ export interface RequestOptions {
   headers?: Record<string, string>;
   /** A one-off fetch used for this request only. It replaces the base transport for the call and is re-wrapped with the SDK's telemetry wrapper (so `Auth0-Client` is still sent). It does **not** inherit mTLS — if you rely on mTLS, the fetch you supply must itself be mTLS-capable. */
   customFetch?: typeof fetch;
+  /** A DPoP key pair (ES256). Binds the tokens issued by the call to the key, and signs the DPoP proof. See [Using DPoP](#using-dpop). */
+  dpopKeyPair?: CryptoKeyPair;
 }
 ```
 
@@ -62,6 +65,33 @@ await authClient.getTokenByRefreshToken(
 The per-request fetch replaces the transport for that call only. It is re-wrapped internally with the telemetry wrapper, so the `Auth0-Client` header is still sent. It does **not** inherit mTLS — if you rely on mTLS, the fetch you supply must itself be mTLS-capable.
 
 > **Note:** The URL builders (`buildAuthorizationUrl`, `buildLinkUserUrl`, `buildUnlinkUserUrl`, `buildLogoutUrl`) do not perform a token-endpoint request and therefore do not accept `RequestOptions`. (They may still trigger a one-time OIDC discovery fetch on a cold cache.)
+
+### Using DPoP
+
+Pass a `dpopKeyPair` to send a DPoP proof (RFC 9449) with the token request, so the tokens are bound to the key. The SDK does not add `dpop_jkt` to the authorize request: compute the thumbprint of the public key and pass it in `authorizationParams`. Use the same key at login and on every later request.
+
+```ts
+import { randomDPoPKeyPair } from 'openid-client';
+import { calculateJwkThumbprint, exportJWK } from 'jose';
+
+const dpopKeyPair = await randomDPoPKeyPair('ES256');
+const dpop_jkt = await calculateJwkThumbprint(await exportJWK(dpopKeyPair.publicKey));
+
+const { authorizationUrl, codeVerifier } = await authClient.buildAuthorizationUrl({
+  authorizationParams: { dpop_jkt },
+});
+
+// ...redirect the user, and on the callback:
+const tokens = await authClient.getTokenByCode(callbackUrl, { codeVerifier }, { dpopKeyPair });
+
+// The server may still issue a Bearer token, so check `tokenType` before sending a DPoP proof.
+const userInfo = await authClient.getUserInfo(
+  { accessToken: tokens.accessToken },
+  tokens.tokenType === 'dpop' ? { dpopKeyPair } : undefined
+);
+```
+
+To keep one key across restarts and instances, generate it with `randomDPoPKeyPair('ES256', { extractable: true })`, store the exported JWKs, and import them at start up.
 
 ## Accessing the Full HTTP Response
 

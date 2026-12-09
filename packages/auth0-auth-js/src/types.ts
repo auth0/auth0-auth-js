@@ -974,7 +974,7 @@ export class TokenResponse {
   authorizationDetails?: AuthorizationDetails[];
 
   /**
-   * The type of the token, lowercased: `'bearer'` or `'dpop'`.
+   * The type of the token, lowercased: typically `'bearer'` or `'dpop'`. A session transfer token exchange returns `'n_a'`.
    */
   tokenType?: string;
 

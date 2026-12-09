@@ -2435,7 +2435,6 @@ export class AuthClient {
       }
 
       try {
-        // `clientCredentialsGrant` retries once on `use_dpop_nonce` itself, so it needs no retry of ours.
         const tokenEndpointResponse = await client.clientCredentialsGrant(
           captureConfig,
           params,
@@ -2474,7 +2473,6 @@ export class AuthClient {
         params.append('scope', scope);
       }
 
-      // `clientCredentialsGrant` retries once on `use_dpop_nonce` itself, so it needs no retry of ours.
       const tokenEndpointResponse = await client.clientCredentialsGrant(
         captureConfig,
         params,
