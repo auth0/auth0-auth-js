@@ -1,5 +1,6 @@
 import { createTelemetryFetch, type TelemetryConfig } from './telemetry.js';
 import type { RequestOptions } from './types.js';
+import { tagTokenFailure } from './errors.js';
 
 /**
  * Combines a caller-supplied {@link AbortSignal} with a signal the SDK's
@@ -167,6 +168,24 @@ export function createCapturingFetch(baseFetch: typeof fetch): CapturingFetch {
 }
 
 /**
+ * Marks an error thrown by the transport (the `fetch` that sends the request) as a `network` failure
+ * (see `TokenFailureReason`). Only what the transport throws is marked, so an error raised while the SDK
+ * builds a request, or reads a key, is not taken for a network failure just because it is a `TypeError`.
+ *
+ * @internal
+ */
+export function tagNetworkFailures(transport: typeof fetch): typeof fetch {
+  return async (input: RequestInfo | URL, init?: RequestInit) => {
+    try {
+      return await transport(input, init);
+    } catch (e) {
+      tagTokenFailure(e, 'network');
+      throw e;
+    }
+  };
+}
+
+/**
  * Builds a request-scoped `fetch` from {@link RequestOptions} for a single call.
  * Composes over a base fetch (already telemetry/mTLS-wrapped) so those behaviors
  * are preserved, and applies the caller's `signal`, merged `headers`, and/or a
@@ -195,7 +214,7 @@ export function composeRequestFetch(
   // When a per-request fetch is supplied it replaces the base transport but is
   // re-wrapped with telemetry so the Auth0-Client header is still sent. (If mTLS
   // is in use, a per-request fetch must itself be mTLS-capable.)
-  const base = perRequestFetch ? createTelemetryFetch(perRequestFetch, telemetryConfig) : baseFetch;
+  const base = perRequestFetch ? createTelemetryFetch(tagNetworkFailures(perRequestFetch), telemetryConfig) : baseFetch;
 
   if (!signal && !headers) {
     return base;

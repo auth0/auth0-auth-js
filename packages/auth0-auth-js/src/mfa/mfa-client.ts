@@ -21,7 +21,7 @@ import {
   MfaVerifyError,
   type MfaApiErrorResponse,
 } from './errors.js';
-import { MissingCapturedResponseError, toOAuth2Error } from '../errors.js';
+import { MissingCapturedResponseError, toOAuth2ErrorAsync } from '../errors.js';
 import { transformAuthenticatorResponse, transformEnrollmentResponse, transformChallengeResponse } from './utils.js';
 import { TokenResponse, type RequestOptions, type ApiResponse, type FullResponseOption } from '../types.js';
 import { composeRequestFetch, createCapturingFetch } from '../request-fetch.js';
@@ -465,7 +465,7 @@ export class MfaClient {
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
         if (e instanceof MfaVerifyError) throw e;
-        const oauthErr = toOAuth2Error(e);
+        const oauthErr = await toOAuth2ErrorAsync(e);
         const mfaErr = new MfaVerifyError(
           oauthErr.error_description || oauthErr.message || 'Failed to verify MFA challenge',
           {
@@ -499,7 +499,7 @@ export class MfaClient {
       if (e instanceof MfaVerifyError) {
         throw e;
       }
-      const oauthErr = toOAuth2Error(e);
+      const oauthErr = await toOAuth2ErrorAsync(e);
       const mfaErr = new MfaVerifyError(
         oauthErr.error_description || oauthErr.message || 'Failed to verify MFA challenge',
         {

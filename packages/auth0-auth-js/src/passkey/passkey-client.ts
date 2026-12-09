@@ -12,7 +12,7 @@ import type {
 import type { TokenResponse, RequestOptions, ApiResponse, FullResponseOption } from '../types.js';
 import { composeRequestFetch } from '../request-fetch.js';
 import { getTelemetryConfig, type TelemetryConfig } from '../telemetry.js';
-import { toOAuth2Error, MissingCapturedResponseError } from '../errors.js';
+import { toOAuth2ErrorAsync, classifyTokenFailure, MissingCapturedResponseError } from '../errors.js';
 import { assertValidOrganization, validateOrganizationClaim, filterSensitiveHeaders, attachHttpMetadata } from '../utils.js';
 import {
   PasskeyRegisterError,
@@ -288,14 +288,18 @@ export class PasskeyClient {
     } catch (e) {
       if (e instanceof MissingCapturedResponseError) throw e;
       const rawCause = (e as { cause?: Record<string, unknown> } | null)?.cause;
-      const apiError = toOAuth2Error(e);
+      // `retryFields`: a reply the HTTP library did not read as JSON can still carry `auth_session` and
+      // `verification_required`, and without them a wrong one-time code would look terminal.
+      const apiError = await toOAuth2ErrorAsync(e, { retryFields: true });
       const err = new PasskeyGetTokenError(
         apiError.error_description || 'Failed to exchange passkey credential for tokens.',
         {
           ...apiError,
-          verification_required: rawCause?.verification_required as Array<'email' | 'phone'> | undefined,
-          auth_session: rawCause?.auth_session as string | undefined,
+          verification_required:
+            (rawCause?.verification_required as Array<'email' | 'phone'> | undefined) ?? apiError.verification_required,
+          auth_session: (rawCause?.auth_session as string | undefined) ?? apiError.auth_session,
         },
+        classifyTokenFailure(e),
       );
       attachHttpMetadata(err, e);
       throw err;
