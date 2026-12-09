@@ -1112,13 +1112,7 @@ export class ServerClient<TStoreOptions = unknown> {
   public async startLinkUser(options: StartLinkUserOptions, storeOptions?: TStoreOptions) {
     const stateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
-    if (stateData && !stateData.idToken && !this.#persistIdToken) {
-      throw new InvalidConfigurationError(
-        'Unable to start the user linking process: it sends the ID token of the session to Auth0, and `persistIdToken` is false, so the session has none.'
-      );
-    }
-
-    if (!stateData || !stateData.idToken) {
+    if (!stateData || (this.#persistIdToken && !stateData.idToken)) {
       throw new MissingSessionError(
         'Unable to start the user linking process without a logged in user. Ensure to login using the SDK before starting the user linking process.'
       );
@@ -1142,7 +1136,7 @@ export class ServerClient<TStoreOptions = unknown> {
     const { linkUserUrl, codeVerifier } = await authClient.buildLinkUserUrl({
       connection: options.connection,
       connectionScope: options.connectionScope,
-      idToken: stateData.idToken,
+      idToken: stateData.idToken ?? (await this.#getIdTokenByRefreshing(stateData, domain, storeOptions)),
       authorizationParams,
     });
 
@@ -1209,13 +1203,7 @@ export class ServerClient<TStoreOptions = unknown> {
   public async startUnlinkUser(options: StartUnlinkUserOptions, storeOptions?: TStoreOptions) {
     const stateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
 
-    if (stateData && !stateData.idToken && !this.#persistIdToken) {
-      throw new InvalidConfigurationError(
-        'Unable to start the user unlinking process: it sends the ID token of the session to Auth0, and `persistIdToken` is false, so the session has none.'
-      );
-    }
-
-    if (!stateData || !stateData.idToken) {
+    if (!stateData || (this.#persistIdToken && !stateData.idToken)) {
       throw new MissingSessionError(
         'Unable to start the user unlinking process without a logged in user. Ensure to login using the SDK before starting the user unlinking process.'
       );
@@ -1238,7 +1226,7 @@ export class ServerClient<TStoreOptions = unknown> {
     const authorizationParams = normalizeNullParams(options.authorizationParams);
     const { unlinkUserUrl, codeVerifier } = await authClient.buildUnlinkUserUrl({
       connection: options.connection,
-      idToken: stateData.idToken,
+      idToken: stateData.idToken ?? (await this.#getIdTokenByRefreshing(stateData, domain, storeOptions)),
       authorizationParams,
     });
 
@@ -3021,12 +3009,7 @@ export class ServerClient<TStoreOptions = unknown> {
     }
 
     const stateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
-    if (stateData && !stateData.idToken && !this.#persistIdToken) {
-      throw actorUnavailableError(
-        'Unable to resolve an actor for the session transfer token: the agent session has no ID token, because `persistIdToken` is false. Pass an explicit actor.'
-      );
-    }
-    if (!stateData || !stateData.idToken) {
+    if (!stateData || (this.#persistIdToken && !stateData.idToken)) {
       throw actorUnavailableError(
         'Unable to resolve an actor for the session transfer token: no actor was provided and there is no logged-in agent session. Pass an explicit actor or ensure the agent is logged in.'
       );
@@ -3042,15 +3025,17 @@ export class ServerClient<TStoreOptions = unknown> {
       );
     }
 
-    if (!isTokenExpired(stateData.idToken)) {
+    if (stateData.idToken && !isTokenExpired(stateData.idToken)) {
       return { token: stateData.idToken, type: ID_TOKEN_TYPE };
     }
 
-    // The session ID token has expired. The server rejects an expired actor token, so refresh it
-    // when a refresh token is available; otherwise the actor cannot be resolved.
+    // The session ID token has expired, or is not stored (`persistIdToken: false`). The server rejects an expired actor
+    // token, so refresh it when a refresh token is available; otherwise the actor cannot be resolved.
     if (!stateData.refreshToken) {
       throw actorUnavailableError(
-        'Unable to resolve an actor for the session transfer token: the agent session ID token has expired and no refresh token is available to refresh it. Pass an explicit actor or re-authenticate the agent.'
+        stateData.idToken
+          ? 'Unable to resolve an actor for the session transfer token: the agent session ID token has expired and no refresh token is available to refresh it. Pass an explicit actor or re-authenticate the agent.'
+          : 'Unable to resolve an actor for the session transfer token: the agent session has no ID token, because `persistIdToken` is false, and no refresh token is available to get one. Pass an explicit actor or re-authenticate the agent.'
       );
     }
 
@@ -3081,6 +3066,23 @@ export class ServerClient<TStoreOptions = unknown> {
       );
     }
 
+    await this.#saveRefreshedSession(stateData, tokenEndpointResponse, sessionDomain, storeOptions, beforeSessionSaved);
+
+    return { token: tokenEndpointResponse.idToken, type: ID_TOKEN_TYPE };
+  }
+
+  /**
+   * Saves the session after a refresh made for its ID token, so that the stored refresh token does not go stale when
+   * refresh-token rotation replaces it. It is a refresh of the session, as `getAccessToken()` makes, and persists
+   * nothing about what the ID token is used for.
+   */
+  async #saveRefreshedSession(
+    stateData: StateData,
+    tokenEndpointResponse: TokenResponse,
+    sessionDomain: string,
+    storeOptions?: TStoreOptions,
+    beforeSessionSaved?: RequestSessionTransferTokenOptions['beforeSessionSaved']
+  ): Promise<void> {
     // Persist the refreshed tokens so the agent's own session stays coherent (refresh-token
     // rotation would otherwise invalidate the stored refresh token). This is a refresh of the
     // agent session — it does not persist anything about the STT. It requests no audience, so, as a
@@ -3120,8 +3122,42 @@ export class ServerClient<TStoreOptions = unknown> {
         await this.#stateStore.set(this.#stateStoreIdentifier, updatedStateData, false, storeOptions);
       }
     }
+  }
 
-    return { token: tokenEndpointResponse.idToken, type: ID_TOKEN_TYPE };
+  /**
+   * The ID token of a session that does not store it (`persistIdToken: false`): gets a fresh one with the refresh
+   * token, and saves the refreshed session. The token is only used, never stored.
+   *
+   * @throws {MissingSessionError} When the session has no refresh token, or the refresh returns no ID token (the
+   * `openid` scope is needed).
+   * @throws {TokenByRefreshTokenError} When the refresh is rejected.
+   */
+  async #getIdTokenByRefreshing(
+    stateData: StateData,
+    sessionDomain: string,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<string> {
+    if (!stateData.refreshToken) {
+      throw new MissingSessionError(
+        'The session has no ID token, because `persistIdToken` is false, and no refresh token to get one with. Log in again.'
+      );
+    }
+
+    const tokenEndpointResponse = await this.#getAuthClient(sessionDomain).getTokenByRefreshToken(
+      { refreshToken: stateData.refreshToken },
+      requestOptions
+    );
+
+    if (!tokenEndpointResponse.idToken) {
+      throw new MissingSessionError(
+        'The session has no ID token, because `persistIdToken` is false, and refreshing it did not return one. Request the `openid` scope.'
+      );
+    }
+
+    await this.#saveRefreshedSession(stateData, tokenEndpointResponse, sessionDomain, storeOptions);
+
+    return tokenEndpointResponse.idToken;
   }
 
   /**

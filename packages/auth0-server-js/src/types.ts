@@ -168,13 +168,13 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * token; only what it saves is stripped of it. A session that was saved with an ID token before the option was turned
    * on loses it on its next write.
    *
-   * Without the stored ID token:
+   * Everything keeps working without the stored ID token:
    * - `logout()` with the `'id_token_hint'` hint sends the `sid` of the session as `logout_hint`, as it does whenever
    *   it can't use the token.
-   * - `startLinkUser()` and `startUnlinkUser()` throw an `InvalidConfigurationError`, because both send the ID
-   *   token to Auth0.
-   * - `requestSessionTransferToken()` can't take the actor from the session, and fails with `actor_unavailable` unless
-   *   you pass an `actor`.
+   * - `startLinkUser()`, `startUnlinkUser()` and `requestSessionTransferToken()` (without an `actor`) send an ID token
+   *   to Auth0. They get a fresh one by refreshing the session, which is one more request to the token endpoint, and
+   *   save the refreshed session. The token is used, never stored. This needs a refresh token (the `offline_access`
+   *   scope) and the `openid` scope; without them they throw a `MissingSessionError`, or fail with `actor_unavailable`.
    */
   persistIdToken?: boolean;
   /**
