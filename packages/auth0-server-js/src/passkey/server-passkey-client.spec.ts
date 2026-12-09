@@ -567,6 +567,17 @@ describe('ServerPasskeyClient', () => {
       expect(onUserSessionEstablished).not.toHaveBeenCalled();
     });
 
+    test('passkey.getToken saves the requested scope with the token', async () => {
+      captureTokenRequests(ok);
+      const { client, stateStore } = makePasskeyClient();
+
+      await client.getToken({ ...signupOptions, scope: 'profile email offline_access' });
+
+      expect(stateStore.set.mock.calls[0]![1].tokenSets).toEqual([
+        expect.objectContaining({ scope: 'openid profile email', requestedScope: 'openid profile email offline_access' }),
+      ]);
+    });
+
     test('passkey.getToken retried with the same authSession and credential persists the session once', async () => {
       const calls = captureTokenRequests(wrongCode(['phone']), ok);
       const { client, stateStore, onUserSessionEstablished } = makePasskeyClient();

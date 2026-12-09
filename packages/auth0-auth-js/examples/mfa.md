@@ -138,6 +138,7 @@ const authenticators = await authClient.mfa.listAuthenticators({ mfaToken });
 
 // authenticators is an array of Authenticator objects
 // Each authenticator has: id, authenticatorType, active, name, oobChannel (for OOB types), type
+// and, when the response includes them: phoneNumber (masked), createdAt, lastAuthenticatedAt
 ```
 
 ### Challenging an Authenticator

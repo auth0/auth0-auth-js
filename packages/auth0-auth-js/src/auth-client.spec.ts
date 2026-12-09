@@ -5,7 +5,7 @@ import * as oidcClient from 'openid-client';
 import { AuthClient } from './auth-client.js';
 import { NotSupportedError, isMfaRequiredError, TokenByPasswordError, TokenByClientCredentialsError, BackchannelAuthenticationError, OrganizationValidationError, MissingCapturedResponseError, UserInfoError, InvalidScopeError, TokenByRefreshTokenError } from './errors.js';
 import { PasskeyGetTokenError, PasskeyChallengeError, PasskeyRegisterError } from './passkey/errors.js';
-import { PasswordlessVerifyError } from './passwordless/errors.js';
+import { PasswordlessDbGetTokenError, PasswordlessVerifyError } from './passwordless/errors.js';
 import { AuthorizationParameters, ExchangeProfileOptions, TokenResponse } from './types.js';
 
 import { generateToken, jwks } from './test-utils/tokens.js';
@@ -1551,7 +1551,7 @@ describe('getTokenByCode - maxAge', () => {
   };
 
   test.each([false, true])(
-    'accepts an auth_time up to maxAge plus the 30 second clock tolerance, and rejects beyond it (fullResponse: %s)',
+    'accepts an auth_time up to maxAge plus the default 30 second clock tolerance, and rejects beyond it (fullResponse: %s)',
     async (fullResponse) => {
       respondWithIdToken({ auth_time: now() - 300 - 20 });
       await expect(getTokenByCode(300, fullResponse)).resolves.toBeDefined();
@@ -1597,6 +1597,29 @@ describe('getTokenByCode - maxAge', () => {
         mfa_requirements: undefined,
       });
       expect(error.cause.message).not.toBe(error.message);
+    }
+  );
+
+  test.each([false, true])(
+    'names the configured clockTolerance in the message (fullResponse: %s)',
+    async (fullResponse) => {
+      respondWithIdToken({ auth_time: now() - 3600 });
+      const url = new URL(`https://${domain}?code=123`);
+      const authClient = new AuthClient({
+        domain,
+        clientId: '<client_id>',
+        clientSecret: '<client_secret>',
+        clockTolerance: 120,
+      });
+
+      const error = await (
+        fullResponse
+          ? authClient.getTokenByCode(url, { codeVerifier: 'abc', maxAge: 300, fullResponse: true })
+          : authClient.getTokenByCode(url, { codeVerifier: 'abc', maxAge: 300 })
+      ).catch((e) => e);
+
+      expect(error).toMatchObject({ name: 'TokenByCodeError' });
+      expect(error.message).toContain('(300 seconds, plus 120 seconds of clock tolerance)');
     }
   );
 
@@ -6566,6 +6589,62 @@ describe('fullResponse option — AuthClient', () => {
     expect(result).toHaveProperty('response');
     expect(result.data).toBeInstanceOf(TokenResponse);
     expect(result.response.status).toBe(200);
+  });
+
+  describe('getTokenByPasswordlessDbConnection with fullResponse: true keeps the status and headers of a failure', () => {
+    const fail = (authClient: AuthClient) =>
+      authClient.passwordless
+        .getTokenByPasswordlessDbConnection({ authSession: 'auth-session-abc', otp: '123456', fullResponse: true })
+        .catch((e) => e);
+
+    test('a 400 JSON invalid_grant', async () => {
+      server.use(
+        http.post(mockOpenIdConfiguration.token_endpoint, () =>
+          HttpResponse.json({ error: 'invalid_grant', error_description: 'Wrong code' }, { status: 400 })
+        )
+      );
+
+      const err = await fail(makeClient());
+
+      expect(err).toBeInstanceOf(PasswordlessDbGetTokenError);
+      expect(err.statusCode).toBe(400);
+      expect(err.headers).toBeDefined();
+      expect(err.cause.error).toBe('invalid_grant');
+    });
+
+    test('a 500 JSON server_error', async () => {
+      server.use(
+        http.post(mockOpenIdConfiguration.token_endpoint, () =>
+          HttpResponse.json({ error: 'server_error' }, { status: 500 })
+        )
+      );
+
+      const err = await fail(makeClient());
+
+      expect(err).toBeInstanceOf(PasswordlessDbGetTokenError);
+      expect(err.statusCode).toBe(500);
+      expect(err.cause.error).toBe('server_error');
+    });
+
+    test('a 429 text/plain keeps Retry-After and drops Set-Cookie', async () => {
+      server.use(
+        http.post(
+          mockOpenIdConfiguration.token_endpoint,
+          () =>
+            new HttpResponse('Too Many Requests', {
+              status: 429,
+              headers: { 'content-type': 'text/plain', 'retry-after': '30', 'set-cookie': 'session=secret' },
+            })
+        )
+      );
+
+      const err = await fail(makeClient());
+
+      expect(err).toBeInstanceOf(PasswordlessDbGetTokenError);
+      expect(err.statusCode).toBe(429);
+      expect(err.headers.get('retry-after')).toBe('30');
+      expect(err.headers.get('set-cookie')).toBeNull();
+    });
   });
 });
 

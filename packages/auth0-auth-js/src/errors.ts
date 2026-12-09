@@ -83,8 +83,10 @@ export function extractHttpMetadata(cause: unknown): { statusCode?: number; head
  * The structured error types (`WWWAuthenticateChallengeError`, `ResponseBodyError`) carry
  * `status` and `response` directly on the thrown value, so both are captured. An
  * `OperationProcessingError` (raised when a non-2xx response has no `WWW-Authenticate` header,
- * e.g. HTTP 429 or a gateway 5xx) carries neither, so `statusCode` / `headers` are left unset
- * in that case — the underlying client exposes no way to recover them.
+ * e.g. HTTP 429 or a gateway 5xx) carries neither on the thrown value. Its raw `Response` is in
+ * `cause`, which this synchronous function does not read, so `statusCode` / `headers` are left unset
+ * in that case. {@link toOAuth2ErrorAsync} recovers them (and the `{error, error_description}` body)
+ * from that `Response`.
  *
  * Response headers are copied with `set-cookie` removed so a session cookie can never leak onto
  * a thrown error. (Filtering is inlined rather than importing `utils.filterSensitiveHeaders`,
@@ -128,6 +130,213 @@ export function toOAuth2Error(e: unknown): OAuth2Error {
     }
   }
   return base;
+}
+
+/**
+ * What {@link toOAuth2ErrorAsync} recovers from an `invalid_grant` body when asked for `retryFields`.
+ * @internal
+ */
+export interface RecoveredRetryFields {
+  auth_session?: string;
+  verification_required?: Array<'email' | 'phone'>;
+}
+
+/**
+ * Reads the text of a response body, giving up (and returning `undefined`) when the body is longer than
+ * `maxBytes`, takes longer than `timeoutMs`, is already used, or cannot be read. Cancels the stream when it
+ * stops reading, so the connection is released.
+ */
+async function readBodyBounded(response: Response, maxBytes = 64 * 1024, timeoutMs = 1000): Promise<string | undefined> {
+  if (!response.body || response.bodyUsed) {
+    return undefined;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let size = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs, undefined);
+  });
+
+  try {
+    for (;;) {
+      const res = await Promise.race([reader.read(), timeout]);
+      if (!res) {
+        return undefined; // timed out
+      }
+      if (res.done) {
+        return text + decoder.decode();
+      }
+      size += res.value.byteLength;
+      if (size > maxBytes) {
+        return undefined; // too large: treat as not JSON
+      }
+      text += decoder.decode(res.value, { stream: true });
+    }
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+    reader.cancel().catch(() => {});
+  }
+}
+
+/**
+ * Like {@link toOAuth2Error}, but also recovers what a non-conforming error reply carries.
+ *
+ * When the token endpoint answers with a status that is not 4xx, or a 4xx whose content type is not
+ * JSON, `oauth4webapi` rejects before it reads the body, and `openid-client` rewraps the failure as a
+ * `ClientError` whose `cause` is the raw `Response`. {@link toOAuth2Error} then yields an empty
+ * `error`. This reads `{ error, error_description }` from the body of that response, and the HTTP status
+ * and headers from the response, so an Auth0 error such as `access_denied` (an Action that denies a
+ * request) and a gateway 429 are not lost. For an `mfa_required` body it also lifts `mfa_token` and
+ * `mfa_requirements`, as {@link toOAuth2Error} does for a reply it could read.
+ *
+ * With `retryFields`, an `invalid_grant` body also yields `auth_session` and `verification_required`, which the
+ * passkey exchange needs to tell a wrong one-time code (retryable) from a terminal failure.
+ *
+ * The body is read at most up to 64 KiB, within about 1 second, and is consumed by the read (the response
+ * is not usable afterwards). A body that is longer or slower than that is treated as not an error body.
+ *
+ * Only fills what {@link toOAuth2Error} left empty, so errors it already read are returned unchanged.
+ * Never throws: a body that is missing, already consumed, not JSON or without a string `error` leaves
+ * the result as {@link toOAuth2Error} returned it.
+ *
+ * @internal
+ */
+export async function toOAuth2ErrorAsync(
+  e: unknown,
+  options?: { retryFields?: boolean }
+): Promise<OAuth2Error & RecoveredRetryFields> {
+  const base: OAuth2Error & RecoveredRetryFields = toOAuth2Error(e);
+  const response = typeof e === 'object' && e !== null ? (e as { cause?: unknown }).cause : undefined;
+  if (!(response instanceof Response)) {
+    return base;
+  }
+
+  if (base.statusCode === undefined) {
+    base.statusCode = response.status;
+  }
+  if (base.headers === undefined) {
+    try {
+      const headers = new Headers(response.headers);
+      headers.delete('set-cookie');
+      base.headers = headers;
+    } catch {
+      // leave the headers unset
+    }
+  }
+
+  if (base.error === '' && !response.bodyUsed) {
+    try {
+      const raw = await readBodyBounded(response);
+      const parsed: unknown = raw === undefined ? undefined : JSON.parse(raw);
+      if (typeof parsed === 'object' && parsed !== null) {
+        const { error, error_description, mfa_token, mfa_requirements, auth_session, verification_required } =
+          parsed as {
+            error?: unknown;
+            error_description?: unknown;
+            mfa_token?: unknown;
+            mfa_requirements?: unknown;
+            auth_session?: unknown;
+            verification_required?: unknown;
+          };
+        if (typeof error === 'string' && error !== '') {
+          base.error = error;
+          base.error_description = typeof error_description === 'string' ? error_description : '';
+          // Same lift as `toOAuth2Error` does for an `mfa_required` reply it could read, so
+          // `isMfaRequiredError` can narrow the error and the caller can continue with the MFA APIs.
+          if (options?.retryFields && error === 'invalid_grant') {
+            if (typeof auth_session === 'string') {
+              base.auth_session = auth_session;
+            }
+            if (Array.isArray(verification_required)) {
+              base.verification_required = verification_required.filter(
+                (identifier): identifier is 'email' | 'phone' => identifier === 'email' || identifier === 'phone'
+              );
+            }
+          }
+          if (error === 'mfa_required') {
+            base.mfa_token = typeof mfa_token === 'string' ? mfa_token : undefined;
+            if (typeof mfa_requirements === 'object' && mfa_requirements !== null) {
+              base.mfa_requirements = mfa_requirements as OAuth2Error['mfa_requirements'];
+            }
+          }
+        }
+      }
+    } catch {
+      // not JSON, or the body could not be read: keep the empty error
+    }
+  }
+
+  return base;
+}
+
+/**
+ * Why a token request failed before or around the HTTP exchange, when it is not an error reply from Auth0.
+ *
+ * - `discovery`: the OIDC discovery document could not be fetched or read.
+ * - `mtls_endpoint_aliases_missing`: `useMtls` is set but the tenant advertises no `mtls_endpoint_aliases.token_endpoint`.
+ * - `claim_mismatch`: the ID token's `iss` or `aud` is not the expected value (the claim is in `claim`).
+ * - `network`: the request did not complete (connection failure, timeout, abort).
+ *
+ * @category Errors
+ */
+export type TokenFailureReason = 'discovery' | 'mtls_endpoint_aliases_missing' | 'claim_mismatch' | 'network';
+
+/**
+ * The classified reason of a token request failure, and the claim for `claim_mismatch`.
+ *
+ * @category Errors
+ */
+export interface TokenFailureDetails {
+  reason: TokenFailureReason;
+  /** The name of the ID token claim that did not match, for `claim_mismatch` (for example `iss` or `aud`). */
+  claim?: string;
+}
+
+const taggedTokenFailures = new WeakMap<object, TokenFailureReason>();
+
+/**
+ * Marks a thrown value with the reason it failed, without changing it. Used where the reason is known
+ * from the place that failed (for example discovery) and cannot be read from the error itself.
+ * @internal
+ */
+export function tagTokenFailure(e: unknown, reason: TokenFailureReason): void {
+  if (typeof e === 'object' && e !== null) {
+    taggedTokenFailures.set(e, reason);
+  }
+}
+
+/**
+ * Classifies a failure of a token request that is not an error reply from Auth0, so callers can tell
+ * these apart without matching message text. Returns `undefined` when the failure is none of them.
+ * @internal
+ */
+export function classifyTokenFailure(e: unknown): TokenFailureDetails | undefined {
+  if (typeof e !== 'object' || e === null) {
+    return undefined;
+  }
+  if (e instanceof NotSupportedError && e.code === NotSupportedErrorCode.MTLS_ENDPOINT_ALIASES_MISSING) {
+    return { reason: 'mtls_endpoint_aliases_missing' };
+  }
+  const tagged = taggedTokenFailures.get(e);
+  if (tagged) {
+    return { reason: tagged };
+  }
+  const err = e as { code?: unknown; cause?: unknown };
+  if (err.code === 'OAUTH_JWT_CLAIM_COMPARISON_FAILED') {
+    // openid-client wraps the oauth4webapi error, which holds the claim name in its own `cause`.
+    const inner = err.cause as { claim?: unknown; cause?: { claim?: unknown } } | undefined;
+    const claim = inner?.cause?.claim ?? inner?.claim;
+    return typeof claim === 'string' ? { reason: 'claim_mismatch', claim } : { reason: 'claim_mismatch' };
+  }
+  if (err.code === 'OAUTH_TIMEOUT' || err.code === 'OAUTH_ABORT') {
+    return { reason: 'network' };
+  }
+  return undefined;
 }
 
 /**

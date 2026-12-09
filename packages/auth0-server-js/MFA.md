@@ -315,6 +315,40 @@ const session = await serverClient.getSession(storeOptions);
 console.log(session?.user?.sub); // authenticated user
 ```
 
+To change the session before it is saved, pass a `beforeSessionSaved` hook as the fourth argument. It receives the session and `{ idTokenClaims, authorizationDetails }`; the state it returns is saved exactly as returned, and if it throws, nothing is saved. See [Changing the session before it is saved](./EXAMPLES.md#changing-the-session-before-it-is-saved).
+
+```ts
+await serverClient.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, storeOptions, undefined, {
+  beforeSessionSaved: (stateData) => ({ ...stateData, user: stateData.user && { sub: stateData.user.sub } }),
+});
+```
+
+### Login or step-up: pass `origin`
+
+`verify()` completes two different things, and the `mfaToken` is sealed, so the SDK cannot tell which one it is. The code that caught the `mfa_required` error knows, so pass it as `origin`:
+
+| `origin` | Auth0 answered `mfa_required` to | What `verify()` saves |
+|---|---|---|
+| `'login'` | a login method: `completePasswordless()`, `completePasswordlessMagicLink()`, `passkey.getToken()`, `passkey.complete()` or `loginWithCustomTokenExchange()` | The session of a login: this token set goes first, `user`, `sid` and the session start time come from its ID token, and a different user or organization starts a fresh session. |
+| `'refresh'` (default) | `getAccessToken()`, which is a step-up of the session you already have | The session keeps its `user`, `sid`, start time and `session_expiry` ceiling. The token set replaces the one saved for the same audience and scope, or is added after the others when there is none. Without an `audience`, the token is stored under the audience of the latest login, as `getAccessToken()` stores a refresh, so pass the `audience` of the `getAccessToken()` call when it had one. |
+
+```ts
+try {
+  await serverClient.completePasswordless({ connection: 'email', email, verificationCode }, storeOptions);
+} catch (error) {
+  if (isMfaRequiredError(error)) {
+    // Later, once the user has entered the code:
+    await serverClient.mfa.verify({ mfaToken: error.cause.mfa_token, factorType: 'otp', otp, origin: 'login' }, storeOptions);
+  }
+}
+```
+
+Without `origin: 'login'`, a login that completes for a user who still has a session keeps that session's old identity, and its token set is added after the others. Because the new refresh token belongs to this login, a later `getAccessToken()` without an audience can then store its token under the wrong audience.
+
+The MFA token does not tell the SDK which audience the login asked for, so `verify()` with `origin: 'login'` stores the token under the client's audience. When the login passed its own `audience` (for example `completePasswordless({ ..., authorizationParams: { audience } })`), keep it with the MFA challenge and pass the same `audience` to `verify()`. When the login asked for no audience although the client has one, pass `audience: undefined`.
+
+After a step-up of `getAccessToken()`, pass `origin: 'refresh'` explicitly. Without `origin` the step-up is only assumed, so the SDK does not carry over the recorded audience of the session's refresh token to the rotated one, and a later `getAccessToken()` without an `audience` can no longer tell that the refresh token belongs to another API.
+
 To target a specific audience when storing the token set, pass `audience` in the verify options:
 
 ```ts
@@ -325,6 +359,31 @@ await serverClient.mfa.verify(
     otp: '123456',
     audience: 'https://api.example.com',
   },
+  storeOptions
+);
+```
+
+When the MFA step-up was triggered by `getAccessToken()`, pass the same `scope` you passed to that call. It is not sent to Auth0 (the `mfaToken` already carries the request). The SDK merges it with the configured scope, as `getAccessToken()` does, and saves it with the new token, so the next `getAccessToken()` for the same scope is served from the session instead of refreshing, even when Auth0 granted fewer scopes:
+
+```ts
+await serverClient.mfa.verify(
+  {
+    mfaToken,
+    factorType: 'otp',
+    otp: '123456',
+    audience: 'https://api.example.com',
+    scope: 'read:orders', // as in getAccessToken({ audience: 'https://api.example.com', scope: 'read:orders' })
+  },
+  storeOptions
+);
+```
+
+If that call used `mergeScopes: false`, pass `mergeScopes: false` to `verify` too. The scope Auth0 issues the token for was set by that `getAccessToken()` call, which sent the `scope` alone; `mergeScopes` on `verify` only makes the SDK save the token under that same key, the `scope` alone. Without it, the token would be saved for the configured scope as well, and a later `getAccessToken()` for the configured scope could be served this narrower token:
+
+```ts
+// The step-up came from getAccessToken({ scope: 'transfer:funds', mergeScopes: false })
+await serverClient.mfa.verify(
+  { mfaToken, factorType: 'otp', otp: '123456', scope: 'transfer:funds', mergeScopes: false },
   storeOptions
 );
 ```
@@ -427,6 +486,8 @@ async function getAccessTokenWithMfa(storeOptions?: StoreOptions) {
   }
 }
 ```
+
+This example calls `getAccessToken()` without an `audience`, so it asks for the latest login's audience. When the session holds tokens for several APIs, pass the `audience` (and `scope`) of the API you call, and pass the same `audience` and `scope` to `verify()`. A `TokenByRefreshTokenError` that is not `mfa_required` is rethrown: for example, when the latest login's token has expired and the session's refresh token belongs to another audience, the SDK throws without asking Auth0, so `mfa_required` never comes. Pass `audience` to get a token for a specific API, or have the user log in again (see [Which token is returned without an `audience`](./EXAMPLES.md#which-token-is-returned-without-an-audience)).
 
 ## Error Handling
 

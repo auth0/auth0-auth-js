@@ -8,10 +8,11 @@ import {
   MissingTransactionError,
   SessionExpiredError,
 } from './errors.js';
-import { AuthClient, TokenByCodeError, TokenResponse, TokenRevocationError, TokenByRefreshTokenError, TokenExchangeError, isMfaRequiredError, OrganizationValidationError, EnterpriseConnectNotSupportedError } from '@auth0/auth0-auth-js';
+import { AuthClient, TokenByCodeError, TokenResponse, TokenForConnectionError, TokenRevocationError, TokenByRefreshTokenError, TokenExchangeError, isMfaRequiredError, OrganizationValidationError, EnterpriseConnectNotSupportedError } from '@auth0/auth0-auth-js';
 
 import * as Auth0AuthJs from '@auth0/auth0-auth-js';
 
+import { createHash } from 'node:crypto';
 import { setupServer } from 'msw/node';
 import { http, HttpResponse, delay } from 'msw';
 import { generateToken, jwks } from './test-utils/tokens.js';
@@ -23,6 +24,7 @@ import {
   SessionStore,
   StateData,
   StateStore,
+  TokenSet,
   TransactionStore,
 } from './types.js';
 import { DefaultStateStore } from './test-utils/default-state-store.js';
@@ -32,6 +34,7 @@ import { StatelessStateStore } from './store/stateless-state-store.js';
 import { StatefulStateStore } from './store/stateful-state-store.js';
 import type { CookieHandler } from './store/cookie-handler.js';
 import { NullStateStore } from './enterprise-connect.js';
+import { fingerprintRefreshToken } from './state/utils.js';
 
 type ServerMetadata = Awaited<ReturnType<AuthClient['getServerMetadata']>>;
 const asIdTokenClaims = (claims: Record<string, unknown>) =>
@@ -1868,6 +1871,58 @@ test('completeInteractiveLogin - should return the appState', async () => {
   expect(appState!.foo).toBe('<bar>');
 });
 
+test('completeInteractiveLogin - a same-user re-login refreshes user, sid and createdAt of the existing session', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const stateStore = {
+    get: vi.fn().mockResolvedValue({
+      user: { sub: 'user_123', iss: `https://${domain}/`, name: 'Old Name' },
+      idToken: '<id_token_old>',
+      refreshToken: '<refresh_token_old>',
+      tokenSets: [],
+      domain,
+      internal: { sid: '<old_sid>', createdAt: now - 2 * 86400 },
+    } as StateData),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    transactionStore: { get: vi.fn().mockResolvedValue({}), set: vi.fn(), delete: vi.fn() },
+    stateStore,
+  });
+  const getTokenByCodeSpy = vi.spyOn(AuthClient.prototype, 'getTokenByCode').mockResolvedValue(
+    new TokenResponse(
+      '<access_token_new>',
+      now + 500,
+      '<id_token_new>',
+      '<refresh_token_new>',
+      '<scope>',
+      asIdTokenClaims({
+        iss: `https://${domain}/`,
+        sub: 'user_123',
+        name: 'New Name',
+        sid: '<new_sid>',
+        iat: now,
+        exp: now + 500,
+      })
+    )
+  );
+
+  try {
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+
+    const saved = stateStore.set.mock.calls[0]![1] as StateData;
+    expect(saved.user!.name).toBe('New Name');
+    expect(saved.internal.sid).toBe('<new_sid>');
+    expect(saved.internal.createdAt).toBeGreaterThanOrEqual(now);
+  } finally {
+    getTokenByCodeSpy.mockRestore();
+  }
+});
+
 test('completeInteractiveLogin - should delete stored transaction', async () => {
   const mockTransactionStore = {
     get: vi.fn(),
@@ -3668,7 +3723,7 @@ test('getAccessToken - should throw when nothing in cache', async () => {
   mockStateStore.get.mockResolvedValue(null);
 
   await expect(serverClient.getAccessToken()).rejects.toThrowError(
-    'The access token has expired and a refresh token was not provided. The user needs to re-authenticate.'
+    'No access token found and a refresh token was not provided. The user needs to re-authenticate.'
   );
 });
 
@@ -3838,7 +3893,7 @@ test('getAccessToken - should throw when no refresh token but access token expir
     refreshToken: '',
     tokenSets: [
       {
-        audience: '<audience>',
+        audience: 'default',
         accessToken: '<access_token>',
         expiresAt: 0,
         scope: '<scope>',
@@ -3880,7 +3935,7 @@ test('getAccessToken - should refresh token in resolver mode', async () => {
   });
 
   const stateData: StateData = {
-    user: { sub: '<sub>' },
+    user: { sub: 'user_123', name: 'Old Name' },
     idToken: '<id_token>',
     refreshToken: '<refresh_token>',
     tokenSets: [
@@ -3903,7 +3958,7 @@ test('getAccessToken - should refresh token in resolver mode', async () => {
     '<id_token>',
     '<refresh_token>',
     '<scope>',
-    asIdTokenClaims({ sub: 'user_123' })
+    asIdTokenClaims({ sub: 'user_123', name: 'New Name' })
   );
 
   const refreshSpy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(tokenResponse);
@@ -3914,6 +3969,10 @@ test('getAccessToken - should refresh token in resolver mode', async () => {
     expect(accessTokenResult.accessToken).toBe(accessToken);
     expect(refreshSpy).toHaveBeenCalled();
     expect(mockStateStore.set).toHaveBeenCalled();
+    // The session is of the same user as the refreshed ID token, so the user follows its claims.
+    const persistedState = mockStateStore.set.mock.calls[0]?.[1] as StateData;
+    expect(persistedState.user).toStrictEqual({ sub: 'user_123', name: 'New Name' });
+    expect(persistedState.domain).toBe(domain);
   } finally {
     refreshSpy.mockRestore();
   }
@@ -3945,7 +4004,7 @@ test('getAccessToken - should migrate legacy resolver-mode session context from 
   });
 
   const stateData: StateData = {
-    user: { sub: '<sub>', iss: `https://${domain}/` },
+    user: { sub: 'user_123', iss: `https://${domain}/`, name: 'Old Name' },
     idToken: '<id_token>',
     refreshToken: '<refresh_token>',
     tokenSets: [
@@ -3967,7 +4026,7 @@ test('getAccessToken - should migrate legacy resolver-mode session context from 
     '<id_token>',
     '<refresh_token>',
     '<scope>',
-    asIdTokenClaims({ sub: 'user_123', iss: `https://${domain}/` })
+    asIdTokenClaims({ sub: 'user_123', iss: `https://${domain}/`, name: 'New Name' })
   );
 
   const refreshSpy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(tokenResponse);
@@ -3977,6 +4036,8 @@ test('getAccessToken - should migrate legacy resolver-mode session context from 
 
     const persistedState = mockStateStore.set.mock.calls[0]?.[1] as StateData;
     expect(persistedState.domain).toBe(domain);
+    // The session is of the same user, so the refresh both migrates the domain and updates the user. The issuer stays.
+    expect(persistedState.user).toStrictEqual({ sub: 'user_123', iss: `https://${domain}/`, name: 'New Name' });
     expect(refreshSpy).toHaveBeenCalled();
   } finally {
     refreshSpy.mockRestore();
@@ -4118,6 +4179,193 @@ describe('getAccessToken - a logout during the refresh is not undone (StatefulSt
       expect(result.accessToken).toBe(accessToken);
       expect(rows.size).toBe(0);
       expect(vi.mocked(cookieHandler.setCookie).mock.calls.length).toBe(cookieWritesAtLogin);
+    } finally {
+      refreshSpy.mockRestore();
+    }
+  });
+});
+
+describe('getAccessToken - user claims on refresh', () => {
+  const issuer = `https://${domain}/`;
+  const loginAudience = '<login_audience>';
+  const loginScope = 'openid profile email offline_access';
+  const oldUser = { sub: 'user_123', iss: issuer, name: 'Old Name', nickname: 'old', locale: 'en' };
+  const refreshedClaims = { sub: 'user_123', iss: issuer, name: 'New Name', nickname: 'new' };
+
+  const createStoreWithExpiredSession = async ({
+    user = oldUser,
+    tokenSet = { audience: 'default', scope: '<scope>' },
+  }: { user?: Record<string, unknown>; tokenSet?: { audience: string; scope: string; requestedScope?: string } } = {}) => {
+    const stateStore = new DefaultStateStore({ secret: '<secret>' });
+    await stateStore.set('__a0_session', {
+      user: user as StateData['user'],
+      idToken: '<id_token>',
+      refreshToken: '<refresh_token>',
+      tokenSets: [{ ...tokenSet, accessToken: '<access_token>', expiresAt: 0 }],
+      domain,
+      internal: { sid: '<sid>', createdAt: Math.floor(Date.now() / 1000) },
+    });
+    return stateStore;
+  };
+
+  const createServerClient = (stateStore: StateStore, authorizationParams?: { audience?: string; scope?: string }) =>
+    new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+      authorizationParams,
+    });
+
+  test('should update the user from the claims of the refreshed ID token', async () => {
+    const stateStore = await createStoreWithExpiredSession();
+    const serverClient = createServerClient(stateStore);
+    const refreshSpy = vi
+      .spyOn(AuthClient.prototype, 'getTokenByRefreshToken')
+      .mockResolvedValue(
+        new TokenResponse(accessToken, Math.floor(Date.now() / 1000) + 3600, '<id_token_2>', '<refresh_token_2>', '<scope>', asIdTokenClaims(refreshedClaims))
+      );
+
+    try {
+      await serverClient.getAccessToken();
+
+      // The profile change shows up without a new login, and a claim the new ID token does not carry (`locale`) is kept.
+      await expect(serverClient.getUser()).resolves.toStrictEqual({ ...oldUser, ...refreshedClaims });
+      const session = await serverClient.getSession();
+      expect(session?.idToken).toBe('<id_token_2>');
+      expect(session?.user).toStrictEqual({ ...oldUser, ...refreshedClaims });
+    } finally {
+      refreshSpy.mockRestore();
+    }
+  });
+
+  test('should update the user from the ID token that Auth0 returns, and keep the claims of the login', async () => {
+    const stateStore = await createStoreWithExpiredSession({
+      user: { ...oldUser, sid: '<sid_at_login>', auth_time: 1_700_000_000, amr: ['pwd', 'mfa'] },
+    });
+    const serverClient = createServerClient(stateStore);
+    // Like the ID token of a real refresh, this one has no `amr`, `acr` or `nonce`.
+    server.use(
+      http.post(mockOpenIdConfiguration.token_endpoint, async () =>
+        HttpResponse.json({
+          access_token: accessToken,
+          id_token: await generateToken(domain, 'user_123', '<client_id>', undefined, { name: 'New Name' }),
+          expires_in: 60,
+          token_type: 'Bearer',
+          scope: '<scope>',
+        })
+      )
+    );
+
+    await serverClient.getAccessToken();
+
+    const user = await serverClient.getUser();
+    expect(user).toMatchObject({
+      sub: 'user_123',
+      iss: issuer,
+      name: 'New Name',
+      sid: '<sid_at_login>',
+      auth_time: 1_700_000_000,
+      amr: ['pwd', 'mfa'],
+    });
+    // Claims the new ID token does not carry keep their stored values.
+    expect(user).toMatchObject({ nickname: 'old', locale: 'en' });
+  });
+
+  test('should keep the user when the refresh response has no ID token', async () => {
+    const stateStore = await createStoreWithExpiredSession();
+    const serverClient = createServerClient(stateStore);
+    const refreshSpy = vi
+      .spyOn(AuthClient.prototype, 'getTokenByRefreshToken')
+      .mockResolvedValue(new TokenResponse(accessToken, Math.floor(Date.now() / 1000) + 3600, undefined, undefined, '<scope>'));
+
+    try {
+      await serverClient.getAccessToken();
+
+      await expect(serverClient.getUser()).resolves.toStrictEqual(oldUser);
+      expect((await serverClient.getSession())?.idToken).toBe('<id_token>');
+    } finally {
+      refreshSpy.mockRestore();
+    }
+  });
+
+  // Every refresh with an ID token updates the user. The claims of an ID token follow the scope of the request, so a
+  // claim the new ID token does not carry keeps its stored value, whatever the refresh asked for.
+  const refreshWith = async (options: Record<string, unknown> | undefined) => {
+    const stateStore = await createStoreWithExpiredSession({
+      tokenSet: { audience: loginAudience, scope: loginScope },
+    });
+    const serverClient = createServerClient(stateStore, { audience: loginAudience, scope: loginScope });
+    const tokenResponse = new TokenResponse(
+      accessToken,
+      Math.floor(Date.now() / 1000) + 3600,
+      '<id_token_2>',
+      '<refresh_token_2>',
+      '<scope>',
+      asIdTokenClaims(refreshedClaims)
+    );
+    const refreshSpy = vi
+      .spyOn(AuthClient.prototype, 'getTokenByRefreshToken')
+      .mockImplementation((async (refreshOptions: { fullResponse?: boolean }) =>
+        refreshOptions.fullResponse ? { data: tokenResponse, response: new Response() } : tokenResponse) as never);
+
+    try {
+      await serverClient.getAccessToken(options);
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+      return serverClient;
+    } finally {
+      refreshSpy.mockRestore();
+    }
+  };
+
+  test.each([
+    { call: 'no options', options: undefined },
+    { call: 'the audience of the login', options: { audience: loginAudience } },
+    { call: 'a scope that includes the scope of the login', options: { scope: `${loginScope} read:orders` } },
+    { call: 'fullResponse', options: { fullResponse: true } },
+    { call: 'another audience', options: { audience: '<other_audience>' } },
+    { call: 'a scope that leaves out part of the scope of the login', options: { scope: 'openid read:orders', mergeScopes: false } },
+    { call: 'another audience and a narrower scope', options: { audience: '<other_audience>', scope: 'openid' } },
+  ])('should update the user and keep the claims the new ID token does not carry, with $call', async ({ options }) => {
+    const serverClient = await refreshWith(options);
+
+    await expect(serverClient.getUser()).resolves.toStrictEqual({ ...oldUser, ...refreshedClaims });
+    expect((await serverClient.getSession())?.idToken).toBe('<id_token_2>');
+  });
+
+  test('a refresh that asks for less than the login never removes a claim, also after an earlier narrower refresh', async () => {
+    // The login asked for `email`. A refresh for `openid` alone comes back with `sub` only, and #367 saves it in place
+    // of the login token set, so its key becomes `openid`. A later refresh for `openid profile` must still not remove
+    // `email`, which it did not ask for.
+    const loginUser = { sub: 'user_123', iss: issuer, name: 'Name', email: 'user@example.com', email_verified: true };
+    const stateStore = await createStoreWithExpiredSession({
+      user: loginUser,
+      tokenSet: { audience: loginAudience, scope: loginScope },
+    });
+    const serverClient = createServerClient(stateStore, { audience: loginAudience, scope: loginScope });
+    const refreshSpy = vi
+      .spyOn(AuthClient.prototype, 'getTokenByRefreshToken')
+      .mockResolvedValueOnce(
+        new TokenResponse(accessToken, 0, '<id_token_2>', undefined, 'openid', asIdTokenClaims({ sub: 'user_123', iss: issuer }))
+      )
+      .mockResolvedValueOnce(
+        new TokenResponse(
+          accessToken,
+          Math.floor(Date.now() / 1000) + 3600,
+          '<id_token_3>',
+          undefined,
+          'openid profile',
+          asIdTokenClaims({ sub: 'user_123', iss: issuer, name: 'New Name' })
+        )
+      );
+
+    try {
+      await serverClient.getAccessToken({ scope: 'openid', mergeScopes: false });
+      await serverClient.getAccessToken({ scope: 'openid profile', mergeScopes: false });
+
+      expect(refreshSpy).toHaveBeenCalledTimes(2);
+      await expect(serverClient.getUser()).resolves.toStrictEqual({ ...loginUser, name: 'New Name' });
     } finally {
       refreshSpy.mockRestore();
     }
@@ -4306,7 +4554,7 @@ test('getAccessToken - should return from auth0 when access_token expired', asyn
   expect(state.tokenSets.length).toBe(2);
 });
 
-test('getAccessToken - should return from auth0 and append to the state when audience differ', async () => {
+test('getAccessToken - without an audience, should refresh the token set of the latest login in place, not store it under the client audience', async () => {
   const mockStateStore = {
     get: vi.fn(),
     set: vi.fn(),
@@ -4351,8 +4599,13 @@ test('getAccessToken - should return from auth0 and append to the state when aud
   const args = mockStateStore.set.mock.calls[0];
   const state = args?.[1];
 
+  // The refresh requests no audience, so Auth0 issues it for the audience of the session's refresh token: the only
+  // login was for '<audience_2>', so it is stored and returned under that, not under the client's '<audience>'.
   expect(accessTokenResult.accessToken).toBe(accessToken);
-  expect(state.tokenSets.length).toBe(2);
+  expect(accessTokenResult.audience).toBe('<audience_2>');
+  expect(state.tokenSets.length).toBe(1);
+  expect(state.tokenSets[0].audience).toBe('<audience_2>');
+  expect(state.tokenSets[0].accessToken).toBe(accessToken);
 });
 
 test('getAccessToken - should return from auth0 and append to the state when scope differ', async () => {
@@ -4879,6 +5132,110 @@ test('getAccessToken - should not send audience/scope to Auth0 when called with 
   );
 
   spy.mockRestore();
+});
+
+describe('getAccessToken - configured audience and scope are not sent on a refresh', () => {
+  const configuredAudience = 'https://configured.example.com';
+  const configuredScope = 'openid profile email offline_access';
+
+  function setup(tokenSets: StateData['tokenSets']) {
+    const mockStateStore = {
+      get: vi.fn(),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      authorizationParams: { audience: configuredAudience, scope: configuredScope },
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore: mockStateStore,
+    });
+    mockStateStore.get.mockResolvedValue({
+      user: { sub: '<sub>' },
+      idToken: '<id_token>',
+      refreshToken: '<refresh_token>',
+      tokenSets,
+      internal: { sid: '<sid>', createdAt: Date.now() },
+    } as StateData);
+    const spy = vi.spyOn(serverClient.authClient, 'getTokenByRefreshToken');
+    return { serverClient, mockStateStore, spy };
+  }
+
+  const expired = (Date.now() - 500) / 1000;
+
+  test('with empty options and storeOptions, sends neither and updates the configured entry', async () => {
+    const { serverClient, mockStateStore, spy } = setup([
+      { audience: configuredAudience, accessToken: '<access_token>', expiresAt: expired, scope: '<granted_scope>' },
+    ]);
+
+    const result = await serverClient.getAccessToken({}, { customOption: 'value' });
+
+    expect(spy).toHaveBeenCalledWith({ refreshToken: '<refresh_token>' }, undefined);
+    expect(result.audience).toBe(configuredAudience);
+    const saved = mockStateStore.set.mock.calls[0]![1] as StateData;
+    expect(saved.tokenSets).toHaveLength(1);
+    expect(saved.tokenSets[0]!.audience).toBe(configuredAudience);
+  });
+
+  test('with refresh only, sends neither', async () => {
+    const { serverClient, spy } = setup([
+      { audience: configuredAudience, accessToken: '<access_token>', expiresAt: (Date.now() + 500000) / 1000, scope: configuredScope },
+    ]);
+
+    await serverClient.getAccessToken({ refresh: true }, {});
+
+    expect(spy).toHaveBeenCalledWith({ refreshToken: '<refresh_token>' }, undefined);
+  });
+
+  test('with only an audience, sends that audience and no scope', async () => {
+    const { serverClient, spy } = setup([
+      { audience: configuredAudience, accessToken: '<access_token>', expiresAt: (Date.now() + 500000) / 1000, scope: configuredScope },
+    ]);
+
+    await serverClient.getAccessToken({ audience: 'https://other.example.com' }, {});
+
+    expect(spy).toHaveBeenCalledWith(
+      { refreshToken: '<refresh_token>', audience: 'https://other.example.com' },
+      undefined
+    );
+  });
+
+  test('with only a scope, sends that scope merged with the configured one and no audience', async () => {
+    const { serverClient, spy } = setup([
+      { audience: configuredAudience, accessToken: '<access_token>', expiresAt: expired, scope: configuredScope },
+    ]);
+
+    await serverClient.getAccessToken({ scope: 'read:data' }, {});
+
+    expect(spy).toHaveBeenCalledWith(
+      { refreshToken: '<refresh_token>', scope: `${configuredScope} read:data` },
+      undefined
+    );
+  });
+
+  test('with a scope and mergeScopes: false, sends that scope alone', async () => {
+    const { serverClient, spy } = setup([
+      { audience: configuredAudience, accessToken: '<access_token>', expiresAt: expired, scope: configuredScope },
+    ]);
+
+    await serverClient.getAccessToken({ scope: 'read:data', mergeScopes: false }, {});
+
+    expect(spy).toHaveBeenCalledWith({ refreshToken: '<refresh_token>', scope: 'read:data' }, undefined);
+  });
+
+  test('still looks up a cached token with the configured audience and scope', async () => {
+    const { serverClient, spy } = setup([
+      { audience: configuredAudience, accessToken: '<cached>', expiresAt: (Date.now() + 500000) / 1000, scope: configuredScope },
+    ]);
+
+    const result = await serverClient.getAccessToken({}, {});
+
+    expect(result.accessToken).toBe('<cached>');
+    expect(spy).not.toHaveBeenCalled();
+  });
 });
 
 test('getAccessToken - should request a fresh token per audience using MRRT (cache keyed by audience)', async () => {
@@ -7360,6 +7717,7 @@ describe('passwordless (session layer)', () => {
     expect(transactionStore.set).toHaveBeenCalledTimes(1);
     const persisted = transactionStore.set.mock.calls[0]![1];
     expect(persisted.state).toBe(authParams.state);
+    expect(persisted.scope).toBe(authParams.scope);
     expect(persisted).not.toHaveProperty('codeVerifier');
   });
 
@@ -7378,6 +7736,19 @@ describe('passwordless (session layer)', () => {
     expect(stateStore.set).toHaveBeenCalledTimes(1);
     expect(transactionStore.delete).toHaveBeenCalledTimes(1);
     expect(result).toBeDefined();
+  });
+
+  test('completePasswordlessMagicLink saves the transaction scope with the token', async () => {
+    captureCodeGrant();
+    const { transactionStore, stateStore } = mockStores();
+    transactionStore.get.mockResolvedValue({ state: 's1', domain, scope: 'openid profile offline_access read:orders' });
+    const serverClient = newServerClient({ transactionStore, stateStore });
+
+    await serverClient.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=s1`));
+
+    expect(stateStore.set.mock.calls[0]![1].tokenSets).toEqual([
+      expect.objectContaining({ requestedScope: 'openid profile offline_access read:orders' }),
+    ]);
   });
 
   describe('session-expiry ceiling at login', () => {
@@ -9512,6 +9883,137 @@ test('requestSessionTransferToken - does not save a session that a logout delete
   }
 });
 
+test('requestSessionTransferToken - keeps the user of the agent session in sync with the refreshed ID token', async () => {
+  const expiredIdToken = await generateToken(domain, 'agent_123', '<client_id>', undefined, undefined, '-1h');
+  const freshIdToken = await generateToken(domain, 'agent_123', '<client_id>');
+  const refreshedResponse = new TokenResponse(
+    '<new_access_token>',
+    Date.now() / 1000 + 3600,
+    freshIdToken,
+    '<new_refresh_token>',
+    undefined,
+    asIdTokenClaims({ sub: 'agent_123', name: 'Agent Renamed' })
+  );
+  const mockStateStore = {
+    get: vi.fn().mockResolvedValue(sessionStateWith(expiredIdToken, '<refresh_token>')),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+    stateStore: mockStateStore,
+  });
+
+  const refreshSpy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshedResponse);
+  const exchangeSpy = vi.spyOn(AuthClient.prototype, 'exchangeToken');
+
+  try {
+    await serverClient.requestSessionTransferToken({
+      subjectToken: 'customer-proof-token',
+      subjectTokenType: 'urn:acme:customer-subject',
+    });
+
+    const persisted = mockStateStore.set.mock.calls[0]?.[1] as StateData;
+    expect(persisted.idToken).toBe(freshIdToken);
+    expect(persisted.user).toEqual({ sub: 'agent_123', name: 'Agent Renamed' });
+  } finally {
+    refreshSpy.mockRestore();
+    exchangeSpy.mockRestore();
+  }
+});
+
+test('requestSessionTransferToken - keeps the login claims of the agent session when the refreshed ID token omits them', async () => {
+  const expiredIdToken = await generateToken(domain, 'agent_123', '<client_id>', undefined, undefined, '-1h');
+  const freshIdToken = await generateToken(domain, 'agent_123', '<client_id>');
+  const loginClaims = { sid: '<sid_at_login>', auth_time: 1_700_000_000, amr: ['pwd', 'mfa'] };
+  // Like the ID token of a real refresh, this one has no `amr`, and carries another `sid`.
+  const refreshedResponse = new TokenResponse(
+    '<new_access_token>',
+    Date.now() / 1000 + 3600,
+    freshIdToken,
+    '<new_refresh_token>',
+    undefined,
+    asIdTokenClaims({ sub: 'agent_123', name: 'Agent Renamed', sid: '<sid_of_refresh>' })
+  );
+  const mockStateStore = {
+    get: vi.fn().mockResolvedValue({
+      ...sessionStateWith(expiredIdToken, '<refresh_token>'),
+      user: { sub: 'agent_123', name: 'Agent', ...loginClaims },
+    }),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+    stateStore: mockStateStore,
+  });
+
+  const refreshSpy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshedResponse);
+  const exchangeSpy = vi.spyOn(AuthClient.prototype, 'exchangeToken');
+
+  try {
+    await serverClient.requestSessionTransferToken({
+      subjectToken: 'customer-proof-token',
+      subjectTokenType: 'urn:acme:customer-subject',
+    });
+
+    const persisted = mockStateStore.set.mock.calls[0]?.[1] as StateData;
+    expect(persisted.user).toEqual({ sub: 'agent_123', name: 'Agent Renamed', ...loginClaims });
+  } finally {
+    refreshSpy.mockRestore();
+    exchangeSpy.mockRestore();
+  }
+});
+
+test('requestSessionTransferToken - does not save a session that a logout deleted during the actor refresh', async () => {
+  const expiredIdToken = await generateToken(domain, 'agent_123', '<client_id>', undefined, undefined, '-1h');
+  const freshIdToken = await generateToken(domain, 'agent_123', '<client_id>');
+  const refreshSpy = vi
+    .spyOn(AuthClient.prototype, 'getTokenByRefreshToken')
+    .mockResolvedValue(new TokenResponse('<new_access_token>', Date.now() / 1000 + 3600, freshIdToken, '<new_refresh_token>'));
+  const exchangeSpy = vi.spyOn(AuthClient.prototype, 'exchangeToken');
+
+  const mockStateStore = {
+    // The session is there when the actor is read, and gone when it is read again after the refresh.
+    get: vi.fn().mockResolvedValueOnce(sessionStateWith(expiredIdToken, '<refresh_token>')).mockResolvedValue(undefined),
+    set: vi.fn(),
+    delete: vi.fn(),
+    deleteByLogoutToken: vi.fn(),
+  };
+
+  const serverClient = new ServerClient({
+    domain,
+    clientId: '<client_id>',
+    clientSecret: '<client_secret>',
+    transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+    stateStore: mockStateStore,
+  });
+
+  try {
+    await serverClient.requestSessionTransferToken({
+      subjectToken: 'customer-proof-token',
+      subjectTokenType: 'urn:acme:customer-subject',
+    });
+
+    expect(mockStateStore.get).toHaveBeenCalledTimes(2);
+    expect(mockStateStore.set).not.toHaveBeenCalled();
+    expect(exchangeSpy).toHaveBeenCalledWith(expect.objectContaining({ actorToken: freshIdToken }), undefined);
+  } finally {
+    refreshSpy.mockRestore();
+    exchangeSpy.mockRestore();
+  }
+});
+
 test('requestSessionTransferToken - throws ACTOR_UNAVAILABLE when refresh fails', async () => {
   const expiredIdToken = await generateToken(domain, 'agent_123', '<client_id>', undefined, undefined, '-1h');
   const refreshSpy = vi
@@ -9880,6 +10382,146 @@ test('requestSessionTransferToken - reports expiresIn as 0 (not NaN) when the se
   } finally {
     exchangeSpy.mockRestore();
   }
+});
+
+describe('requestSessionTransferToken - beforeSessionSaved on the actor refresh', () => {
+  const createClient = (stateStore: StateStore) =>
+    new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+
+  const sttOptions = { subjectToken: 'customer-proof-token', subjectTokenType: 'urn:acme:customer-subject' };
+
+  /** A session whose ID token has expired, so resolving the actor refreshes it. */
+  const expiredSession = async () => {
+    const stateStore = {
+      get: vi
+        .fn()
+        .mockResolvedValue(
+          sessionStateWith(
+            await generateToken(domain, 'agent_123', '<client_id>', undefined, undefined, '-1h'),
+            '<refresh_token>'
+          )
+        ),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    return stateStore;
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test('runs beforeSessionSaved on the refreshed session and saves what it returns', async () => {
+    const stateStore = await expiredSession();
+    const freshIdToken = await generateToken(domain, 'agent_123', '<client_id>', undefined, {
+      name: 'Agent',
+    });
+    const refreshed = Object.assign(
+      new TokenResponse('<at>', Date.now() / 1000 + 3600, freshIdToken, '<new_refresh_token>'),
+      { claims: { sub: 'agent_123', name: 'Agent' } as unknown as TokenResponse['claims'] }
+    );
+    vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshed);
+    // The hook adds to the stored user.
+    const beforeSessionSaved = vi.fn((stateData: StateData) => ({
+      ...stateData,
+      user: { ...stateData.user, department: 'support' } as StateData['user'],
+    }));
+
+    await createClient(stateStore).requestSessionTransferToken({ ...sttOptions, beforeSessionSaved });
+
+    expect(beforeSessionSaved).toHaveBeenCalledWith(
+      expect.objectContaining({ idToken: freshIdToken, refreshToken: '<new_refresh_token>' }),
+      { idTokenClaims: { sub: 'agent_123', name: 'Agent' } }
+    );
+    expect(stateStore.set).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        user: expect.objectContaining({ department: 'support' }),
+      }),
+      false,
+      undefined
+    );
+  });
+
+  test.each([
+    ['a logout', () => undefined],
+    [
+      'a login of another user',
+      async () => sessionStateWith(await generateToken(domain, 'agent_456', '<client_id>'), '<refresh_token_other>'),
+    ],
+    [
+      'another refresh that rotated the refresh token',
+      async () =>
+        sessionStateWith(
+          await generateToken(domain, 'agent_123', '<client_id>', undefined, undefined, '-1h'),
+          '<refresh_token_other_tab>'
+        ),
+    ],
+  ])(
+    '%s while the hook runs: the hook state is not saved, and the refreshed ID token is the actor',
+    async (_, written) => {
+      const stateStore = await expiredSession();
+      const freshIdToken = await generateToken(domain, 'agent_123', '<client_id>');
+      vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(
+        new TokenResponse('<at>', Date.now() / 1000 + 3600, freshIdToken, '<new_refresh_token>')
+      );
+      const exchangeSpy = vi.spyOn(AuthClient.prototype, 'exchangeToken');
+      const writtenSession = await written();
+      const beforeSessionSaved = vi.fn(async (stateData: StateData) => {
+        // Another request (another tab) writes the session while the hook runs.
+        stateStore.get.mockResolvedValue(writtenSession);
+        return stateData;
+      });
+
+      await createClient(stateStore).requestSessionTransferToken({ ...sttOptions, beforeSessionSaved });
+
+      expect(beforeSessionSaved).toHaveBeenCalledOnce();
+      expect(stateStore.set).not.toHaveBeenCalled();
+      expect(exchangeSpy).toHaveBeenCalledWith(expect.objectContaining({ actorToken: freshIdToken }), undefined);
+    }
+  );
+
+  test('a throwing beforeSessionSaved saves nothing and requests no STT', async () => {
+    const stateStore = await expiredSession();
+    vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(
+      new TokenResponse('<at>', Date.now() / 1000 + 3600, await generateToken(domain, 'agent_123', '<client_id>'))
+    );
+    const exchangeSpy = vi.spyOn(AuthClient.prototype, 'exchangeToken');
+    const hookError = new Error('hook failed');
+
+    await expect(
+      createClient(stateStore).requestSessionTransferToken({
+        ...sttOptions,
+        beforeSessionSaved: () => {
+          throw hookError;
+        },
+      })
+    ).rejects.toBe(hookError);
+    expect(stateStore.set).not.toHaveBeenCalled();
+    expect(exchangeSpy).not.toHaveBeenCalled();
+  });
+
+  test('does not call beforeSessionSaved when the session ID token is still valid', async () => {
+    const beforeSessionSaved = vi.fn();
+    const stateStore = {
+      get: vi.fn().mockResolvedValue(sessionStateWith(await generateToken(domain, 'agent_123', '<client_id>'), '<rt>')),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+
+    await createClient(stateStore).requestSessionTransferToken({ ...sttOptions, beforeSessionSaved });
+
+    expect(beforeSessionSaved).not.toHaveBeenCalled();
+    expect(stateStore.set).not.toHaveBeenCalled();
+  });
 });
 
 describe('requestSessionTransferToken - actor refresh, reason and expiresIn', () => {
@@ -13680,6 +14322,775 @@ describe('anonymous session clearing', () => {
     expect(capturedBody.audience).toBe('urn:auth0:anon_transfer');
   });
 });
+describe('getAccessToken - refresh and tokenRefreshBuffer', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+
+  const audience = 'https://api.example.com';
+
+  const refreshResponse = (
+    options: { scope?: string; tokenType?: string; idToken?: boolean; refreshToken?: string } = {}
+  ) => {
+    const response = new TokenResponse(
+      '<access_token_refreshed>',
+      now() + 3600,
+      options.idToken === false ? undefined : '<id_token_refreshed>',
+      options.refreshToken,
+      options.scope ?? 'read:data',
+      options.idToken === false
+        ? undefined
+        : asIdTokenClaims({ iss: `https://${domain}/`, sub: 'user_123', iat: now(), exp: now() + 3600, name: 'New' })
+    );
+    response.tokenType = options.tokenType ?? 'bearer';
+    return response;
+  };
+
+  const session = (tokenSets: StateData['tokenSets'] = []): StateData => ({
+    user: { sub: 'user_123', iss: `https://${domain}/`, name: 'Old' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets,
+    domain,
+    internal: { sid: '<sid>', createdAt: now() },
+  });
+
+  const cachedTokenSet = (expiresIn: number, overrides: Partial<StateData['tokenSets'][number]> = {}) => ({
+    audience,
+    accessToken: '<access_token_cached>',
+    scope: 'read:data',
+    expiresAt: now() + expiresIn,
+    ...overrides,
+  });
+
+  /** A state store whose `get` returns whatever was last `set`, so consecutive calls see the update. */
+
+  const setup = (options: { stored?: StateData; tokenRefreshBuffer?: number } = {}) => {
+    let current = options.stored;
+    const stateStore = {
+      get: vi.fn(async () => current),
+      set: vi.fn(async (_identifier: string, stateData: StateData) => {
+        current = stateData;
+      }),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+      ...(options.tokenRefreshBuffer !== undefined && { tokenRefreshBuffer: options.tokenRefreshBuffer }),
+    });
+    return { serverClient, stateStore, saved: () => current };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('refresh option', () => {
+    test('refresh: true skips a valid cached token, then returns and saves the new one', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse());
+      const { serverClient, stateStore, saved } = setup({ stored: session([cachedTokenSet(3600)]) });
+
+      const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data', refresh: true }, {});
+
+      expect(spy).toHaveBeenCalledOnce();
+      expect(tokenSet.accessToken).toBe('<access_token_refreshed>');
+      expect(stateStore.set).toHaveBeenCalledOnce();
+      expect(saved()!.tokenSets).toHaveLength(1);
+      expect(saved()!.tokenSets[0]!.accessToken).toBe('<access_token_refreshed>');
+    });
+
+    test.each([{ refresh: false }, {}])('%o serves the cached token without a token call', async (options) => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken');
+      const { serverClient, stateStore } = setup({ stored: session([cachedTokenSet(3600)]) });
+
+      const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data', ...options }, {});
+
+      expect(spy).not.toHaveBeenCalled();
+      expect(tokenSet.accessToken).toBe('<access_token_cached>');
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('the one-argument form { refresh: true } is read as token options, not store options', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse());
+      const stored = session([cachedTokenSet(3600, { audience: 'default', scope: undefined })]);
+      const { serverClient, stateStore } = setup({ stored });
+
+      const tokenSet = await serverClient.getAccessToken({ refresh: true });
+
+      expect(spy).toHaveBeenCalledOnce();
+      expect(tokenSet.accessToken).toBe('<access_token_refreshed>');
+      // Not passed down as store options.
+      expect(stateStore.get).toHaveBeenCalledWith('__a0_session', undefined);
+    });
+  });
+
+  describe('tokenRefreshBuffer', () => {
+    test('default 0: a token with seconds left is served from the cache', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken');
+      const { serverClient } = setup({ stored: session([cachedTokenSet(5)]) });
+
+      const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data' }, {});
+
+      expect(spy).not.toHaveBeenCalled();
+      expect(tokenSet.accessToken).toBe('<access_token_cached>');
+    });
+
+    test('buffer 60: a token expiring in 30s is refreshed', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse());
+      const { serverClient } = setup({ stored: session([cachedTokenSet(30)]), tokenRefreshBuffer: 60 });
+
+      const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data' }, {});
+
+      expect(spy).toHaveBeenCalledOnce();
+      expect(tokenSet.accessToken).toBe('<access_token_refreshed>');
+    });
+
+    test('buffer 60: a token expiring in 120s is served from the cache', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken');
+      const { serverClient } = setup({ stored: session([cachedTokenSet(120)]), tokenRefreshBuffer: 60 });
+
+      const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data' }, {});
+
+      expect(spy).not.toHaveBeenCalled();
+      expect(tokenSet.accessToken).toBe('<access_token_cached>');
+    });
+
+    test.each([-1, NaN, Infinity, -Infinity, '60' as unknown as number])(
+      'the constructor rejects %s',
+      (tokenRefreshBuffer) => {
+        expect(() => setup({ tokenRefreshBuffer })).toThrowError(
+          new InvalidConfigurationError('tokenRefreshBuffer must be a finite number >= 0')
+        );
+      }
+    );
+
+    test('the constructor rejects an explicit null, and accepts an explicit 0', () => {
+      expect(() => setup({ tokenRefreshBuffer: null as unknown as number })).toThrowError(
+        new InvalidConfigurationError('tokenRefreshBuffer must be a finite number >= 0')
+      );
+      expect(() => setup({ tokenRefreshBuffer: 0 })).not.toThrow();
+    });
+
+    test('buffer 60 without a refresh token: a token expiring in 30s is still served, not thrown', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken');
+      const { serverClient } = setup({
+        stored: { ...session([cachedTokenSet(30)]), refreshToken: undefined },
+        tokenRefreshBuffer: 60,
+      });
+
+      const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data' }, {});
+
+      expect(spy).not.toHaveBeenCalled();
+      expect(tokenSet.accessToken).toBe('<access_token_cached>');
+    });
+
+    test("buffer 60, no audience, the refresh token known to be another audience's: a valid token is served", async () => {
+      // The latest login returned no refresh token, so the session keeps an earlier login's, for another API. A refresh
+      // without an audience is refused, so the buffer does not apply and a token that is still valid is served.
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken');
+      const stored = session([cachedTokenSet(30)]);
+      stored.internal = {
+        ...stored.internal,
+        refreshTokenAudience: 'https://other.example.com',
+        refreshTokenFingerprint: fingerprintRefreshToken('<refresh_token>'),
+      };
+      const { serverClient } = setup({ stored, tokenRefreshBuffer: 60 });
+
+      const tokenSet = await serverClient.getAccessToken({ scope: 'read:data' }, {});
+
+      expect(spy).not.toHaveBeenCalled();
+      expect(tokenSet.accessToken).toBe('<access_token_cached>');
+    });
+
+    test("buffer 60, no audience, the refresh token known to be another audience's: an expired token still throws", async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken');
+      const stored = session([cachedTokenSet(-10)]);
+      stored.internal = {
+        ...stored.internal,
+        refreshTokenAudience: 'https://other.example.com',
+        refreshTokenFingerprint: fingerprintRefreshToken('<refresh_token>'),
+      };
+      const { serverClient } = setup({ stored, tokenRefreshBuffer: 60 });
+
+      await expect(serverClient.getAccessToken({ scope: 'read:data' }, {})).rejects.toThrowError(/belongs to another audience/);
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    test('buffer 60 without a refresh token: an expired token still throws', async () => {
+      const { serverClient } = setup({
+        stored: { ...session([cachedTokenSet(-10)]), refreshToken: undefined },
+        tokenRefreshBuffer: 60,
+      });
+
+      await expect(serverClient.getAccessToken({ audience, scope: 'read:data' }, {})).rejects.toThrowError(
+        TokenByRefreshTokenError
+      );
+    });
+
+    test('applies to cached connection tokens', async () => {
+      const spy = vi
+        .spyOn(AuthClient.prototype, 'getTokenForConnection')
+        .mockResolvedValue(refreshResponse({ idToken: false }));
+      const stored: StateData = {
+        ...session(),
+        connectionTokenSets: [
+          { connection: 'google-oauth2', accessToken: '<connection_cached>', scope: undefined, expiresAt: now() + 30 },
+        ],
+      };
+
+      const withoutBuffer = setup({ stored });
+      expect(
+        (await withoutBuffer.serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).accessToken
+      ).toBe('<connection_cached>');
+      expect(spy).not.toHaveBeenCalled();
+
+      const withBuffer = setup({ stored, tokenRefreshBuffer: 60 });
+      expect(
+        (await withBuffer.serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).accessToken
+      ).toBe('<access_token_refreshed>');
+      expect(spy).toHaveBeenCalledOnce();
+    });
+  });
+});
+
+describe('getAccessTokenForConnection - subject token and cleanup', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token' as const;
+
+  const exchanged = () => new TokenResponse('<connection_token_new>', now() + 3600, undefined, undefined, '<scope>');
+
+  const entry = (accessToken: string, expiresIn: number, loginHint?: string) => ({
+    connection: 'google-oauth2',
+    ...(loginHint && { loginHint }),
+    accessToken,
+    scope: '<scope>',
+    expiresAt: now() + expiresIn,
+  });
+
+  const session = (overrides: Partial<StateData> = {}): StateData => ({
+    user: { sub: 'user_123' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets: [],
+    internal: { sid: '<sid>', createdAt: now() },
+    ...overrides,
+  });
+
+  /** A state store whose `get` returns whatever was last `set`. */
+  const setup = (
+    options: {
+      stored?: StateData;
+      tokenRefreshBuffer?: number;
+      audience?: string;
+      failingSet?: boolean;
+    } = {}
+  ) => {
+    let current = options.stored;
+    const stateStore = {
+      get: vi.fn(async () => current),
+      set: vi.fn(async (_identifier: string, stateData: StateData) => {
+        if (options.failingSet) {
+          throw new Error('store down');
+        }
+        current = stateData;
+      }),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+      ...(options.audience && { authorizationParams: { audience: options.audience } }),
+      ...(options.tokenRefreshBuffer !== undefined && { tokenRefreshBuffer: options.tokenRefreshBuffer }),
+    });
+    return { serverClient, stateStore, saved: () => current };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('no token to exchange', () => {
+    test('without a refresh token, a cached token inside the buffer is still returned', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenForConnection');
+      const { serverClient } = setup({
+        stored: session({ refreshToken: undefined, connectionTokenSets: [entry('<cached>', 30)] }),
+        tokenRefreshBuffer: 60,
+      });
+
+      const result = await serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' });
+
+      expect(result.accessToken).toBe('<cached>');
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    test('without a refresh token, an expired cached token throws', async () => {
+      const { serverClient } = setup({
+        stored: session({ refreshToken: undefined, connectionTokenSets: [entry('<cached>', -10)] }),
+      });
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toThrowError(
+        new TokenForConnectionError(
+          'A refresh token was not found but is required to be able to retrieve an access token for a connection.'
+        )
+      );
+    });
+  });
+
+  describe('subjectTokenType', () => {
+    test('the access token type sends the access token for the configured audience, without a refresh token', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockResolvedValue(exchanged());
+      const { serverClient } = setup({
+        audience: 'https://api.example.com',
+        stored: session({
+          refreshToken: undefined,
+          tokenSets: [
+            { audience: 'https://other.example.com', accessToken: '<other_at>', expiresAt: now() + 3600, scope: 'a' },
+            { audience: 'https://api.example.com', accessToken: '<api_at>', expiresAt: now() + 3600, scope: 'b' },
+          ],
+        }),
+      });
+
+      const result = await serverClient.getAccessTokenForConnection({
+        connection: 'google-oauth2',
+        subjectTokenType: ACCESS_TOKEN_TYPE,
+      });
+
+      expect(result.accessToken).toBe('<connection_token_new>');
+      expect(spy).toHaveBeenCalledWith(
+        { connection: 'google-oauth2', loginHint: undefined, accessToken: '<api_at>' },
+        undefined
+      );
+    });
+
+    test('without a configured audience, the access token type uses the default audience entry', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockResolvedValue(exchanged());
+      const { serverClient } = setup({
+        stored: session({
+          tokenSets: [{ audience: 'default', accessToken: '<login_at>', expiresAt: now() + 3600, scope: 'openid' }],
+        }),
+      });
+
+      await serverClient.getAccessTokenForConnection({ connection: 'google-oauth2', subjectTokenType: ACCESS_TOKEN_TYPE });
+
+      expect(spy.mock.calls[0]![0]).toEqual({ connection: 'google-oauth2', loginHint: undefined, accessToken: '<login_at>' });
+    });
+
+    test('the access token type throws when the session has no access token for the audience', async () => {
+      const { serverClient } = setup({ stored: session() });
+
+      await expect(
+        serverClient.getAccessTokenForConnection({ connection: 'google-oauth2', subjectTokenType: ACCESS_TOKEN_TYPE })
+      ).rejects.toThrowError(
+        new TokenForConnectionError(
+          'An access token was not found but is required to be able to retrieve an access token for a connection.'
+        )
+      );
+    });
+
+    test('the access token type skips an expired session token and exchanges a valid one of the audience', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockResolvedValue(exchanged());
+      const { serverClient } = setup({
+        audience: 'https://api.example.com',
+        stored: session({
+          tokenSets: [
+            { audience: 'https://api.example.com', accessToken: '<expired_at>', expiresAt: now() - 10, scope: 'a' },
+            { audience: 'https://api.example.com', accessToken: '<valid_at>', expiresAt: now() + 3600, scope: 'b' },
+          ],
+        }),
+      });
+
+      await serverClient.getAccessTokenForConnection({ connection: 'google-oauth2', subjectTokenType: ACCESS_TOKEN_TYPE });
+
+      expect(spy.mock.calls[0]![0]).toEqual({ connection: 'google-oauth2', loginHint: undefined, accessToken: '<valid_at>' });
+    });
+
+    test('the access token type with only an expired session token serves a cached connection token inside the buffer', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenForConnection');
+      const { serverClient } = setup({
+        audience: 'https://api.example.com',
+        tokenRefreshBuffer: 60,
+        stored: session({
+          tokenSets: [{ audience: 'https://api.example.com', accessToken: '<expired_at>', expiresAt: now() - 10, scope: 'a' }],
+          connectionTokenSets: [entry('<cached>', 30)],
+        }),
+      });
+
+      const result = await serverClient.getAccessTokenForConnection({
+        connection: 'google-oauth2',
+        subjectTokenType: ACCESS_TOKEN_TYPE,
+      });
+
+      expect(result.accessToken).toBe('<cached>');
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    test('the default sends the refresh token', async () => {
+      const spy = vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockResolvedValue(exchanged());
+      const { serverClient } = setup({ stored: session() });
+
+      await serverClient.getAccessTokenForConnection({ connection: 'google-oauth2', loginHint: 'a@example.com' });
+
+      expect(spy.mock.calls[0]![0]).toEqual({
+        connection: 'google-oauth2',
+        loginHint: 'a@example.com',
+        refreshToken: '<refresh_token>',
+      });
+    });
+  });
+
+  describe('failed exchange', () => {
+    const failure = () => new TokenForConnectionError("Failed to exchange token for connection 'google-oauth2'.");
+
+    test('removes the expired cached entry, keeps the others, and throws the exchange error', async () => {
+      const error = failure();
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockRejectedValue(error);
+      const { serverClient, stateStore, saved } = setup({
+        stored: session({
+          connectionTokenSets: [{ ...entry('<other>', 3600), connection: 'github' }, entry('<dead>', -10)],
+        }),
+      });
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toBe(error);
+
+      expect(stateStore.set).toHaveBeenCalledOnce();
+      expect(saved()!.connectionTokenSets!.map((t) => t.accessToken)).toEqual(['<other>']);
+    });
+
+    test('removes the list when its last entry is removed', async () => {
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockRejectedValue(failure());
+      const { serverClient, saved } = setup({ stored: session({ connectionTokenSets: [entry('<dead>', -10)] }) });
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toThrow();
+
+      expect(saved()).not.toHaveProperty('connectionTokenSets');
+    });
+
+    test('keeps a cached entry that has not expired yet (inside the buffer)', async () => {
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockRejectedValue(failure());
+      const { serverClient, stateStore } = setup({
+        stored: session({ connectionTokenSets: [entry('<still_valid>', 30)] }),
+        tokenRefreshBuffer: 60,
+      });
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toThrow();
+
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('writes nothing when there was no cached entry', async () => {
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockRejectedValue(failure());
+      const { serverClient, stateStore } = setup({ stored: session() });
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toThrow();
+
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('writes nothing for an error that is not an exchange error', async () => {
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockRejectedValue(new Error('discovery failed'));
+      const { serverClient, stateStore } = setup({ stored: session({ connectionTokenSets: [entry('<dead>', -10)] }) });
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toThrowError(
+        'discovery failed'
+      );
+
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('throws the exchange error when removing the entry fails', async () => {
+      const error = failure();
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockRejectedValue(error);
+      const { serverClient } = setup({
+        stored: session({ connectionTokenSets: [entry('<dead>', -10)] }),
+        failingSet: true,
+      });
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toBe(error);
+    });
+
+    test('throws the exchange error when the store throws synchronously', async () => {
+      const error = failure();
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockRejectedValue(error);
+      const { serverClient, stateStore } = setup({ stored: session({ connectionTokenSets: [entry('<dead>', -10)] }) });
+      stateStore.set.mockImplementation((() => {
+        throw new Error('sync store error');
+      }) as never);
+
+      await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toBe(error);
+    });
+
+    test('removes a cached entry that expired while the exchange ran', async () => {
+      // Five seconds left at the start, so it is not expired then; the exchange fails ten seconds later.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockImplementation(async () => {
+          vi.setSystemTime(Date.now() + 10_000);
+          throw failure();
+        });
+        const { serverClient, saved } = setup({
+          stored: session({ connectionTokenSets: [entry('<about_to_expire>', 5)] }),
+          tokenRefreshBuffer: 60,
+        });
+
+        await expect(serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' })).rejects.toThrow();
+
+        expect(saved()).not.toHaveProperty('connectionTokenSets');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe('the session changes while the exchange runs', () => {
+    const failure = () => new TokenForConnectionError("Failed to exchange token for connection 'google-oauth2'.");
+
+    /** Runs the exchange, and lets `during` write the session (another request) while it runs. */
+    const runWith = async (result: 'success' | 'failure', during: (set: (s: StateData | undefined) => void) => void) => {
+      const { serverClient, saved, stateStore } = setup({ stored: session({ connectionTokenSets: [entry('<dead>', -10)] }) });
+      vi.spyOn(AuthClient.prototype, 'getTokenForConnection').mockImplementation(async () => {
+        during((next) => stateStore.set('__a0_session', next as StateData));
+        if (result === 'failure') {
+          throw failure();
+        }
+        return exchanged();
+      });
+      const call = serverClient.getAccessTokenForConnection({ connection: 'google-oauth2' });
+      return { call, saved, stateStore };
+    };
+
+    test.each(['success', 'failure'] as const)('%s: a logout during the exchange is not undone', async (result) => {
+      const { call, saved } = await runWith(result, (set) => set(undefined));
+
+      if (result === 'success') {
+        await expect(call).resolves.toMatchObject({ accessToken: '<connection_token_new>' });
+      } else {
+        await expect(call).rejects.toThrow();
+      }
+      expect(saved()).toBeUndefined();
+    });
+
+    test.each(['success', 'failure'] as const)(
+      '%s: a refresh token rotated during the exchange is kept',
+      async (result) => {
+        const { call, saved } = await runWith(result, (set) =>
+          set(session({ refreshToken: '<rotated_refresh_token>', connectionTokenSets: [entry('<dead>', -10)] }))
+        );
+
+        if (result === 'success') {
+          await expect(call).resolves.toMatchObject({ accessToken: '<connection_token_new>' });
+        } else {
+          await expect(call).rejects.toThrowError("Failed to exchange token for connection 'google-oauth2'.");
+        }
+
+        expect(saved()!.refreshToken).toBe('<rotated_refresh_token>');
+        expect(saved()!.connectionTokenSets?.map((t) => t.accessToken) ?? []).toEqual(
+          result === 'success' ? ['<connection_token_new>'] : []
+        );
+      }
+    );
+
+    test('failure: a connection token renewed by another call during the exchange is not removed', async () => {
+      const { call, saved } = await runWith('failure', (set) =>
+        set(session({ connectionTokenSets: [entry('<renewed_elsewhere>', 3600)] }))
+      );
+
+      await expect(call).rejects.toThrow();
+
+      expect(saved()!.connectionTokenSets!.map((t) => t.accessToken)).toEqual(['<renewed_elsewhere>']);
+    });
+  });
+});
+
+
+
+describe('passkey.getToken - a login starts a fresh session', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const probe = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+
+  const passkeyTokenResponse = (claims: Record<string, unknown>) =>
+    new TokenResponse(
+      '<access_token_new>',
+      now() + 500,
+      '<id_token_new>',
+      '<refresh_token_new>',
+      '<scope>',
+      asIdTokenClaims({ iss: `https://${domain}/`, sub: 'user_123', iat: now(), exp: now() + 500, ...claims })
+    );
+
+  const existingSession = (user: Record<string, unknown>): StateData => ({
+    user: { iss: `https://${domain}/`, sub: 'user_123', ...user },
+    idToken: '<id_token_old>',
+    refreshToken: '<refresh_token_old>',
+    tokenSets: [
+      { audience: 'https://other-api', scope: 'openid', accessToken: '<other_access_token>', expiresAt: now() + 500 },
+    ],
+    domain,
+    internal: { sid: '<sid_old>', createdAt: 1000 },
+  });
+
+  const run = async (session: StateData, claims: Record<string, unknown>) => {
+    vi.spyOn(Object.getPrototypeOf(probe.passkey), 'getTokenByPasskey').mockResolvedValue(passkeyTokenResponse(claims));
+    const stateStore = {
+      get: vi.fn().mockResolvedValue(session),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+
+    await serverClient.passkey.getToken({ authSession: '<auth_session>', credential: {} as never });
+
+    return stateStore.set.mock.calls[0]![1] as StateData;
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test('a re-login of the same user takes user, sid and the start time from the new login, and keeps other token sets', async () => {
+    const before = now();
+    const saved = await run(existingSession({ name: 'Old Name' }), { sid: '<sid_new>', name: 'New Name' });
+
+    expect(saved.user).toEqual(expect.objectContaining({ sub: 'user_123', sid: '<sid_new>', name: 'New Name' }));
+    expect(saved.internal.sid).toBe('<sid_new>');
+    expect(saved.internal.createdAt).toBeGreaterThanOrEqual(before);
+    expect(saved.tokenSets.map((tokenSet) => tokenSet.audience)).toEqual(['default', 'https://other-api']);
+  });
+
+  test('a login into another organization replaces the existing session', async () => {
+    const saved = await run(existingSession({ org_id: 'org_old' }), { sid: '<sid_new>', org_id: 'org_new' });
+
+    expect(saved.user).toEqual(expect.objectContaining({ org_id: 'org_new' }));
+    expect(saved.refreshToken).toBe('<refresh_token_new>');
+    expect(saved.tokenSets.map((tokenSet) => tokenSet.audience)).toEqual(['default']);
+  });
+});
+
+describe('login methods - a login starts a fresh session', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const issuer = `https://${domain}/`;
+
+  const loginResponse = (claims: Record<string, unknown> = {}) =>
+    new TokenResponse(
+      '<access_token_new>',
+      now() + 500,
+      '<id_token_new>',
+      '<refresh_token_new>',
+      '<scope>',
+      asIdTokenClaims({ iss: issuer, sub: 'user_123', sid: '<sid_new>', name: 'New Name', iat: now(), exp: now() + 500, ...claims })
+    );
+
+  const existingSession = (): StateData => ({
+    user: { iss: issuer, sub: 'user_123', sid: '<sid_old>', name: 'Old Name', org_id: 'org_old' },
+    idToken: '<id_token_old>',
+    refreshToken: '<refresh_token_old>',
+    tokenSets: [
+      { audience: 'https://other-api', scope: 'openid', accessToken: '<other_access_token>', expiresAt: now() + 500 },
+    ],
+    domain,
+    internal: { sid: '<sid_old>', createdAt: 1000 },
+  });
+
+  // Every login method, with the method of the AuthClient that it gets its tokens from.
+  const loginMethods: {
+    name: string;
+    authClientMethod: string;
+    login: (serverClient: ServerClient) => Promise<unknown>;
+    transaction?: Record<string, unknown>;
+  }[] = [
+    {
+      name: 'loginBackchannel',
+      authClientMethod: 'backchannelAuthentication',
+      login: (c) => c.loginBackchannel({ loginHint: { sub: 'user_123' }, bindingMessage: '<binding_message>' }),
+    },
+    {
+      name: 'completePasswordless (email)',
+      authClientMethod: 'getTokenByPasswordlessEmail',
+      login: (c) => c.completePasswordless({ connection: 'email', email: 'user@example.com', verificationCode: '123456' }),
+    },
+    {
+      name: 'completePasswordless (sms)',
+      authClientMethod: 'getTokenByPasswordlessSms',
+      login: (c) => c.completePasswordless({ connection: 'sms', phoneNumber: '+14155550100', verificationCode: '123456' }),
+    },
+    {
+      name: 'completePasswordlessMagicLink',
+      authClientMethod: 'getTokenByMagicLinkCode',
+      login: (c) => c.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=s1`)),
+      transaction: { state: 's1', domain },
+    },
+    {
+      name: 'loginWithCustomTokenExchange',
+      authClientMethod: 'exchangeToken',
+      login: (c) => c.loginWithCustomTokenExchange({ subjectToken: 'external-token', subjectTokenType: 'urn:acme:legacy-token' }),
+    },
+  ];
+
+  const run = async (
+    { authClientMethod, login, transaction }: (typeof loginMethods)[number],
+    claims: Record<string, unknown>
+  ) => {
+    vi.spyOn(AuthClient.prototype as unknown as Record<string, (...args: unknown[]) => unknown>, authClientMethod).mockResolvedValue(
+      loginResponse(claims)
+    );
+    const stateStore = {
+      get: vi.fn().mockResolvedValue(existingSession()),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn().mockResolvedValue(transaction), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+
+    await login(serverClient);
+
+    return stateStore.set.mock.calls[0]![1] as StateData;
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test.each(loginMethods)(
+    '$name: a re-login of the same user takes user, sid and the start time from the new login, and keeps other token sets',
+    async (method) => {
+      const before = now();
+      const saved = await run(method, { org_id: 'org_old' });
+
+      expect(saved.user).toEqual(expect.objectContaining({ sub: 'user_123', sid: '<sid_new>', name: 'New Name' }));
+      expect(saved.internal.sid).toBe('<sid_new>');
+      expect(saved.internal.createdAt).toBeGreaterThanOrEqual(before);
+      expect(saved.tokenSets.map((tokenSet) => tokenSet.audience)).toContain('https://other-api');
+    }
+  );
+
+  test.each(loginMethods)('$name: a login into another organization replaces the existing session', async (method) => {
+    const saved = await run(method, { org_id: 'org_new' });
+
+    expect(saved.user).toEqual(expect.objectContaining({ org_id: 'org_new', sid: '<sid_new>' }));
+    expect(saved.refreshToken).toBe('<refresh_token_new>');
+    expect(saved.tokenSets.map((tokenSet) => tokenSet.audience)).not.toContain('https://other-api');
+  });
+});
+
 describe('allowInsecureRequests and keepDomainPath', () => {
   const secret = '<secret>';
 
@@ -15533,6 +16944,1371 @@ describe('getAccessTokenForConnection - account key', () => {
   });
 });
 
+describe('getAccessToken - requested scope', () => {
+  const configuredScope = 'openid profile offline_access read:orders';
+  const now = () => Math.floor(Date.now() / 1000);
+
+  // A state store whose `set` is seen by the next `get`, as a real store's is.
+  const createStateStore = (initial: StateData) => {
+    let current: StateData | undefined = initial;
+    return {
+      get: vi.fn(async () => current),
+      set: vi.fn(async (_identifier: string, stateData: StateData) => {
+        current = stateData;
+      }),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+      current: () => current,
+    };
+  };
+
+  const createClient = (stateStore: ReturnType<typeof createStateStore>, { scope = configuredScope as string | undefined } = {}) =>
+    new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      authorizationParams: { scope },
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+
+  const session = (tokenSet: Partial<TokenSet>, { refreshToken = '<refresh_token>' as string | undefined } = {}): StateData => ({
+    user: { sub: '<sub>' },
+    idToken: '<id_token>',
+    refreshToken,
+    tokenSets: [
+      {
+        audience: 'default',
+        accessToken: '<access_token>',
+        scope: 'openid profile read:orders',
+        expiresAt: now() + 3600,
+        ...tokenSet,
+      },
+    ],
+    internal: { sid: '<sid>', createdAt: now() },
+  });
+
+  const refreshResponse = (scope: string) =>
+    ({ accessToken: '<new_access_token>', expiresAt: now() + 3600, scope }) as TokenResponse;
+
+  test('serves a token Auth0 granted without a requested scope, with no refresh token, and returns the granted scope only', async () => {
+    const stateStore = createStateStore(session({ requestedScope: configuredScope }, { refreshToken: '' }));
+    const serverClient = createClient(stateStore);
+
+    const tokenSet = await serverClient.getAccessToken();
+
+    expect(tokenSet).toEqual({
+      audience: 'default',
+      accessToken: '<access_token>',
+      scope: 'openid profile read:orders',
+      expiresAt: expect.any(Number),
+    });
+  });
+
+  test('a token saved before requested scopes existed is matched on its granted scope', async () => {
+    const stateStore = createStateStore(session({}, { refreshToken: '' }));
+    const serverClient = createClient(stateStore);
+
+    await expect(serverClient.getAccessToken()).rejects.toThrowError(
+      'No access token found and a refresh token was not provided. The user needs to re-authenticate.'
+    );
+  });
+
+  test('sends the call scope merged with the configured scope, and serves the saved token for the same ask', async () => {
+    const stateStore = createStateStore(session({ requestedScope: configuredScope }));
+    const serverClient = createClient(stateStore);
+    const spy = vi
+      .spyOn(serverClient.authClient, 'getTokenByRefreshToken')
+      .mockResolvedValue(refreshResponse('openid profile read:orders write:orders'));
+
+    await serverClient.getAccessToken({ scope: 'write:orders' });
+    await serverClient.getAccessToken({ scope: 'write:orders' });
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith(
+      { refreshToken: '<refresh_token>', scope: 'openid profile offline_access read:orders write:orders' },
+      undefined
+    );
+    expect(stateStore.current()!.tokenSets).toEqual([
+      expect.objectContaining({ accessToken: '<access_token>', requestedScope: configuredScope }),
+      expect.objectContaining({
+        accessToken: '<new_access_token>',
+        scope: 'openid profile read:orders write:orders',
+        requestedScope: 'openid profile offline_access read:orders write:orders',
+      }),
+    ]);
+  });
+
+  test('a later ask covered by the saved requested scope does not refresh again', async () => {
+    const stateStore = createStateStore(session({ requestedScope: configuredScope }));
+    const serverClient = createClient(stateStore);
+    const spy = vi
+      .spyOn(serverClient.authClient, 'getTokenByRefreshToken')
+      .mockResolvedValue(refreshResponse('openid profile read:orders write:orders'));
+
+    await serverClient.getAccessToken({ scope: 'write:orders' });
+    await serverClient.getAccessToken({ scope: 'read:orders write:orders' });
+
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  test('mergeScopes: false asks for and sends the call scope alone', async () => {
+    const stateStore = createStateStore(session({ requestedScope: configuredScope }));
+    const serverClient = createClient(stateStore);
+    const spy = vi
+      .spyOn(serverClient.authClient, 'getTokenByRefreshToken')
+      .mockResolvedValue(refreshResponse('write:orders'));
+
+    await serverClient.getAccessToken({ scope: 'write:orders', mergeScopes: false });
+
+    expect(spy).toHaveBeenCalledWith({ refreshToken: '<refresh_token>', scope: 'write:orders' }, undefined);
+    expect(stateStore.current()!.tokenSets[1]).not.toHaveProperty('requestedScope');
+  });
+
+  test('without a configured scope, sends the call scope alone', async () => {
+    const stateStore = createStateStore(session({}));
+    const serverClient = createClient(stateStore, { scope: '' });
+    const spy = vi
+      .spyOn(serverClient.authClient, 'getTokenByRefreshToken')
+      .mockResolvedValue(refreshResponse('write:orders'));
+
+    await serverClient.getAccessToken({ scope: 'write:orders' });
+
+    expect(spy).toHaveBeenCalledWith({ refreshToken: '<refresh_token>', scope: 'write:orders' }, undefined);
+  });
+
+  test('a refresh of an expired token keeps it in place, keyed on the requested scope', async () => {
+    const stateStore = createStateStore(session({ requestedScope: configuredScope, expiresAt: now() - 10 }));
+    const serverClient = createClient(stateStore);
+    const spy = vi
+      .spyOn(serverClient.authClient, 'getTokenByRefreshToken')
+      .mockResolvedValue(refreshResponse('openid profile read:orders'));
+
+    await serverClient.getAccessToken();
+    const tokenSet = await serverClient.getAccessToken();
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith({ refreshToken: '<refresh_token>' }, undefined);
+    expect(tokenSet.accessToken).toBe('<new_access_token>');
+    expect(stateStore.current()!.tokenSets).toEqual([
+      expect.objectContaining({ accessToken: '<new_access_token>', requestedScope: configuredScope }),
+    ]);
+  });
+
+  test('fullResponse still bypasses a cached token', async () => {
+    const stateStore = createStateStore(session({ requestedScope: configuredScope }));
+    const serverClient = createClient(stateStore);
+    const spy = vi.spyOn(serverClient.authClient, 'getTokenByRefreshToken');
+
+    await serverClient.getAccessToken({ fullResponse: true });
+
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ fullResponse: true }), undefined);
+  });
+});
+
+describe('login - requested scope', () => {
+  test('startInteractiveLogin saves the scope it sends in the transaction', async () => {
+    const transactionStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      authorizationParams: { redirect_uri: '/test_redirect_uri', scope: 'profile read:orders' },
+      transactionStore,
+      stateStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() },
+    });
+
+    await serverClient.startInteractiveLogin();
+
+    expect(transactionStore.set).toHaveBeenCalledWith(
+      '__a0_tx',
+      expect.objectContaining({ scope: 'openid profile read:orders' }),
+      false,
+      undefined
+    );
+  });
+
+  test('completeInteractiveLogin saves the transaction scope with the token', async () => {
+    const stateStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: {
+        get: vi.fn().mockResolvedValue({ scope: 'openid profile offline_access read:orders' }),
+        set: vi.fn(),
+        delete: vi.fn(),
+      },
+      stateStore,
+    });
+
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+
+    expect(stateStore.set.mock.calls[0]![1].tokenSets).toEqual([
+      expect.objectContaining({ scope: '<scope>', requestedScope: 'openid profile offline_access read:orders' }),
+    ]);
+  });
+
+  test('completeInteractiveLogin of a transaction saved without a scope saves the token without one', async () => {
+    const stateStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn().mockResolvedValue({}), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+
+    await serverClient.completeInteractiveLogin(new URL(`https://${domain}?code=123`));
+
+    expect(stateStore.set.mock.calls[0]![1].tokenSets[0]).not.toHaveProperty('requestedScope');
+  });
+});
+
+describe('completeInteractiveLogin - anonymousSessionLinked', () => {
+  const anonymousSessionIdentifier = '__a0_anon';
+  const loginOptions = { authorizationParams: { redirect_uri: `https://${domain}/callback` } };
+  const callbackUrl = () => new URL(`https://${domain}?code=123`);
+  const sha256Hex = (value: string) => createHash('sha256').update(value).digest('hex');
+
+  const seedAnonymousSession = (
+    store: AnonymousStore,
+    sessionToken = '<anon_session_token>',
+    identifier = anonymousSessionIdentifier
+  ) =>
+    store.set(identifier, {
+      sessionToken,
+      sub: 'anon@2f1c1b7e',
+      createdAt: Math.floor(Date.now() / 1000),
+      tokenSets: [],
+      domain,
+    });
+
+  const mockTicket = () =>
+    server.use(
+      http.post(`https://${domain}/anonymous/token`, () =>
+        HttpResponse.json({ anon_transfer_token: 'test-ticket-jwe', token_type: 'N_A', expires_in: 30 })
+      )
+    );
+
+  const setup = (
+    options: { anonymousStore?: AnonymousStore; enterpriseConnect?: true; anonymousSessionIdentifier?: string } = {}
+  ) => {
+    const transactionStore = new DefaultTransactionStore({ secret: '<secret>' });
+    const transactionStoreSet = vi.spyOn(transactionStore, 'set');
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore,
+      ...(options.enterpriseConnect
+        ? { enterpriseConnect: true }
+        : { stateStore: new DefaultStateStore({ secret: '<secret>' }) }),
+      ...(options.anonymousStore && { anonymousStore: options.anonymousStore }),
+      ...(options.anonymousSessionIdentifier && { anonymousSessionIdentifier: options.anonymousSessionIdentifier }),
+    });
+    return { serverClient, savedTransaction: () => transactionStoreSet.mock.calls[0]![1] };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test('startInteractiveLogin stores the digest of the anonymous session token, never the token', async () => {
+    mockTicket();
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const { serverClient, savedTransaction } = setup({ anonymousStore });
+
+    const url = await serverClient.startInteractiveLogin(loginOptions);
+
+    expect(url.searchParams.get('anon_transfer_token')).toBe('test-ticket-jwe');
+    expect(savedTransaction().anonymousSessionRef).toBe(sha256Hex('<anon_session_token>'));
+    expect(JSON.stringify(savedTransaction())).not.toContain('<anon_session_token>');
+  });
+
+  test.each([
+    ['there is no anonymous session', false, 200],
+    ['minting the ticket fails', true, 500],
+  ])('startInteractiveLogin stores no digest when %s', async (_, seeded, mintStatus) => {
+    server.use(
+      http.post(`https://${domain}/anonymous/token`, () =>
+        mintStatus === 200
+          ? HttpResponse.json({ anon_transfer_token: 'test-ticket-jwe', token_type: 'N_A', expires_in: 30 })
+          : HttpResponse.json({ error: 'server_error', error_description: 'oops' }, { status: mintStatus })
+      )
+    );
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    if (seeded) {
+      await seedAnonymousSession(anonymousStore);
+    }
+    const { serverClient, savedTransaction } = setup({ anonymousStore });
+
+    const url = await serverClient.startInteractiveLogin(loginOptions);
+
+    expect(url.searchParams.has('anon_transfer_token')).toBe(false);
+    expect(savedTransaction()).not.toHaveProperty('anonymousSessionRef');
+  });
+
+  test('startInteractiveLogin sends no ticket when computing the digest fails, and the login goes on', async () => {
+    mockTicket();
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const { serverClient, savedTransaction } = setup({ anonymousStore });
+    // The digest of the session token is the first digest of the call; PKCE computes its own afterwards.
+    vi.spyOn(crypto.subtle, 'digest').mockRejectedValueOnce(new Error('digest failed'));
+
+    const url = await serverClient.startInteractiveLogin(loginOptions);
+
+    expect(url.searchParams.has('anon_transfer_token')).toBe(false);
+    expect(url.searchParams.has('code_challenge')).toBe(true);
+    expect(savedTransaction()).not.toHaveProperty('anonymousSessionRef');
+  });
+
+  test('is true in the hook context and in the result when the anonymous session is the same one', async () => {
+    mockTicket();
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const { serverClient } = setup({ anonymousStore });
+    let anonymousSubInHook: string | undefined;
+    const beforeSessionSaved = vi.fn(async (stateData: StateData) => {
+      // The anonymous session is still there while the hook runs; it is cleared after the save.
+      anonymousSubInHook = (await serverClient.anonymous.getSession())?.sub;
+      return stateData;
+    });
+
+    await serverClient.startInteractiveLogin(loginOptions);
+    const result = await serverClient.completeInteractiveLogin(callbackUrl(), undefined, undefined, {
+      beforeSessionSaved,
+    });
+
+    expect(beforeSessionSaved).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ anonymousSessionLinked: true })
+    );
+    expect(anonymousSubInHook).toBe('anon@2f1c1b7e');
+    expect(result.anonymousSessionLinked).toBe(true);
+    expect(await anonymousStore.get(anonymousSessionIdentifier)).toBeUndefined();
+  });
+
+  test('reads the anonymous session under a custom anonymousSessionIdentifier', async () => {
+    mockTicket();
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    // Only the custom identifier holds a session: a check that reads the default one finds nothing and reports false.
+    await seedAnonymousSession(anonymousStore, '<anon_session_token>', 'custom_anon');
+    const { serverClient } = setup({ anonymousStore, anonymousSessionIdentifier: 'custom_anon' });
+
+    await serverClient.startInteractiveLogin(loginOptions);
+    const result = await serverClient.completeInteractiveLogin(callbackUrl());
+
+    expect(result.anonymousSessionLinked).toBe(true);
+    expect(await anonymousStore.get('custom_anon')).toBeUndefined();
+  });
+
+  test.each([
+    [
+      'a different one',
+      async (store: AnonymousStore) => {
+        await seedAnonymousSession(store, '<other_anon_session_token>');
+      },
+    ],
+    [
+      'missing',
+      async (store: AnonymousStore) => {
+        await store.delete(anonymousSessionIdentifier);
+      },
+    ],
+    [
+      'unreadable',
+      async (store: AnonymousStore) => {
+        vi.spyOn(store, 'get').mockRejectedValue(new Error('anonymous store is down'));
+      },
+    ],
+  ])('is false when the anonymous session at the callback is %s, and the login succeeds', async (_, change) => {
+    mockTicket();
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const { serverClient } = setup({ anonymousStore });
+    const beforeSessionSaved = vi.fn((stateData: StateData) => stateData);
+
+    await serverClient.startInteractiveLogin(loginOptions);
+    await change(anonymousStore);
+    const result = await serverClient.completeInteractiveLogin(callbackUrl(), undefined, undefined, {
+      beforeSessionSaved,
+    });
+
+    expect(beforeSessionSaved).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ anonymousSessionLinked: false })
+    );
+    expect(result.anonymousSessionLinked).toBe(false);
+    expect(await serverClient.getUser()).toBeDefined();
+  });
+
+  test('is false when no ticket was sent at login, even if an anonymous session exists at the callback', async () => {
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    const { serverClient } = setup({ anonymousStore });
+
+    await serverClient.startInteractiveLogin(loginOptions);
+    await seedAnonymousSession(anonymousStore);
+    const result = await serverClient.completeInteractiveLogin(callbackUrl());
+
+    expect(result.anonymousSessionLinked).toBe(false);
+  });
+
+  test('is undefined when no anonymousStore is configured', async () => {
+    const { serverClient } = setup();
+    let hookContext: { anonymousSessionLinked?: boolean } | undefined;
+
+    await serverClient.startInteractiveLogin(loginOptions);
+    const result = await serverClient.completeInteractiveLogin(callbackUrl(), undefined, undefined, {
+      beforeSessionSaved: (stateData, context) => {
+        hookContext = context;
+        return stateData;
+      },
+    });
+
+    expect(hookContext).toBeDefined();
+    expect(hookContext!.anonymousSessionLinked).toBeUndefined();
+    expect(result.anonymousSessionLinked).toBeUndefined();
+  });
+
+  test('is in the result in Enterprise Connect mode', async () => {
+    mockTicket();
+    const anonymousStore = new DefaultAnonymousStore({ secret: '<secret>' });
+    await seedAnonymousSession(anonymousStore);
+    const { serverClient } = setup({ anonymousStore, enterpriseConnect: true });
+
+    await serverClient.startInteractiveLogin(loginOptions);
+    const result = await serverClient.completeInteractiveLogin(callbackUrl());
+
+    expect(result.anonymousSessionLinked).toBe(true);
+  });
+});
+
+describe('completeInteractiveLogin - beforeSessionSaved', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const authorizationDetails = [{ type: 'payment_initiation' }];
+
+  const loginTokenResponse = (claims: Record<string, unknown> = {}) =>
+    new TokenResponse(
+      accessToken,
+      now() + 500,
+      '<id_token_new>',
+      '<refresh_token_new>',
+      '<scope>',
+      asIdTokenClaims({ iss: `https://${domain}/`, sub: 'user_123', iat: now(), exp: now() + 500, ...claims }),
+      authorizationDetails
+    );
+
+  const setup = (
+    options: { existingSession?: StateData; transaction?: Record<string, unknown>; enterpriseConnect?: true } = {}
+  ) => {
+    const stateStore = {
+      get: vi.fn().mockResolvedValue(options.existingSession),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const transactionStore = {
+      get: vi.fn().mockResolvedValue({ codeVerifier: '<code_verifier>', domain, ...options.transaction }),
+      set: vi.fn(),
+      delete: vi.fn(),
+    };
+    const anonymousStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const serverClient = options.enterpriseConnect
+      ? new ServerClient({
+          domain,
+          clientId: '<client_id>',
+          clientSecret: '<client_secret>',
+          enterpriseConnect: true,
+          transactionStore,
+        })
+      : new ServerClient({
+          domain,
+          clientId: '<client_id>',
+          clientSecret: '<client_secret>',
+          transactionStore,
+          stateStore,
+          anonymousStore,
+        });
+    return { serverClient, stateStore, transactionStore, anonymousStore };
+  };
+
+  const callbackUrl = () => new URL(`https://${domain}?code=123`);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test('beforeSessionSaved receives the built session and the context', async () => {
+    vi.spyOn(AuthClient.prototype, 'getTokenByCode').mockResolvedValue(loginTokenResponse({ sid: '<sid>' }));
+    const { serverClient } = setup({ transaction: { appState: { returnTo: '/home' } } });
+    const beforeSessionSaved = vi.fn((stateData: StateData) => stateData);
+
+    await serverClient.completeInteractiveLogin(callbackUrl(), undefined, undefined, { beforeSessionSaved });
+
+    expect(beforeSessionSaved).toHaveBeenCalledOnce();
+    expect(beforeSessionSaved).toHaveBeenCalledWith(
+      expect.objectContaining({
+        idToken: '<id_token_new>',
+        domain,
+        user: expect.objectContaining({ sub: 'user_123' }),
+        internal: expect.objectContaining({ sid: '<sid>' }),
+      }),
+      {
+        appState: { returnTo: '/home' },
+        idTokenClaims: expect.objectContaining({ sub: 'user_123', sid: '<sid>' }),
+        authorizationDetails,
+        // An anonymousStore is configured, and no transfer ticket was sent for this transaction.
+        anonymousSessionLinked: false,
+      }
+    );
+  });
+
+  test('the state returned by beforeSessionSaved is saved exactly as returned', async () => {
+    vi.spyOn(AuthClient.prototype, 'getTokenByCode').mockResolvedValue(loginTokenResponse());
+    const { serverClient, stateStore, anonymousStore } = setup();
+    const replaced = { custom: 'value' } as unknown as StateData;
+
+    await serverClient.completeInteractiveLogin(callbackUrl(), undefined, undefined, {
+      beforeSessionSaved: async () => replaced,
+    });
+
+    expect(stateStore.set).toHaveBeenCalledWith('__a0_session', replaced, true, undefined);
+    expect(stateStore.set.mock.calls[0]![1]).toBe(replaced);
+    expect(anonymousStore.delete).toHaveBeenCalled();
+  });
+
+  test('a throwing beforeSessionSaved saves nothing, keeps the anonymous session and rethrows the same error', async () => {
+    vi.spyOn(AuthClient.prototype, 'getTokenByCode').mockResolvedValue(loginTokenResponse());
+    const { serverClient, stateStore, transactionStore, anonymousStore } = setup();
+    const error = new Error('rejected by app');
+
+    await expect(
+      serverClient.completeInteractiveLogin(callbackUrl(), undefined, undefined, {
+        beforeSessionSaved: () => {
+          throw error;
+        },
+      })
+    ).rejects.toBe(error);
+
+    expect(stateStore.set).not.toHaveBeenCalled();
+    expect(anonymousStore.delete).not.toHaveBeenCalled();
+    // The spent transaction stays deleted.
+    expect(transactionStore.delete).toHaveBeenCalled();
+  });
+
+  test('beforeSessionSaved is not called in Enterprise Connect mode', async () => {
+    vi.spyOn(AuthClient.prototype, 'getTokenByCode').mockResolvedValue(loginTokenResponse());
+    const { serverClient } = setup({ enterpriseConnect: true });
+    const beforeSessionSaved = vi.fn();
+
+    await serverClient.completeInteractiveLogin(callbackUrl(), undefined, undefined, { beforeSessionSaved });
+
+    expect(beforeSessionSaved).not.toHaveBeenCalled();
+  });
+
+  test('beforeSessionSaved is not called for a born-expired session', async () => {
+    const iat = now();
+    vi.spyOn(AuthClient.prototype, 'getTokenByCode').mockResolvedValue(
+      loginTokenResponse({ iat, session_expiry: iat })
+    );
+    const { serverClient, stateStore } = setup();
+    const beforeSessionSaved = vi.fn();
+
+    await expect(
+      serverClient.completeInteractiveLogin(callbackUrl(), undefined, undefined, { beforeSessionSaved })
+    ).rejects.toBeInstanceOf(SessionExpiredError);
+
+    expect(beforeSessionSaved).not.toHaveBeenCalled();
+    expect(stateStore.set).not.toHaveBeenCalled();
+  });
+});
+
+describe('beforeSessionSaved on the logins without a redirect callback', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const authorizationDetails = [{ type: 'payment_initiation' }];
+
+  const loginTokenResponse = (claims: Record<string, unknown> = {}) =>
+    new TokenResponse(
+      accessToken,
+      now() + 500,
+      '<id_token_new>',
+      '<refresh_token_new>',
+      '<scope>',
+      asIdTokenClaims({ iss: `https://${domain}/`, sub: 'user_123', iat: now(), exp: now() + 500, ...claims }),
+      authorizationDetails
+    );
+
+  // The sub-clients of AuthClient are created per AuthClient, so spy on their prototypes.
+  const probe = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+
+  type LoginOptions = Parameters<ServerClient['completePasswordless']>[3];
+
+  const logins: {
+    name: string;
+    clearsAnonymousSession: boolean;
+    mock: (response: TokenResponse) => void;
+    run: (serverClient: ServerClient, loginOptions?: LoginOptions) => Promise<unknown>;
+  }[] = [
+    {
+      name: 'completePasswordless',
+      clearsAnonymousSession: true,
+      mock: (response) => vi.spyOn(AuthClient.prototype, 'getTokenByPasswordlessEmail').mockResolvedValue(response),
+      run: (serverClient, loginOptions) =>
+        serverClient.completePasswordless(
+          { connection: 'email', email: 'user@example.com', verificationCode: '123456' },
+          undefined,
+          undefined,
+          loginOptions
+        ),
+    },
+    {
+      name: 'completePasswordlessMagicLink',
+      clearsAnonymousSession: true,
+      mock: (response) => vi.spyOn(AuthClient.prototype, 'getTokenByMagicLinkCode').mockResolvedValue(response),
+      run: (serverClient, loginOptions) =>
+        serverClient.completePasswordlessMagicLink(
+          new URL(`https://${domain}/cb?code=123&state=s1`),
+          undefined,
+          undefined,
+          loginOptions
+        ),
+    },
+    {
+      name: 'passkey.getToken',
+      clearsAnonymousSession: true,
+      mock: (response) =>
+        vi.spyOn(Object.getPrototypeOf(probe.passkey), 'getTokenByPasskey').mockResolvedValue(response),
+      run: (serverClient, loginOptions) =>
+        serverClient.passkey.getToken(
+          { authSession: '<auth_session>', credential: {} as never },
+          undefined,
+          undefined,
+          loginOptions
+        ),
+    },
+    {
+      name: 'completePasswordlessDbConnection',
+      clearsAnonymousSession: true,
+      mock: (response) =>
+        vi.spyOn(Object.getPrototypeOf(probe.passwordless), 'getTokenByPasswordlessDbConnection').mockResolvedValue(response),
+      run: (serverClient, loginOptions) =>
+        serverClient.completePasswordlessDbConnection(
+          { authSession: '<auth_session>', otp: '123456' } as never,
+          undefined,
+          undefined,
+          loginOptions
+        ),
+    },
+    {
+      name: 'loginBackchannel',
+      clearsAnonymousSession: true,
+      mock: (response) => vi.spyOn(AuthClient.prototype, 'backchannelAuthentication').mockResolvedValue(response),
+      run: (serverClient, loginOptions) =>
+        serverClient.loginBackchannel(
+          { loginHint: { sub: 'user_123' }, bindingMessage: '<binding_message>' },
+          undefined,
+          undefined,
+          loginOptions
+        ),
+    },
+    {
+      name: 'loginWithCustomTokenExchange',
+      clearsAnonymousSession: true,
+      mock: (response) => vi.spyOn(AuthClient.prototype, 'exchangeToken').mockResolvedValue(response),
+      run: (serverClient, loginOptions) =>
+        serverClient.loginWithCustomTokenExchange(
+          { subjectToken: '<subject_token>', subjectTokenType: 'urn:acme:legacy-token' },
+          undefined,
+          undefined,
+          loginOptions
+        ),
+    },
+    {
+      name: 'mfa.verify',
+      clearsAnonymousSession: true,
+      mock: (response) => vi.spyOn(Object.getPrototypeOf(probe.mfa), 'verify').mockResolvedValue(response),
+      run: (serverClient, loginOptions) =>
+        serverClient.mfa.verify(
+          { mfaToken: '<mfa_token>', factorType: 'otp', otp: '123456' },
+          undefined,
+          undefined,
+          loginOptions
+        ),
+    },
+  ];
+
+  const setup = (existingSession?: StateData) => {
+    const stateStore = {
+      get: vi.fn().mockResolvedValue(existingSession),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const transactionStore = {
+      get: vi.fn().mockResolvedValue({ state: 's1', domain }),
+      set: vi.fn(),
+      delete: vi.fn(),
+    };
+    const anonymousStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore,
+      stateStore,
+      anonymousStore,
+    });
+    return { serverClient, stateStore, transactionStore, anonymousStore };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe.each(logins)('$name', (login) => {
+    test('receives the built session and the context', async () => {
+      login.mock(loginTokenResponse({ sid: '<sid>' }));
+      const { serverClient } = setup();
+      const beforeSessionSaved = vi.fn((stateData: StateData) => stateData);
+
+      await login.run(serverClient, { beforeSessionSaved });
+
+      expect(beforeSessionSaved).toHaveBeenCalledOnce();
+      expect(beforeSessionSaved).toHaveBeenCalledWith(
+        expect.objectContaining({
+          idToken: '<id_token_new>',
+          domain,
+          user: expect.objectContaining({ sub: 'user_123' }),
+          internal: expect.objectContaining({ sid: '<sid>' }),
+        }),
+        {
+          idTokenClaims: expect.objectContaining({ sub: 'user_123', sid: '<sid>' }),
+          authorizationDetails,
+        }
+      );
+    });
+
+    test('the state it returns is saved exactly as returned', async () => {
+      login.mock(loginTokenResponse());
+      const { serverClient, stateStore, anonymousStore } = setup();
+      const replaced = { custom: 'value' } as unknown as StateData;
+
+      await login.run(serverClient, { beforeSessionSaved: async () => replaced });
+
+      expect(stateStore.set).toHaveBeenCalledOnce();
+      expect(stateStore.set.mock.calls[0]![1]).toBe(replaced);
+      expect(anonymousStore.delete).toHaveBeenCalledTimes(login.clearsAnonymousSession ? 1 : 0);
+    });
+
+    test('when it throws, nothing is saved, the anonymous session is kept and the same error is rethrown', async () => {
+      login.mock(loginTokenResponse());
+      const { serverClient, stateStore, anonymousStore } = setup();
+      const error = new Error('rejected by app');
+
+      await expect(
+        login.run(serverClient, {
+          beforeSessionSaved: () => {
+            throw error;
+          },
+        })
+      ).rejects.toBe(error);
+
+      expect(stateStore.set).not.toHaveBeenCalled();
+      expect(anonymousStore.delete).not.toHaveBeenCalled();
+    });
+
+    test('without a hook, the built session is saved', async () => {
+      login.mock(loginTokenResponse());
+      const { serverClient, stateStore } = setup();
+
+      await login.run(serverClient);
+
+      expect(stateStore.set).toHaveBeenCalledWith(
+        '__a0_session',
+        expect.objectContaining({ idToken: '<id_token_new>', user: expect.objectContaining({ sub: 'user_123' }) }),
+        true,
+        undefined
+      );
+    });
+  });
+
+  test('completePasswordlessMagicLink has already deleted the spent transaction when the hook throws', async () => {
+    vi.spyOn(AuthClient.prototype, 'getTokenByMagicLinkCode').mockResolvedValue(loginTokenResponse());
+    const { serverClient, transactionStore } = setup();
+
+    await expect(
+      serverClient.completePasswordlessMagicLink(
+        new URL(`https://${domain}/cb?code=123&state=s1`),
+        undefined,
+        undefined,
+        {
+          beforeSessionSaved: () => {
+            throw new Error('rejected by app');
+          },
+        }
+      )
+    ).rejects.toThrow('rejected by app');
+
+    // Its code is spent, so it is deleted before the session is built, as in completeInteractiveLogin.
+    expect(transactionStore.delete).toHaveBeenCalledTimes(1);
+  });
+
+  test('mfa.verify does not call the hook for a born-expired session', async () => {
+    const iat = now();
+    vi.spyOn(Object.getPrototypeOf(probe.mfa), 'verify').mockResolvedValue(
+      loginTokenResponse({ iat, session_expiry: iat })
+    );
+    const { serverClient, stateStore } = setup();
+    const beforeSessionSaved = vi.fn();
+
+    await expect(
+      serverClient.mfa.verify({ mfaToken: '<mfa_token>', factorType: 'otp', otp: '123456' }, undefined, undefined, {
+        beforeSessionSaved,
+      })
+    ).rejects.toThrow(SessionExpiredError);
+
+    expect(beforeSessionSaved).not.toHaveBeenCalled();
+    expect(stateStore.set).not.toHaveBeenCalled();
+  });
+});
+describe('getAccessToken - beforeSessionSaved', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+
+  const audience = 'https://api.example.com';
+
+  const refreshResponse = (
+    options: { scope?: string; tokenType?: string; idToken?: boolean; refreshToken?: string } = {}
+  ) => {
+    const response = new TokenResponse(
+      '<access_token_refreshed>',
+      now() + 3600,
+      options.idToken === false ? undefined : '<id_token_refreshed>',
+      options.refreshToken,
+      options.scope ?? 'read:data',
+      options.idToken === false
+        ? undefined
+        : asIdTokenClaims({ iss: `https://${domain}/`, sub: 'user_123', iat: now(), exp: now() + 3600, name: 'New' })
+    );
+    response.tokenType = options.tokenType ?? 'bearer';
+    return response;
+  };
+
+  const session = (tokenSets: StateData['tokenSets'] = []): StateData => ({
+    user: { sub: 'user_123', iss: `https://${domain}/`, name: 'Old' },
+    idToken: '<id_token>',
+    refreshToken: '<refresh_token>',
+    tokenSets,
+    domain,
+    internal: { sid: '<sid>', createdAt: now() },
+  });
+
+  const cachedTokenSet = (expiresIn: number, overrides: Partial<StateData['tokenSets'][number]> = {}) => ({
+    audience,
+    accessToken: '<access_token_cached>',
+    scope: 'read:data',
+    expiresAt: now() + expiresIn,
+    ...overrides,
+  });
+
+  /** A state store whose `get` returns whatever was last `set`, so consecutive calls see the update. */
+
+  const setup = (
+    options: {
+      stored?: StateData;
+      tokenRefreshBuffer?: number;
+      authorizationParams?: { audience: string; scope: string };
+    } = {}
+  ) => {
+    let current = options.stored;
+    const stateStore = {
+      get: vi.fn(async () => current),
+      set: vi.fn(async (_identifier: string, stateData: StateData) => {
+        current = stateData;
+      }),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+      ...(options.authorizationParams && { authorizationParams: options.authorizationParams }),
+      ...(options.tokenRefreshBuffer !== undefined && { tokenRefreshBuffer: options.tokenRefreshBuffer }),
+    });
+    return { serverClient, stateStore, saved: () => current };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('beforeSessionSaved', () => {
+    test('is not called when a cached token is served', async () => {
+      const beforeSessionSaved = vi.fn();
+      const { serverClient } = setup({ stored: session([cachedTokenSet(3600)]) });
+
+      await serverClient.getAccessToken({ audience, scope: 'read:data' }, {}, undefined, { beforeSessionSaved });
+
+      expect(beforeSessionSaved).not.toHaveBeenCalled();
+    });
+
+    test('on a refresh, is called once with the merged state and the new claims, and its result is saved', async () => {
+      vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(
+        refreshResponse({ refreshToken: '<refresh_token_rotated>' })
+      );
+      const { serverClient, stateStore } = setup({ stored: session([cachedTokenSet(-10)]) });
+      const replaced = { custom: 'value' } as unknown as StateData;
+      const beforeSessionSaved = vi.fn(async () => replaced);
+
+      const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data' }, {}, undefined, {
+        beforeSessionSaved,
+      });
+
+      expect(beforeSessionSaved).toHaveBeenCalledOnce();
+      expect(beforeSessionSaved).toHaveBeenCalledWith(
+        expect.objectContaining({
+          idToken: '<id_token_refreshed>',
+          refreshToken: '<refresh_token_rotated>',
+          // The refresh of the token set of the login already follows the new claims; the hook can still change them.
+          user: expect.objectContaining({ name: 'New' }),
+          tokenSets: [expect.objectContaining({ accessToken: '<access_token_refreshed>' })],
+        }),
+        { idTokenClaims: expect.objectContaining({ sub: 'user_123', name: 'New' }) }
+      );
+      expect(stateStore.set.mock.calls[0]![1]).toBe(replaced);
+      // The return value is not affected by the hook.
+      expect(tokenSet.accessToken).toBe('<access_token_refreshed>');
+    });
+
+    test('can copy the new ID token claims onto user', async () => {
+      vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse());
+      const { serverClient, saved } = setup({ stored: session([cachedTokenSet(-10)]) });
+
+      await serverClient.getAccessToken({ audience, scope: 'read:data' }, {}, undefined, {
+        beforeSessionSaved: (stateData, { idTokenClaims }) =>
+          idTokenClaims ? { ...stateData, user: idTokenClaims as StateData['user'] } : stateData,
+      });
+
+      expect(saved()!.user!.name).toBe('New');
+    });
+
+    test('passes idTokenClaims: undefined when the refresh returned no ID token', async () => {
+      vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse({ idToken: false }));
+      const { serverClient } = setup({ stored: session([cachedTokenSet(-10)]) });
+      const beforeSessionSaved = vi.fn((stateData: StateData) => stateData);
+
+      await serverClient.getAccessToken({ audience, scope: 'read:data' }, {}, undefined, { beforeSessionSaved });
+
+      expect(beforeSessionSaved).toHaveBeenCalledWith(expect.objectContaining({ idToken: '<id_token>' }), {
+        idTokenClaims: undefined,
+      });
+    });
+
+    test('a throwing hook saves nothing and rethrows the same error', async () => {
+      vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse());
+      const { serverClient, stateStore } = setup({ stored: session([cachedTokenSet(-10)]) });
+      const error = new Error('rejected by app');
+
+      await expect(
+        serverClient.getAccessToken({ audience, scope: 'read:data' }, {}, undefined, {
+          beforeSessionSaved: () => {
+            throw error;
+          },
+        })
+      ).rejects.toBe(error);
+
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('is supported with fullResponse', async () => {
+      const response = new Response('{}');
+      vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue({
+        data: refreshResponse(),
+        response,
+      } as unknown as TokenResponse);
+      const { serverClient } = setup({ stored: session([cachedTokenSet(3600)]) });
+      const beforeSessionSaved = vi.fn((stateData: StateData) => stateData);
+
+      const result = await serverClient.getAccessToken(
+        { audience, scope: 'read:data', fullResponse: true },
+        {},
+        undefined,
+        { beforeSessionSaved }
+      );
+
+      expect(beforeSessionSaved).toHaveBeenCalledOnce();
+      expect(result.response).toBe(response);
+    });
+
+    describe('the session changes while the hook runs', () => {
+      const otherSession = (overrides: Partial<StateData>): StateData => ({
+        ...session([cachedTokenSet(3600)]),
+        ...overrides,
+      });
+
+      test.each([
+        ['a logout', undefined],
+        [
+          'a login of another user',
+          otherSession({
+            user: { sub: 'user_456', iss: `https://${domain}/` },
+            idToken: '<id_token_other_user>',
+            refreshToken: '<refresh_token_other_user>',
+          }),
+        ],
+        ['a login of the same user without a refresh token', otherSession({ idToken: '<id_token_new_login>' })],
+        ['another refresh that rotated the refresh token', otherSession({ refreshToken: '<refresh_token_other_tab>' })],
+      ])('%s: the state the hook returned is not saved, and the token is returned', async (_, written) => {
+        vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(
+          refreshResponse({ refreshToken: '<refresh_token_rotated>' })
+        );
+        const { serverClient, stateStore, saved } = setup({ stored: session([cachedTokenSet(-10)]) });
+        const beforeSessionSaved = vi.fn(async (stateData: StateData) => {
+          // Another request (another tab) writes the session while the hook runs.
+          await stateStore.set('__a0_session', written as StateData);
+          return stateData;
+        });
+
+        const tokenSet = await serverClient.getAccessToken({ audience, scope: 'read:data' }, {}, undefined, {
+          beforeSessionSaved,
+        });
+
+        expect(tokenSet.accessToken).toBe('<access_token_refreshed>');
+        // Only the other request's write: the refresh did not save over it.
+        expect(stateStore.set).toHaveBeenCalledOnce();
+        expect(saved()).toBe(written);
+      });
+
+      test('an unchanged session is saved as the hook returned it', async () => {
+        vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse());
+        const { serverClient, saved } = setup({ stored: session([cachedTokenSet(-10)]) });
+
+        await serverClient.getAccessToken({ audience, scope: 'read:data' }, {}, undefined, {
+          beforeSessionSaved: async (stateData) => ({
+            ...stateData,
+            user: { ...stateData.user!, department: 'support' },
+          }),
+        });
+
+        expect(saved()!.user!.department).toBe('support');
+      });
+
+      test('without a hook, the session is not read again', async () => {
+        vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse());
+        const withHook = setup({ stored: session([cachedTokenSet(-10)]) });
+        const withoutHook = setup({ stored: session([cachedTokenSet(-10)]) });
+
+        await withHook.serverClient.getAccessToken({ audience, scope: 'read:data' }, {}, undefined, {
+          beforeSessionSaved: (stateData) => stateData,
+        });
+        await withoutHook.serverClient.getAccessToken({ audience, scope: 'read:data' });
+
+        expect(withHook.stateStore.get.mock.calls.length).toBe(withoutHook.stateStore.get.mock.calls.length + 1);
+      });
+    });
+  });
+});
+
+describe('logins that complete without a redirect apply the session_expiry ceiling', () => {
+  const iat = Math.floor(Date.now() / 1000);
+  const logins = {
+    'completePasswordless (OTP)': (serverClient: ServerClient) =>
+      serverClient.completePasswordless({ connection: 'email', email: 'user@example.com', verificationCode: '123456' }),
+    'completePasswordlessMagicLink': (serverClient: ServerClient) =>
+      serverClient.completePasswordlessMagicLink(new URL(`https://${domain}/cb?code=123&state=s1`)),
+    'loginWithCustomTokenExchange': (serverClient: ServerClient) =>
+      serverClient.loginWithCustomTokenExchange({ subjectToken: 'x', subjectTokenType: 'urn:acme:legacy-token' }),
+  } as const;
+
+  const setup = async (idTokenClaims: Record<string, unknown>, existing?: { sessionExpiresAt?: number }) => {
+    server.use(
+      http.post(mockOpenIdConfiguration.token_endpoint, async () =>
+        HttpResponse.json({
+          access_token: accessToken,
+          id_token: await generateToken(domain, 'user_123', '<client_id>', undefined, { iat, ...idTokenClaims }),
+          expires_in: 86400,
+          token_type: 'Bearer',
+          scope: 'openid',
+        })
+      )
+    );
+    const stateStore = {
+      get: vi.fn().mockResolvedValue(
+        existing && {
+          user: { sub: 'user_123', iss: `https://${domain}/` },
+          idToken: 'old',
+          refreshToken: 'old-rt',
+          tokenSets: [],
+          internal: { sid: 'old-sid', createdAt: 1 },
+          ...existing,
+        }
+      ),
+      set: vi.fn(),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const transactionStore = {
+      get: vi.fn().mockResolvedValue({ state: 's1', domain }),
+      set: vi.fn(),
+      delete: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      stateStore,
+      transactionStore,
+    });
+    return { serverClient, stateStore };
+  };
+
+  describe.each(Object.entries(logins))('%s', (_, login) => {
+    test('throws SessionExpiredError and persists nothing when session_expiry is already past at login', async () => {
+      const { serverClient, stateStore } = await setup({ session_expiry: iat });
+
+      await expect(login(serverClient)).rejects.toBeInstanceOf(SessionExpiredError);
+
+      expect(stateStore.set).not.toHaveBeenCalled();
+    });
+
+    test('stores the ceiling of the login', async () => {
+      const { serverClient, stateStore } = await setup({ session_expiry: iat + 3600 });
+
+      await login(serverClient);
+
+      expect(stateStore.set.mock.calls[0]![1].sessionExpiresAt).toBe(iat + 3600);
+    });
+
+    test('a login again replaces the ceiling of the earlier login with its own', async () => {
+      const { serverClient, stateStore } = await setup({ session_expiry: iat + 7200 }, { sessionExpiresAt: iat + 60 });
+
+      await login(serverClient);
+
+      expect(stateStore.set.mock.calls[0]![1].sessionExpiresAt).toBe(iat + 7200);
+    });
+
+    test('a login again without a ceiling clears the ceiling of the earlier login', async () => {
+      const { serverClient, stateStore } = await setup({}, { sessionExpiresAt: iat + 60 });
+
+      await login(serverClient);
+
+      expect(stateStore.set.mock.calls[0]![1].sessionExpiresAt).toBeUndefined();
+    });
+  });
+});
+
+describe('completeLinkUser and completeUnlinkUser pass beforeSessionSaved to completeInteractiveLogin', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test.each(['completeLinkUser', 'completeUnlinkUser'] as const)('%s', async (method) => {
+    vi.spyOn(AuthClient.prototype, 'getTokenByCode').mockResolvedValue(
+      new TokenResponse(
+        accessToken,
+        now() + 500,
+        '<id_token_new>',
+        '<refresh_token_new>',
+        'openid link_account offline_access',
+        asIdTokenClaims({ iss: `https://${domain}/`, sub: 'user_123', iat: now(), exp: now() + 500 })
+      )
+    );
+    const stateStore = { get: vi.fn(), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn().mockResolvedValue({ codeVerifier: '<cv>', appState: { a: 1 } }), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+    const replaced = { custom: 'value' } as unknown as StateData;
+    const beforeSessionSaved = vi.fn(() => replaced);
+
+    await serverClient[method](new URL(`https://${domain}/cb?code=123`), undefined, undefined, { beforeSessionSaved });
+
+    expect(beforeSessionSaved).toHaveBeenCalledWith(
+      expect.objectContaining({ idToken: '<id_token_new>' }),
+      expect.objectContaining({ appState: { a: 1 }, idTokenClaims: expect.objectContaining({ sub: 'user_123' }) })
+    );
+    expect(stateStore.set.mock.calls[0]![1]).toBe(replaced);
+  });
+});
+
+describe('getAccessToken - refresh and tokenRefreshBuffer with the latest login and the scope key', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const A = 'https://api-a';
+  const B = 'https://api-b';
+
+  const setup = (tokenSets: StateData['tokenSets'], clientOptions: Record<string, unknown> = {}) => {
+    let current: StateData = {
+      user: { sub: 'user_123' },
+      idToken: '<id_token>',
+      refreshToken: '<refresh_token>',
+      tokenSets,
+      internal: { sid: '<sid>', createdAt: now() },
+    };
+    const stateStore = {
+      get: vi.fn(async () => current),
+      set: vi.fn(async (_identifier: string, stateData: StateData) => {
+        current = stateData;
+      }),
+      delete: vi.fn(),
+      deleteByLogoutToken: vi.fn(),
+    };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+      ...clientOptions,
+    });
+    return { serverClient, saved: () => current };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test('refresh: true without an audience refreshes the latest login, not the audience of the client', async () => {
+    const spy = vi
+      .spyOn(AuthClient.prototype, 'getTokenByRefreshToken')
+      .mockResolvedValue(new TokenResponse('<b_new>', now() + 3600, undefined, undefined, 'openid profile'));
+    const { serverClient, saved } = setup(
+      [
+        { audience: B, accessToken: '<b_old>', scope: 'openid profile', expiresAt: now() + 3600 },
+        { audience: A, accessToken: '<a>', scope: 'openid profile', expiresAt: now() + 3600 },
+      ],
+      { authorizationParams: { audience: A } }
+    );
+
+    const result = await serverClient.getAccessToken({ refresh: true });
+
+    // Nothing is sent, so Auth0 refreshes the grant of the stored refresh token: the latest login's.
+    expect(spy).toHaveBeenCalledWith({ refreshToken: '<refresh_token>' }, undefined);
+    expect(result.accessToken).toBe('<b_new>');
+    expect(saved().tokenSets.map((t) => `${t.audience}:${t.accessToken}`)).toEqual([`${B}:<b_new>`, `${A}:<a>`]);
+  });
+
+  test('a token inside the buffer does not win over a valid one with more scopes', async () => {
+    const spy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken');
+    const { serverClient } = setup(
+      [
+        // Fewer scopes, so it would be picked first, but it expires inside the buffer.
+        { audience: A, accessToken: '<almost_expired>', scope: 'openid profile', expiresAt: now() + 10 },
+        { audience: A, accessToken: '<valid>', scope: 'openid profile email', expiresAt: now() + 3600 },
+      ],
+      { authorizationParams: { audience: A, scope: 'openid profile' }, tokenRefreshBuffer: 60 }
+    );
+
+    const result = await serverClient.getAccessToken();
+
+    expect(result.accessToken).toBe('<valid>');
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  test('without a buffer, the token with fewer scopes is still the one served', async () => {
+    const { serverClient } = setup(
+      [
+        { audience: A, accessToken: '<fewer_scopes>', scope: 'openid profile', expiresAt: now() + 10 },
+        { audience: A, accessToken: '<valid>', scope: 'openid profile email', expiresAt: now() + 3600 },
+      ],
+      { authorizationParams: { audience: A, scope: 'openid profile' } }
+    );
+
+    expect((await serverClient.getAccessToken()).accessToken).toBe('<fewer_scopes>');
+  });
+
+  test("getAccessTokenForConnection with the access token as subject finds the token of a client audience '' under 'default'", async () => {
+    const spy = vi
+      .spyOn(AuthClient.prototype, 'getTokenForConnection')
+      .mockResolvedValue(new TokenResponse('<connection_token>', now() + 3600, undefined, undefined, '<scope>'));
+    const { serverClient } = setup(
+      [{ audience: 'default', accessToken: '<subject>', scope: 'openid', expiresAt: now() + 3600 }],
+      { authorizationParams: { audience: '' } }
+    );
+
+    await serverClient.getAccessTokenForConnection({
+      connection: 'google-oauth2',
+      subjectTokenType: 'urn:ietf:params:oauth:token-type:access_token',
+    });
+
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({ connection: 'google-oauth2', accessToken: '<subject>' }),
+      undefined
+    );
+  });
+});
+
+describe('completePasswordlessDbConnection - saves the session as the other logins do', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const probe = new AuthClient({ domain, clientId: '<client_id>', clientSecret: '<client_secret>' });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const run = async (existing: StateData | undefined, options: Record<string, unknown>, clientAudience?: string) => {
+    const spy = vi.spyOn(Object.getPrototypeOf(probe.passwordless), 'getTokenByPasswordlessDbConnection').mockResolvedValue(
+      new TokenResponse(
+        '<new>',
+        now() + 3600,
+        '<id_token_new>',
+        '<refresh_token_new>',
+        'openid profile',
+        asIdTokenClaims({ iss: `https://${domain}/`, sub: 'user_123', sid: '<new_sid>', iat: now(), exp: now() + 500 })
+      )
+    );
+    const stateStore = { get: vi.fn().mockResolvedValue(existing), set: vi.fn(), delete: vi.fn(), deleteByLogoutToken: vi.fn() };
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      ...(clientAudience !== undefined && { authorizationParams: { audience: clientAudience } }),
+      transactionStore: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      stateStore,
+    });
+    await serverClient.completePasswordlessDbConnection({ authSession: '<auth_session>', otp: '123456', ...options } as never);
+    return { saved: stateStore.set.mock.calls[0]![1] as StateData, sent: spy.mock.calls[0]![0] as Record<string, unknown> };
+  };
+
+  test('a login again puts its token set first and takes the identity of the new login', async () => {
+    const { saved } = await run(
+      {
+        user: { sub: 'user_123', iss: `https://${domain}/`, name: 'Old' },
+        idToken: '<old>',
+        refreshToken: '<old_rt>',
+        tokenSets: [{ audience: 'https://b', accessToken: '<b>', scope: 'openid', expiresAt: now() + 3600 }],
+        internal: { sid: '<old_sid>', createdAt: 1 },
+      },
+      { audience: 'https://a' }
+    );
+
+    expect(saved.tokenSets.map((t) => t.accessToken)).toEqual(['<new>', '<b>']);
+    expect(saved.internal.sid).toBe('<new_sid>');
+    expect(saved.internal.createdAt).toBeGreaterThan(1);
+  });
+
+  test("an audience '' on the call means no audience: nothing is sent and the token is stored under default", async () => {
+    const { saved, sent } = await run(undefined, { audience: '' }, 'https://client');
+
+    expect(sent.audience).toBeUndefined();
+    expect(saved.tokenSets[0]!.audience).toBe('default');
+  });
+
+  test('the scope it asked for is the key of the token when Auth0 granted less', async () => {
+    const { saved } = await run(undefined, { scope: 'openid profile read:orders' });
+
+    expect(saved.tokenSets[0]).toEqual(expect.objectContaining({ scope: 'openid profile', requestedScope: 'openid profile read:orders' }));
+  });
+});
 
 describe('getAccessToken - tokenType', () => {
   const now = () => Math.floor(Date.now() / 1000);

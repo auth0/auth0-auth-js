@@ -230,6 +230,20 @@ diagnostic information, or handle specific HTTP-level conditions without needing
 `statusCode` and `headers` are `undefined` when the error occurred before any HTTP response was
 received (for example, a network error or DNS failure).
 
+They are also filled (the `AuthClient` token methods already had them) when Auth0, or a gateway in front of it, answers a token request with something other
+than a JSON error: a plain-text, empty or JSON-without-`error` 429, or a 5xx. When the body of such a reply
+is an Auth0 JSON error such as `{"error":"access_denied","error_description":"..."}` (for example an Action
+that denies a request), it is read too, so `error.cause.error` and `error.cause.error_description` hold
+Auth0's values instead of being empty. Reading the body consumes it and is limited to 64 KiB and about one second;
+a body that is longer or slower than that is treated as not an error body.
+
+This also applies to `getTokenByMagicLinkCode` and the backchannel authentication methods (`backchannelAuthentication`,
+`initiateBackchannelAuthentication` and `backchannelAuthenticationGrant`), which passed the raw error before. For them,
+a failure that is not an HTTP reply (for example a network error) now has `error.cause.error` and
+`error.cause.error_description` set to `''` instead of `undefined`, a 5xx JSON error body is read, and a 403
+`mfa_required` now carries `mfa_token` and `mfa_requirements`, so `isMfaRequiredError` narrows. `getTokenByCode` already
+normalized its error; for it only the reading of a 5xx or non-JSON body changes.
+
 ```typescript
 import { AuthClient, TokenByRefreshTokenError } from '@auth0/auth0-auth-js';
 
@@ -264,10 +278,44 @@ The `statusCode` and `headers` fields are available on all error types:
 - `SignUpError`, `ChangePasswordError`
 - `UserInfoError` (populated on the typical `/userinfo` 401/403; see note below)
 
-> `UserInfoError`: when the `/userinfo` response carries a `WWW-Authenticate` header (the typical
-> Auth0 401/403), `statusCode` and `headers` are populated. When it does not (for example a 429 or
-> a gateway 5xx), the underlying client raises an `OperationProcessingError` that exposes neither,
-> so both are `undefined` in that case.
+> `UserInfoError`: `statusCode` and `headers` are populated for the typical Auth0 401/403 and also for a
+> reply without a `WWW-Authenticate` header, such as a 429 or a gateway 5xx. When that reply is an Auth0
+> JSON error, `error.cause.error` is read from it as well.
+
+### Failures that are not an error reply from Auth0
+
+Some failures have no error reply to read. `PasskeyGetTokenError` and `PasswordlessDbGetTokenError` set `reason`
+for them, so you can branch on it instead of matching the message text:
+
+| `reason` | Meaning |
+|----------|---------|
+| `'discovery'` | The OIDC discovery document could not be fetched or read. |
+| `'mtls_endpoint_aliases_missing'` | `useMtls` is set, but the tenant advertises no `mtls_endpoint_aliases.token_endpoint`. |
+| `'claim_mismatch'` | The ID token's `iss` or `aud` is not the expected value. `error.claim` names the claim. |
+| `'network'` | The request did not complete: connection failure, timeout or abort. |
+
+`reason` is `undefined` for an error reply from Auth0. `PasswordlessStartError` and `PasswordlessChallengeError` set
+`reason` to `'network'` when the request does not complete. A request that cannot be sent at all (for example an
+invalid header value in `requestOptions`) leaves `reason` `undefined`. A phone number that is not in E.164 format is refused
+before any request, so `reason` stays `undefined` for it, although `PasswordlessChallengeError.statusCode` is `0` in
+both cases.
+
+```ts
+try {
+  await authClient.passkey.getTokenByPasskey({ authSession, credential });
+} catch (error) {
+  if (error instanceof PasskeyGetTokenError) {
+    if (error.reason === 'discovery') {
+      // The discovery document could not be fetched, so no token request was made: safe to try again.
+    } else if (error.reason === 'network') {
+      // The request did not complete. Auth0 may have processed it and the response been lost, so the
+      // outcome is unknown: do not assume that replaying the exchange is safe.
+    } else if (error.reason === 'claim_mismatch') {
+      console.error(`The ID token ${error.claim} is not the expected value`);
+    }
+  }
+}
+```
 
 URL-build errors (`BuildAuthorizationUrlError`, `BuildLinkUserUrlError`,
 `BuildUnlinkUserUrlError`) intentionally do not carry `statusCode` or `headers` — they are
