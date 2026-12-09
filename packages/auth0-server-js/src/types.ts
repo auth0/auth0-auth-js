@@ -145,6 +145,16 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    */
   customFetch?: typeof fetch;
   /**
+   * Seconds before `expiresAt` at which a cached access token counts as expired and is
+   * refreshed. Default `0` (served until it expires). Must be a finite number >= 0.
+   *
+   * Applies to the cached tokens served by `getAccessToken`, `getAccessTokenForConnection` and
+   * `anonymous.getAccessToken`. Use it so a token does not expire between being served and
+   * reaching the API (latency, clock skew). It only moves a refresh earlier: without a refresh token
+   * (or, for a connection token, without a token to exchange), a cached token is served until it expires.
+   */
+  tokenRefreshBuffer?: number;
+  /**
    * Allows `http` for the authorization server, for local development and tests against a mock server (for
    * example `domain: 'http://localhost:3000'`). Every request to the authorization server is then allowed over
    * `http`. This includes `http` endpoints listed in the discovery document, even when `domain` uses `https`.
@@ -882,6 +892,14 @@ export interface CompletePasswordlessResult {
 export interface AccessTokenForConnectionOptions {
   connection: string;
   loginHint?: string;
+  /**
+   * The session token exchanged for the connection's access token:
+   * - `urn:ietf:params:oauth:token-type:refresh_token` (default): the session refresh token.
+   * - `urn:ietf:params:oauth:token-type:access_token`: a valid session access token for the configured
+   *   audience. No refresh token is needed. Auth0 accepts it only when the configured client is the one
+   *   linked to that token's API; otherwise it answers with `invalid_request`.
+   */
+  subjectTokenType?: 'urn:ietf:params:oauth:token-type:refresh_token' | 'urn:ietf:params:oauth:token-type:access_token';
 }
 
 /**
@@ -904,7 +922,8 @@ export interface GetAccessTokenOptions {
   /**
    * Optional scope for the requested access token.
    * Merged with the configured scope (`authorizationParams.scope`), without duplicates, unless
-   * `mergeScopes` is `false`. If not provided, the configured scope is used.
+   * `mergeScopes` is `false`. If not provided, the cached token is looked up by the configured scope, and a
+   * refresh sends no scope, so Auth0 answers with the scope of the grant.
    * Space-separated scope string.
    * @example 'read:data write:data'
    */
@@ -915,6 +934,14 @@ export interface GetAccessTokenOptions {
    * Has no effect when `scope` is not provided.
    */
   mergeScopes?: boolean;
+
+  /**
+   * When `true`, skip the cached token and exchange the refresh token, even if the
+   * cached token is still valid. Default `false`.
+   *
+   * Use it after an API rejects a token (revoked, permissions changed), or to pick up new claims.
+   */
+  refresh?: boolean;
 }
 
 /**
@@ -927,8 +954,9 @@ export interface GetAccessTokenHooks {
    * token is served.
    *
    * The context carries only `idTokenClaims`: the claims of the new ID token, or `undefined` when
-   * the refresh returned no ID token. A refresh keeps `user` as it is, also when it returned a new
-   * ID token; set the new claims on `user` here if you want them there.
+   * the refresh returned no ID token. When the hook runs, the state already has the claims of the
+   * new ID token written to `user`, and the claims it does not carry kept as they were; change it
+   * here if you want something else, for example to repeat what a login hook did to `user`.
    *
    * If the hook throws, the error reaches the caller unchanged and nothing is saved. With refresh
    * token rotation, Auth0 has already issued a new refresh token at that point, and it is lost;
@@ -1216,9 +1244,9 @@ export interface RequestSessionTransferTokenOptions {
    * Called only when the agent session's ID token had expired and was refreshed to be used as
    * the actor, after the new tokens are merged into the session and before it is saved. The same
    * hook as {@link GetAccessTokenHooks.beforeSessionSaved}: the returned state is saved exactly as
-   * returned, and the context carries the new ID token's `idTokenClaims`. The refresh keeps `user`
-   * as it is; set the new claims on `user` here if you want them there. Not called when no refresh
-   * happens.
+   * returned, and the context carries the new ID token's `idTokenClaims`. The state already has
+   * the claims of the new ID token written to `user` when the hook runs; change it here if you
+   * want something else. Not called when no refresh happens.
    *
    * If the hook throws, the error reaches the caller unchanged, nothing is saved, and no session
    * transfer token is requested. With refresh token rotation, Auth0 has already issued a new refresh

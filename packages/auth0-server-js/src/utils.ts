@@ -82,6 +82,22 @@ export const normalizeNullParams = (
 };
 
 /**
+ * Normalizes a domain for comparison: the host, lowercased, without a scheme, and with the path only when `keepPath`
+ * is set (`keepDomainPath`, for an issuer that is not at the root of its host).
+ *
+ * @param value A domain, with or without `http://` or `https://`
+ * @param keepPath Whether to keep the path of a URL
+ * @returns The host, lowercased, followed by the path when it is kept.
+ * @throws {TypeError} When the value is not a valid host.
+ */
+export const normalizeDomain = (value: string, keepPath = false): string => {
+  const trimmed = value.trim();
+  const parsed = /^https?:\/\//i.test(trimmed) ? new URL(trimmed) : new URL(`https://${trimmed}`);
+  const path = keepPath && parsed.pathname !== '/' ? parsed.pathname : '';
+  return `${parsed.host.toLowerCase()}${path}`;
+};
+
+/**
  * Ensures that the "openid" scope is always included in the scope string.
  *
  * @param scope - The scope provided by the user (optional)
