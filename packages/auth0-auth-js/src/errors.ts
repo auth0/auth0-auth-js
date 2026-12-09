@@ -140,18 +140,63 @@ export interface RecoveredRetryFields {
 }
 
 /**
+ * Reads the text of a response body, giving up (and returning `undefined`) when the body is longer than
+ * `maxBytes`, takes longer than `timeoutMs`, is already used, or cannot be read. Cancels the stream when it
+ * stops reading, so the connection is released.
+ */
+async function readBodyBounded(response: Response, maxBytes = 64 * 1024, timeoutMs = 1000): Promise<string | undefined> {
+  if (!response.body || response.bodyUsed) {
+    return undefined;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let size = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs, undefined);
+  });
+
+  try {
+    for (;;) {
+      const res = await Promise.race([reader.read(), timeout]);
+      if (!res) {
+        return undefined; // timed out
+      }
+      if (res.done) {
+        return text + decoder.decode();
+      }
+      size += res.value.byteLength;
+      if (size > maxBytes) {
+        return undefined; // too large: treat as not JSON
+      }
+      text += decoder.decode(res.value, { stream: true });
+    }
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+    reader.cancel().catch(() => {});
+  }
+}
+
+/**
  * Like {@link toOAuth2Error}, but also recovers what a non-conforming error reply carries.
  *
  * When the token endpoint answers with a status that is not 4xx, or a 4xx whose content type is not
  * JSON, `oauth4webapi` rejects before it reads the body, and `openid-client` rewraps the failure as a
  * `ClientError` whose `cause` is the raw `Response`. {@link toOAuth2Error} then yields an empty
- * `error`. This reads `{ error, error_description }` from a clone of that body, and the HTTP status
+ * `error`. This reads `{ error, error_description }` from the body of that response, and the HTTP status
  * and headers from the response, so an Auth0 error such as `access_denied` (an Action that denies a
  * request) and a gateway 429 are not lost. For an `mfa_required` body it also lifts `mfa_token` and
  * `mfa_requirements`, as {@link toOAuth2Error} does for a reply it could read.
  *
  * With `retryFields`, an `invalid_grant` body also yields `auth_session` and `verification_required`, which the
  * passkey exchange needs to tell a wrong one-time code (retryable) from a terminal failure.
+ *
+ * The body is read at most up to 64 KiB, within about 1 second, and is consumed by the read (the response
+ * is not usable afterwards). A body that is longer or slower than that is treated as not an error body.
  *
  * Only fills what {@link toOAuth2Error} left empty, so errors it already read are returned unchanged.
  * Never throws: a body that is missing, already consumed, not JSON or without a string `error` leaves
@@ -184,7 +229,8 @@ export async function toOAuth2ErrorAsync(
 
   if (base.error === '' && !response.bodyUsed) {
     try {
-      const parsed: unknown = JSON.parse(await response.clone().text());
+      const raw = await readBodyBounded(response);
+      const parsed: unknown = raw === undefined ? undefined : JSON.parse(raw);
       if (typeof parsed === 'object' && parsed !== null) {
         const { error, error_description, mfa_token, mfa_requirements, auth_session, verification_required } =
           parsed as {

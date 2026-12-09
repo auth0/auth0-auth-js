@@ -204,7 +204,13 @@ They are also filled when Auth0, or a gateway in front of it, answers a token re
 than a JSON error: a plain-text, empty or JSON-without-`error` 429, or a 5xx. When the body of such a reply
 is an Auth0 JSON error such as `{"error":"access_denied","error_description":"..."}` (for example an Action
 that denies a request), it is read too, so `error.cause.error` and `error.cause.error_description` hold
-Auth0's values instead of being empty.
+Auth0's values instead of being empty. Reading the body consumes it and is limited to 64 KiB and about one second;
+a body that is longer or slower than that is treated as not an error body.
+
+This also applies to `getTokenByCode` and the backchannel authentication methods (`backchannelAuthentication`,
+`initiateBackchannelAuthentication` and `backchannelAuthenticationGrant`). For a failure that is not an HTTP reply (for
+example a network error), their `error.cause.error` and `error.cause.error_description` are now `''` instead of
+`undefined`.
 
 ```typescript
 import { AuthClient, TokenByRefreshTokenError } from '@auth0/auth0-auth-js';
@@ -257,7 +263,8 @@ for them, so you can branch on it instead of matching the message text:
 | `'network'` | The request did not complete: connection failure, timeout or abort. |
 
 `reason` is `undefined` for an error reply from Auth0. `PasswordlessStartError` and `PasswordlessChallengeError` set
-`reason` to `'network'` when the request does not complete. A phone number that is not in E.164 format is refused
+`reason` to `'network'` when the request does not complete. A request that cannot be sent at all (for example an
+invalid header value in `requestOptions`) leaves `reason` `undefined`. A phone number that is not in E.164 format is refused
 before any request, so `reason` stays `undefined` for it, although `PasswordlessChallengeError.statusCode` is `0` in
 both cases.
 

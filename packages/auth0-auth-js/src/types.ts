@@ -71,17 +71,16 @@ export interface AuthClientOptions {
   httpTimeout?: number;
 
   /**
-   * Optional offset, in seconds, between this server's clock and Auth0's, applied when `openid-client`
-   * validates the `exp` claim of the ID tokens in token responses. (The `iat` claim must be a number, but it
-   * is not compared with the clock.) Positive when this clock is behind. Defaults to `0`. Must be a finite
-   * number.
+   * Optional offset, in seconds, between this server's clock and Auth0's (positive when this clock is
+   * behind). Applied when `openid-client` checks the `exp`, `nbf` and, when `maxAge` is set, `auth_time`
+   * claims of ID tokens in token responses. Defaults to `0`. Must be a finite number.
    */
   clockSkew?: number;
 
   /**
-   * Optional tolerance, in seconds, for the `exp` claim of the ID tokens in token responses. (The `iat`
-   * claim must be a number, but it is not compared with the clock.) When not set, `openid-client` uses its
-   * default of 30 seconds. Must be a finite, non-negative number.
+   * Optional tolerance, in seconds, for the `exp`, `nbf` and, when `maxAge` is set, `auth_time` claims of ID
+   * tokens in token responses. Defaults to 30 (`openid-client`'s default). `maxAge` is a security setting: a
+   * larger tolerance widens the accepted login age by the same amount. Must be a finite, non-negative number.
    */
   clockTolerance?: number;
 
@@ -497,10 +496,10 @@ export interface TokenByCodeOptions {
    * the ID token's `auth_time` claim must be present and no older than `maxAge` seconds, or the
    * exchange is rejected with {@link TokenByCodeError}. Must be provided whenever `max_age` was sent.
    *
-   * The check allows the same 30 second clock tolerance as the other time claims of the ID token
-   * (openid-client's default), so that a small difference between this server's clock and the
+   * The check allows the same clock tolerance as the other time claims of the ID token (the configured
+   * `clockTolerance`, default 30 seconds), so that a small difference between this server's clock and the
    * authorization server's does not reject a login that just happened, `maxAge: 0` included. An
-   * authentication up to `maxAge` + 30 seconds old is therefore accepted.
+   * authentication up to `maxAge` + `clockTolerance` seconds old is therefore accepted.
    *
    * When this check fails, the error message names `auth_time` and `max_age` (too old, or the claim
    * is missing). `cause` holds the normalized error: `cause.message` is openid-client's original

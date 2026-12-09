@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { setupServer } from 'msw/node';
 import { http, HttpResponse } from 'msw';
 import { AuthClient } from './auth-client.js';
@@ -11,6 +11,7 @@ import {
   toOAuth2ErrorAsync,
 } from './errors.js';
 import { PasskeyGetTokenError } from './passkey/errors.js';
+import { PasswordlessClient } from './passwordless/passwordless-client.js';
 import {
   PasswordlessChallengeError,
   PasswordlessDbGetTokenError,
@@ -28,6 +29,7 @@ const openIdConfiguration = (withMtlsAlias = false) => ({
   authorization_endpoint: `https://${domain}/authorize`,
   token_endpoint: `https://${domain}/oauth/token`,
   userinfo_endpoint: `https://${domain}/userinfo`,
+  backchannel_authentication_endpoint: `https://${domain}/bc-authorize`,
   jwks_uri: `https://${domain}/.well-known/jwks.json`,
   ...(withMtlsAlias && {
     mtls_endpoint_aliases: { token_endpoint: `https://mtls.${domain}/oauth/token` },
@@ -143,12 +145,58 @@ describe('toOAuth2ErrorAsync', () => {
     expect(result.statusCode).toBe(500);
   });
 
-  test('leaves the response body readable for the caller', async () => {
+  test('reads the original body, so it is consumed and the error is recovered', async () => {
     const response = new Response(JSON.stringify(authJsonError), { status: 500 });
 
-    await toOAuth2ErrorAsync(withResponse(response));
+    const result = await toOAuth2ErrorAsync(withResponse(response));
 
-    expect(response.bodyUsed).toBe(false);
+    expect(result.error).toBe('access_denied');
+    expect(response.bodyUsed).toBe(true);
+  });
+
+  test('gives up on a body that never ends, and cancels the stream', async () => {
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({ pull: () => new Promise<void>(() => {}), cancel });
+    const response = new Response(stream, { status: 503 });
+    const started = Date.now();
+
+    const result = await toOAuth2ErrorAsync(withResponse(response));
+
+    expect(Date.now() - started).toBeLessThan(1100 + 400);
+    expect(result.error).toBe('');
+    expect(result.statusCode).toBe(503);
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  test('treats a body larger than 64 KiB as not an error body, even when it is valid JSON', async () => {
+    const body = JSON.stringify({ error: 'access_denied', padding: 'x'.repeat(64 * 1024) });
+    expect(body.length).toBeGreaterThan(64 * 1024);
+
+    const result = await toOAuth2ErrorAsync(withResponse(new Response(body, { status: 500 })));
+
+    expect(result.error).toBe('');
+    expect(result.statusCode).toBe(500);
+  });
+
+  test('recovers a small error body that is sent as text/html', async () => {
+    const result = await toOAuth2ErrorAsync(
+      withResponse(
+        new Response(JSON.stringify({ error: 'access_denied' }), { status: 403, headers: { 'content-type': 'text/html' } })
+      )
+    );
+
+    expect(result.error).toBe('access_denied');
+    expect(result.statusCode).toBe(403);
+  });
+
+  test('leaves the error empty when the body was already used', async () => {
+    const response = new Response(JSON.stringify({ error: 'access_denied' }), { status: 500 });
+    await response.arrayBuffer();
+
+    const result = await toOAuth2ErrorAsync(withResponse(response));
+
+    expect(result.error).toBe('');
+    expect(result.statusCode).toBe(500);
   });
 
   test('does not overwrite an error that toOAuth2Error already read', async () => {
@@ -588,6 +636,69 @@ describe('getUserInfo reads a reply that has no WWW-Authenticate header', () => 
 });
 
 describe('passwordless start and challenge: a network failure is marked, an input refusal is not', () => {
+  const standalone = () => new PasswordlessClient({ domain, clientId, clientSecret });
+  const unsendableHeaders = { headers: { 'x-trace': 'a\nb' } };
+
+  test('start: a standalone client marks a network failure too', async () => {
+    server.use(http.post(`https://${domain}/passwordless/start`, () => HttpResponse.error()));
+
+    const err = await catchError<PasswordlessStartError>(standalone().sendEmail({ email: 'a@b.co' }));
+
+    expect(err).toBeInstanceOf(PasswordlessStartError);
+    expect(err.reason).toBe('network');
+  });
+
+  test('challenge: a standalone client marks a network failure too', async () => {
+    server.use(http.post(`https://${domain}/otp/challenge`, () => HttpResponse.error()));
+
+    const err = await catchError<PasswordlessChallengeError>(
+      standalone().challengeWithEmail({ email: 'a@b.co', connection: 'email' })
+    );
+
+    expect(err).toBeInstanceOf(PasswordlessChallengeError);
+    expect(err.statusCode).toBe(0);
+    expect(err.reason).toBe('network');
+  });
+
+  test('start: a request that cannot be sent has no reason and never reaches the server', async () => {
+    const hit = vi.fn();
+    server.use(
+      http.post(`https://${domain}/passwordless/start`, () => {
+        hit();
+        return HttpResponse.json({});
+      })
+    );
+
+    const err = await catchError<PasswordlessStartError>(
+      newClient().passwordless.sendEmail({ email: 'a@b.co' }, unsendableHeaders)
+    );
+
+    expect(err).toBeInstanceOf(PasswordlessStartError);
+    expect(err.reason).toBeUndefined();
+    expect(err.message).not.toContain('network');
+    expect(hit).not.toHaveBeenCalled();
+  });
+
+  test('challenge: a request that cannot be sent has no reason, keeps status 0 and never reaches the server', async () => {
+    const hit = vi.fn();
+    server.use(
+      http.post(`https://${domain}/otp/challenge`, () => {
+        hit();
+        return HttpResponse.json({ auth_session: 'a' });
+      })
+    );
+
+    const err = await catchError<PasswordlessChallengeError>(
+      newClient().passwordless.challengeWithEmail({ email: 'a@b.co', connection: 'email' }, unsendableHeaders)
+    );
+
+    expect(err).toBeInstanceOf(PasswordlessChallengeError);
+    expect(err.reason).toBeUndefined();
+    expect(err.statusCode).toBe(0);
+    expect(err.message).not.toContain('network');
+    expect(hit).not.toHaveBeenCalled();
+  });
+
   test('start: reason "network" when the request does not complete', async () => {
     server.use(http.post(`https://${domain}/passwordless/start`, () => HttpResponse.error()));
 
@@ -645,6 +756,118 @@ describe('passwordless start and challenge: a network failure is marked, an inpu
     expect(err.statusCode).toBe(0);
     expect(err.reason).toBeUndefined();
   });
+});
+
+describe('backchannel authentication and getTokenByCode read the Auth0 error from a reply that is not a 4xx JSON', () => {
+  const bcAuthorize = `https://${domain}/bc-authorize`;
+  const bcRequest = { loginHint: { sub: '<sub>' }, bindingMessage: '<binding_message>' };
+  type Failure = { code: string; cause?: { error: string; error_description: string }; statusCode?: number };
+
+  const authorizeSucceeds = () =>
+    http.post(bcAuthorize, () => HttpResponse.json({ auth_req_id: 'auth_req_123', interval: 0.5, expires_in: 60 }));
+
+  test('initiateBackchannelAuthentication: a 500 access_denied from /bc-authorize is kept', async () => {
+    server.use(http.post(bcAuthorize, () => HttpResponse.json(authJsonError, { status: 500 })));
+
+    const err = await catchError<Failure>(newClient().initiateBackchannelAuthentication(bcRequest));
+
+    expect(err.code).toBe('backchannel_authentication_error');
+    expect(err.cause?.error).toBe('access_denied');
+    expect(err.cause?.error_description).toBe('Denied by an Action');
+    expect(err.statusCode).toBe(500);
+  });
+
+  test.each([false, true])(
+    'backchannelAuthentication: a 500 access_denied from /bc-authorize is kept (fullResponse: %s)',
+    async (fullResponse) => {
+      server.use(http.post(bcAuthorize, () => HttpResponse.json(authJsonError, { status: 500 })));
+
+      const err = await catchError<Failure>(
+        fullResponse
+          ? newClient().backchannelAuthentication({ ...bcRequest, fullResponse: true })
+          : newClient().backchannelAuthentication(bcRequest)
+      );
+
+      expect(err.cause?.error).toBe('access_denied');
+      expect(err.statusCode).toBe(500);
+    }
+  );
+
+  test.each([false, true])(
+    'backchannelAuthentication: a 500 access_denied from the poll token request is kept (fullResponse: %s)',
+    async (fullResponse) => {
+      server.use(authorizeSucceeds(), http.post(tokenEndpoint, () => HttpResponse.json(authJsonError, { status: 500 })));
+
+      const err = await catchError<Failure>(
+        fullResponse
+          ? newClient().backchannelAuthentication({ ...bcRequest, fullResponse: true })
+          : newClient().backchannelAuthentication(bcRequest)
+      );
+
+      expect(err.code).toBe('backchannel_authentication_error');
+      expect(err.cause?.error).toBe('access_denied');
+      expect(err.statusCode).toBe(500);
+    }
+  );
+
+  test('backchannelAuthenticationGrant: a 500 access_denied from the token request is kept', async () => {
+    server.use(http.post(tokenEndpoint, () => HttpResponse.json(authJsonError, { status: 500 })));
+
+    const err = await catchError<Failure>(newClient().backchannelAuthenticationGrant({ authReqId: 'auth_req_123' }));
+
+    expect(err.code).toBe('backchannel_authentication_error');
+    expect(err.cause?.error).toBe('access_denied');
+    expect(err.statusCode).toBe(500);
+  });
+
+  test('backchannelAuthenticationGrant: a failure that is not an HTTP reply has an empty error', async () => {
+    server.use(http.post(tokenEndpoint, () => HttpResponse.error()));
+
+    const err = await catchError<Failure>(newClient().backchannelAuthenticationGrant({ authReqId: 'auth_req_123' }));
+
+    expect(err.cause?.error).toBe('');
+    expect(err.cause?.error_description).toBe('');
+  });
+
+  test.each([false, true])(
+    'getTokenByCode: a non-JSON 4xx keeps the status and an empty error (fullResponse: %s)',
+    async (fullResponse) => {
+      server.use(
+        http.post(
+          tokenEndpoint,
+          () => new HttpResponse('Too Many Requests', { status: 429, headers: { 'content-type': 'text/plain' } })
+        )
+      );
+      const url = new URL(`https://${domain}?code=123`);
+
+      const err = await catchError<Failure>(
+        fullResponse
+          ? newClient().getTokenByCode(url, { codeVerifier: 'abc', fullResponse: true })
+          : newClient().getTokenByCode(url, { codeVerifier: 'abc' })
+      );
+
+      expect(err.code).toBe('token_by_code_error');
+      expect(err.cause?.error).toBe('');
+      expect(err.statusCode).toBe(429);
+    }
+  );
+
+  test.each([false, true])(
+    'getTokenByCode: a 500 access_denied is kept (fullResponse: %s)',
+    async (fullResponse) => {
+      server.use(http.post(tokenEndpoint, () => HttpResponse.json(authJsonError, { status: 500 })));
+      const url = new URL(`https://${domain}?code=123`);
+
+      const err = await catchError<Failure>(
+        fullResponse
+          ? newClient().getTokenByCode(url, { codeVerifier: 'abc', fullResponse: true })
+          : newClient().getTokenByCode(url, { codeVerifier: 'abc' })
+      );
+
+      expect(err.cause?.error).toBe('access_denied');
+      expect(err.statusCode).toBe(500);
+    }
+  );
 });
 
 describe('clockSkew and clockTolerance', () => {

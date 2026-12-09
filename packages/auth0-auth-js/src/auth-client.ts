@@ -247,12 +247,12 @@ function validateTokenType(name: 'subject_token_type' | 'actor_token_type', type
  * Returns a clear message when `e`, thrown by openid-client's `authorizationCodeGrant`, comes from
  * the `maxAge` check of the ID token `auth_time`, and `undefined` for any other error.
  */
-function maxAgeErrorMessage(e: unknown, maxAge: number | undefined): string | undefined {
+function maxAgeErrorMessage(e: unknown, maxAge: number | undefined, clockTolerance: number): string | undefined {
   if (maxAge === undefined || !(e instanceof client.ClientError)) return undefined;
   const inner = e.cause as { message?: unknown; cause?: { claim?: unknown } } | undefined;
   if (e.code === 'OAUTH_JWT_TIMESTAMP_CHECK_FAILED' && inner?.cause?.claim === 'auth_time') {
     return (
-      `The ID token auth_time is older than max_age (${maxAge} seconds, plus 30 seconds of clock tolerance). ` +
+      `The ID token auth_time is older than max_age (${maxAge} seconds, plus ${clockTolerance} seconds of clock tolerance). ` +
       'The user must log in again.'
     );
   }
@@ -586,22 +586,10 @@ export class AuthClient {
           return { data, response: capturedResponse };
         }
 
-        // Bare path: no fullResponse wrapping needed. attachHttpMetadata reads
-        // HTTP metadata from the thrown error's own `.response` field (set by
-        // oauth4webapi) so we do not need a capturingFetch on this path.
-        try {
-          const tokenEndpointResponse = await client.genericGrantRequest(configuration, grantType, params);
-          return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
-        } catch (e) {
-          // Annotate the raw error with HTTP metadata before re-throwing so the
-          // PasswordlessClient catch block can read it from the thrown value.
-          const annotated = e as { _statusCode?: number; _headers?: Headers };
-          const tmp: { statusCode?: number; headers?: Headers } = {};
-          attachHttpMetadata(tmp, e);
-          annotated._statusCode = tmp.statusCode;
-          annotated._headers = tmp.headers;
-          throw e;
-        }
+        // Bare path: no fullResponse wrapping needed. The callers read HTTP metadata from the
+        // thrown error's own `.response` field (set by oauth4webapi) via attachHttpMetadata.
+        const tokenEndpointResponse = await client.genericGrantRequest(configuration, grantType, params);
+        return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
       }) as GrantRequestFn,
     });
 
@@ -1016,7 +1004,7 @@ export class AuthClient {
         return { data: TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse), response: capturedResponse };
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
-        const err = new BackchannelAuthenticationError(e as OAuth2Error);
+        const err = new BackchannelAuthenticationError(await toOAuth2ErrorAsync(e));
         attachHttpMetadata(err, e, capturingFetch.getCapturedResponse());
         throw err;
       }
@@ -1036,7 +1024,7 @@ export class AuthClient {
 
       return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
-      const err = new BackchannelAuthenticationError(e as OAuth2Error);
+      const err = new BackchannelAuthenticationError(await toOAuth2ErrorAsync(e));
       attachHttpMetadata(err, e, capturingFetch.getCapturedResponse());
       throw err;
     }
@@ -1098,7 +1086,7 @@ export class AuthClient {
         interval: backchannelAuthenticationResponse.interval,
       };
     } catch (e) {
-      const err = new BackchannelAuthenticationError(e as OAuth2Error);
+      const err = new BackchannelAuthenticationError(await toOAuth2ErrorAsync(e));
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
       err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -1144,7 +1132,7 @@ export class AuthClient {
 
       return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
-      const err = new BackchannelAuthenticationError(e as OAuth2Error);
+      const err = new BackchannelAuthenticationError(await toOAuth2ErrorAsync(e));
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
       err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -1676,7 +1664,8 @@ export class AuthClient {
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
         const err = new TokenByCodeError(
-          maxAgeErrorMessage(e, options.maxAge) ?? 'There was an error while trying to request a token.',
+          maxAgeErrorMessage(e, options.maxAge, this.#options.clockTolerance ?? 30) ??
+            'There was an error while trying to request a token.',
           await toOAuth2ErrorAsync(e)
         );
         const _cap = capturingFetch.getCapturedResponse();
@@ -1708,7 +1697,8 @@ export class AuthClient {
       tokenResponse = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
       const err = new TokenByCodeError(
-        maxAgeErrorMessage(e, options.maxAge) ?? 'There was an error while trying to request a token.',
+        maxAgeErrorMessage(e, options.maxAge, this.#options.clockTolerance ?? 30) ??
+          'There was an error while trying to request a token.',
         await toOAuth2ErrorAsync(e)
       );
       const _bareCap = bareCapturingFetch.getCapturedResponse();
@@ -1788,7 +1778,7 @@ export class AuthClient {
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
         const message = e instanceof Error && e.message ? e.message : 'There was an error while trying to request a token.';
-        const err = new TokenByCodeError(message, e as OAuth2Error);
+        const err = new TokenByCodeError(message, await toOAuth2ErrorAsync(e));
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
         err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -1812,7 +1802,7 @@ export class AuthClient {
       // Surface the underlying message (e.g. openid-client state-mismatch) instead of a
       // generic string, so a non-token-endpoint failure is not mislabeled as one.
       const message = e instanceof Error && e.message ? e.message : 'There was an error while trying to request a token.';
-      const err = new TokenByCodeError(message, e as OAuth2Error);
+      const err = new TokenByCodeError(message, await toOAuth2ErrorAsync(e));
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
       err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;

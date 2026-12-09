@@ -84,7 +84,7 @@ If the login was started with `max_age`, pass the same number of seconds as `max
 ```ts
 const tokenResponse = await authClient.getTokenByCode(url, { codeVerifier, maxAge: 300 });
 // The ID token's auth_time must be present and no older than maxAge seconds.
-// A 30 second clock tolerance applies, so an auth_time up to maxAge + 30 seconds old is accepted.
+// The clockTolerance option (30 seconds by default) applies, so an auth_time up to maxAge + clockTolerance seconds old is accepted.
 ```
 
 Otherwise `getTokenByCode` throws a `TokenByCodeError` whose message names `auth_time` and `max_age`, and the user must log in again.
