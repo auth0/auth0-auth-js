@@ -82,6 +82,22 @@ export const normalizeNullParams = (
 };
 
 /**
+ * Normalizes a domain for comparison: the host, lowercased, without a scheme, and with the path only when `keepPath`
+ * is set (`keepDomainPath`, for an issuer that is not at the root of its host).
+ *
+ * @param value A domain, with or without `http://` or `https://`
+ * @param keepPath Whether to keep the path of a URL
+ * @returns The host, lowercased, followed by the path when it is kept.
+ * @throws {TypeError} When the value is not a valid host.
+ */
+export const normalizeDomain = (value: string, keepPath = false): string => {
+  const trimmed = value.trim();
+  const parsed = /^https?:\/\//i.test(trimmed) ? new URL(trimmed) : new URL(`https://${trimmed}`);
+  const path = keepPath && parsed.pathname !== '/' ? parsed.pathname : '';
+  return `${parsed.host.toLowerCase()}${path}`;
+};
+
+/**
  * Ensures that the "openid" scope is always included in the scope string.
  *
  * @param scope - The scope provided by the user (optional)
@@ -105,6 +121,19 @@ export const ensureOpenIdScope = (scope?: string) => {
  * Splits a space-separated scope string into its scopes, on any whitespace.
  */
 export const splitScopes = (scope: string | undefined): string[] => (scope ? scope.trim().split(/\s+/).filter(Boolean) : []);
+
+
+/**
+ * Returns the SHA-256 digest, hex encoded, of an anonymous session token. A login transaction stores
+ * this digest instead of the token, so it holds no credential for the anonymous identity.
+ *
+ * @param sessionToken The anonymous session token
+ * @returns The digest, as 64 hex characters.
+ */
+export const digestAnonymousSessionToken = async (sessionToken: string): Promise<string> => {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionToken));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+};
 
 /**
  * Compares two sets of scopes to determine if all required scopes are present in the provided scopes.

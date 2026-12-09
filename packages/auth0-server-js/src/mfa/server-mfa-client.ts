@@ -1,4 +1,10 @@
-import { updateStateData, applySessionExpiryAtLogin } from '../state/utils.js';
+import {
+  updateStateData,
+  applySessionExpiryAtLogin,
+  runBeforeSessionSaved,
+  getRefreshTokenAudience,
+} from '../state/utils.js';
+import type { CompleteLoginOptions } from '../types.js';
 import { audienceLabel, mergeScopes, resolveAudienceOption } from '../utils.js';
 import type { ServerMfaClientOptions, MfaVerifyResponse, ServerMfaVerifyOptions } from './types.js';
 import type {
@@ -94,20 +100,31 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * Exchanges the MFA token and verification code for access, ID, and refresh tokens,
    * then saves them into the user's session automatically.
    *
-   * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify. Pass the
-   *   `scope` of the `getAccessToken()` call that Auth0 answered with `mfa_required`, so the new token is found
-   *   again for it.
+   * What it saves depends on `options.origin`, which tells what Auth0 answered with `mfa_required`:
+   * - `'login'`: this completes a login (`completePasswordless`, `passkey.getToken`, ...), so the session is saved as
+   *   after any login: this token set goes first, `user`, `sid` and the session start time come from its ID token,
+   *   and a different user or organization starts a fresh session.
+   * - `'refresh'` (the default): this completes the step-up of a session that already exists (`getAccessToken()`), so
+   *   the `user`, `sid`, session start time and `session_expiry` ceiling of that session are kept, like on a refresh.
+   *
+   * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify. Pass `origin`
+   *   (see {@link ServerMfaVerifyOptions}), and the `scope` of the `getAccessToken()` call that Auth0 answered with
+   *   `mfa_required`, so the new token is found again for it.
    * @param storeOptions - Optional options forwarded to the session store (and used to resolve the
    *   domain in resolver mode). Can be omitted when using the built-in stores in static mode; required
    *   if your custom store needs extra context (e.g. a request object) or you are in resolver mode.
    * @param requestOptions - Optional per-request options (signal, headers, customFetch).
+   * @param loginOptions - Optional options. `beforeSessionSaved` runs once the session is built, before it is saved;
+   *   see {@link CompleteLoginOptions}.
    * @returns The tokens returned by Auth0 after successful verification
    * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code)
+   * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    */
   async verify(
     options: ServerMfaVerifyOptions,
     storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
   ): Promise<MfaVerifyResponse> {
     const domain = await this.#options.resolveDomain(storeOptions);
     const authClient = this.#options.getAuthClient(domain);
@@ -121,22 +138,49 @@ export class ServerMfaClient<TStoreOptions = unknown> {
     const existingStateData =
       storedStateData && this.#options.isSessionForDomain(storedStateData, domain) ? storedStateData : undefined;
 
-    // Aligned with the logins: an `audience` key in the call wins, also when it is `''` or `undefined` (no audience).
-    const audience = audienceLabel(resolveAudienceOption(options, this.#options.defaultAudience));
+    // The audience the new token is stored under, by the rule of what Auth0 answered with `mfa_required`. An `audience`
+    // key in the call wins, also when it is `''` or `undefined`, which mean no audience.
+    // - A login uses the audience of the client, as the logins do.
+    // - A refresh (a step-up of `getAccessToken()`) uses the rule of `getAccessToken()`: a refresh without an audience is
+    //   for the grant of the session's refresh token, which is the latest login's, so it is stored under that login's
+    //   audience (`tokenSets[0]`), and the audience of the client is only the fallback for a session without token sets.
+    const audience =
+      options.origin === 'login'
+        ? audienceLabel(resolveAudienceOption(options, this.#options.defaultAudience))
+        : (resolveAudienceOption(options, undefined) ??
+          existingStateData?.tokenSets[0]?.audience ??
+          this.#options.defaultAudience);
 
-    const updatedStateData = applySessionExpiryAtLogin(
-      updateStateData(audience, existingStateData, tokenResponse, {
-        domain,
-        // Keyed on the scope the call that raised `mfa_required` asked for, as `getAccessToken()` computes it:
-        // merged with the configured scope, or alone with `mergeScopes: false`, so the key never claims a scope the
-        // token lacks.
-        requestedScope: options.scope
-          ? options.mergeScopes === false
-            ? options.scope
-            : mergeScopes(this.#options.defaultScope, options.scope)
-          : undefined,
-      }),
-      tokenResponse.claims
+    const builtStateData = updateStateData(audience, existingStateData, tokenResponse, {
+      domain,
+      login: options.origin === 'login',
+      // Keyed on the scope the call that raised `mfa_required` asked for, as `getAccessToken()` computes it:
+      // merged with the configured scope, or alone with `mergeScopes: false`, so the key never claims a scope the
+      // token lacks.
+      requestedScope: options.scope
+        ? options.mergeScopes === false
+          ? options.scope
+          : mergeScopes(this.#options.defaultScope, options.scope)
+        : undefined,
+      // A step-up refresh keeps the grant of the refresh token it was raised for, so the audience recorded for it
+      // stays. A login records its own audience. Without `origin`, the step-up is only assumed, so the record is not
+      // carried over: it is never a guess.
+      refreshTokenAudience: options.origin === 'refresh' ? getRefreshTokenAudience(existingStateData) : undefined,
+    });
+
+    // A step-up continues the session it was raised for, so it keeps that session's `session_expiry` ceiling, as a
+    // refresh does: the ceiling is set once, at login. Only a login, or a response that starts a fresh session (no
+    // session before, or another user), sets it from the new ID token.
+    const continuesSession =
+      options.origin !== 'login' &&
+      !!existingStateData &&
+      builtStateData.internal.sid === existingStateData.internal.sid &&
+      builtStateData.internal.createdAt === existingStateData.internal.createdAt;
+
+    const updatedStateData = await runBeforeSessionSaved(
+      continuesSession ? builtStateData : applySessionExpiryAtLogin(builtStateData, tokenResponse.claims),
+      tokenResponse,
+      loginOptions
     );
 
     await this.#options.stateStore.set(
