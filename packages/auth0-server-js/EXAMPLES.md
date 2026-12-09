@@ -84,6 +84,7 @@
 - [Retrieving an Access Token](#retrieving-an-access-token)
   - [Using Multi-Resource Refresh Tokens (MRRT)](#using-multi-resource-refresh-tokens-mrrt)
   - [Modifying Token Scopes](#modifying-token-scopes)
+  - [Choosing the authorization scheme](#choosing-the-authorization-scheme)
   - [Passing `StoreOptions`](#passing-storeoptions-10)
 - [Retrieving an Access Token for a Connection](#retrieving-an-access-token-for-a-connection)
   - [Passing `StoreOptions`](#passing-storeoptions-11)
@@ -2464,6 +2465,24 @@ const accessToken = await serverClient.getAccessToken({
 
 > [!NOTE]
 > Downscoping (requesting fewer permissions) is always permitted. However, requesting scopes beyond those in the original grant depends on your application's refresh token policies.
+
+### Choosing the authorization scheme
+
+The token set carries the `tokenType` returned by Auth0, lowercased: `'bearer'` or `'dpop'`. Use it to build the `Authorization` header, instead of assuming `Bearer`. Even with DPoP enabled, the server can decline to bind a token and return a Bearer token:
+
+```ts
+// Pass the same key used at login, so a refresh sends a DPoP proof.
+const tokenSet = await serverClient.getAccessToken({ audience: 'https://api.example.com' }, undefined, { dpopKeyPair });
+
+const scheme = tokenSet.tokenType?.toLowerCase() === 'dpop' ? 'DPoP' : 'Bearer';
+const headers: Record<string, string> = { Authorization: `${scheme} ${tokenSet.accessToken}` };
+```
+
+Pass the same `dpopKeyPair` you used at login. Without it, a refresh sends no DPoP proof, so Auth0 returns a Bearer token that replaces the DPoP token, with no error. The key only matters when a refresh happens: a cached token that is still valid is returned without any request.
+
+For a DPoP token, each request to your API also needs a `DPoP` header: an ES256 JWT (`typ: dpop+jwt`, with the public key in the `jwk` header) signed with the same key, whose claims are `jti`, `iat`, `htm` (the HTTP method), `htu` (the URL without query or fragment) and `ath` (the base64url SHA-256 of the access token), as described in [RFC 9449](https://www.rfc-editor.org/rfc/rfc9449).
+
+`tokenType` is `undefined` for tokens stored before this field existed, until their next refresh. It is never set on anonymous tokens (`anonymous.createSession()` / `anonymous.getAccessToken()`), which are always Bearer.
 
 ### Passing `StoreOptions`
 
