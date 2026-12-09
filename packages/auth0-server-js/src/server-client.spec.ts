@@ -7207,6 +7207,136 @@ describe('passwordless (session layer)', () => {
     return { transactionStore, stateStore };
   };
 
+  const newDpopKeyPair = async () =>
+    (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])) as CryptoKeyPair;
+
+  const decodeProof = (proof: string | null) =>
+    JSON.parse(Buffer.from(proof!.split('.')[1]!, 'base64url').toString()) as Record<string, unknown>;
+
+  test.each([
+    {
+      name: 'email',
+      run: (client: ServerClient, dpopKeyPair: CryptoKeyPair) =>
+        client.completePasswordless(
+          { connection: 'email', email: 'user@example.com', verificationCode: '123456' },
+          undefined,
+          { dpopKeyPair }
+        ),
+    },
+    {
+      name: 'sms',
+      run: (client: ServerClient, dpopKeyPair: CryptoKeyPair) =>
+        client.completePasswordless(
+          { connection: 'sms', phoneNumber: '+14155550100', verificationCode: '123456' },
+          undefined,
+          { dpopKeyPair }
+        ),
+    },
+    {
+      name: 'email with fullResponse',
+      run: (client: ServerClient, dpopKeyPair: CryptoKeyPair) =>
+        client.completePasswordless(
+          { connection: 'email', email: 'user@example.com', verificationCode: '123456', fullResponse: true },
+          undefined,
+          { dpopKeyPair }
+        ),
+    },
+    {
+      name: 'sms with fullResponse',
+      run: (client: ServerClient, dpopKeyPair: CryptoKeyPair) =>
+        client.completePasswordless(
+          { connection: 'sms', phoneNumber: '+14155550100', verificationCode: '123456', fullResponse: true },
+          undefined,
+          { dpopKeyPair }
+        ),
+    },
+  ])('FT-10c: completePasswordless ($name) sends a DPoP proof with the code when dpopKeyPair is given', async ({ run }) => {
+    const proofs: (string | null)[] = [];
+    server.use(
+      http.post(mockOpenIdConfiguration.token_endpoint, async ({ request }) => {
+        proofs.push(request.headers.get('dpop'));
+        return HttpResponse.json({
+          access_token: accessToken,
+          id_token: await generateToken(domain, 'user_123', '<client_id>'),
+          expires_in: 86400,
+          token_type: 'DPoP',
+        });
+      })
+    );
+
+    await run(newServerClient(), await newDpopKeyPair());
+
+    expect(proofs).toHaveLength(1);
+    expect(decodeProof(proofs[0]!)).toMatchObject({ htm: 'POST', htu: mockOpenIdConfiguration.token_endpoint });
+  });
+
+  test('FT-10d: getUserInfo sends a DPoP proof', async () => {
+    let proof: string | null = null;
+    let authorization: string | null = null;
+    server.use(
+      http.get(mockOpenIdConfiguration.userinfo_endpoint, ({ request }) => {
+        proof = request.headers.get('dpop');
+        authorization = request.headers.get('authorization');
+        return HttpResponse.json({ sub: 'user_123' });
+      })
+    );
+
+    await newServerClient().getUserInfo({ accessToken: '<a_user_access_token>' }, undefined, {
+      dpopKeyPair: await newDpopKeyPair(),
+    });
+
+    expect(proof).not.toBeNull();
+    expect(decodeProof(proof)).toMatchObject({
+      htm: 'GET',
+      htu: mockOpenIdConfiguration.userinfo_endpoint,
+      ath: expect.any(String),
+    });
+    expect(authorization).toMatch(/^DPoP /);
+  });
+
+  test.each([{ fullResponse: false }, { fullResponse: true }])(
+    'FT-10e: getAccessToken refresh sends a DPoP proof (fullResponse: $fullResponse)',
+    async ({ fullResponse }) => {
+      const proofs: (string | null)[] = [];
+      server.use(
+        http.post(mockOpenIdConfiguration.token_endpoint, ({ request }) => {
+          proofs.push(request.headers.get('dpop'));
+          return HttpResponse.json({
+            access_token: 'refreshed-token',
+            expires_in: 86400,
+            token_type: 'DPoP',
+            scope: '<scope>',
+          });
+        })
+      );
+      const { transactionStore, stateStore } = mockStores();
+      // An expired token set for the requested audience forces the refresh-token path.
+      stateStore.get.mockResolvedValue({
+        user: { sub: 'user_123' },
+        refreshToken: 'refresh-token-123',
+        tokenSets: [
+          {
+            audience: 'api',
+            accessToken: 'old-token',
+            expiresAt: Math.floor(Date.now() / 1000) - 3600,
+            scope: '<scope>',
+          },
+        ],
+        domain,
+        internal: { sid: '<sid>', createdAt: Math.floor(Date.now() / 1000) },
+      });
+
+      await newServerClient({ transactionStore, stateStore }).getAccessToken(
+        { audience: 'api', ...(fullResponse && { fullResponse: true as const }) },
+        undefined,
+        { dpopKeyPair: await newDpopKeyPair() }
+      );
+
+      expect(proofs).toHaveLength(1);
+      expect(decodeProof(proofs[0]!)).toMatchObject({ htm: 'POST', htu: mockOpenIdConfiguration.token_endpoint });
+    }
+  );
+
   test('FT-11: startPasswordless link sends link + persists state, no codeVerifier', async () => {
     captureStart();
     const { transactionStore, stateStore } = mockStores();
