@@ -203,9 +203,10 @@ const limitedFetch = config.httpTimeout === undefined ? fetch : createTimeoutFet
 
 ### Configuring the clock options
 
-`openid-client` checks the `iat` and `exp` claims of the ID tokens in token responses against this server's clock, with
-no offset and a tolerance of 30 seconds. If your server's clock differs from Auth0's, set `clockSkew` (in seconds, positive
-when your clock is behind) or `clockTolerance` (in seconds) so a token that is valid is not refused near its time limits:
+`openid-client` checks the `exp` claim of the ID tokens in token responses against this server's clock, with no offset
+and a tolerance of 30 seconds. (The `iat` claim must be a number, but it is not compared with the clock, so these options
+do not affect it.) If your server's clock differs from Auth0's, set `clockSkew` (in seconds, positive when your clock is
+behind) or `clockTolerance` (in seconds) so a token that is valid is not refused near its expiry:
 
 ```ts
 const authClient = new AuthClient({

@@ -266,8 +266,11 @@ try {
   await authClient.passkey.getTokenByPasskey({ authSession, credential });
 } catch (error) {
   if (error instanceof PasskeyGetTokenError) {
-    if (error.reason === 'network' || error.reason === 'discovery') {
-      // Nothing was decided by Auth0: safe to try again.
+    if (error.reason === 'discovery') {
+      // The discovery document could not be fetched, so no token request was made: safe to try again.
+    } else if (error.reason === 'network') {
+      // The request did not complete. Auth0 may have processed it and the response been lost, so the
+      // outcome is unknown: do not assume that replaying the exchange is safe.
     } else if (error.reason === 'claim_mismatch') {
       console.error(`The ID token ${error.claim} is not the expected value`);
     }

@@ -131,6 +131,15 @@ export function toOAuth2Error(e: unknown): OAuth2Error {
 }
 
 /**
+ * What {@link toOAuth2ErrorAsync} recovers from an `invalid_grant` body when asked for `retryFields`.
+ * @internal
+ */
+export interface RecoveredRetryFields {
+  auth_session?: string;
+  verification_required?: Array<'email' | 'phone'>;
+}
+
+/**
  * Like {@link toOAuth2Error}, but also recovers what a non-conforming error reply carries.
  *
  * When the token endpoint answers with a status that is not 4xx, or a 4xx whose content type is not
@@ -141,14 +150,20 @@ export function toOAuth2Error(e: unknown): OAuth2Error {
  * request) and a gateway 429 are not lost. For an `mfa_required` body it also lifts `mfa_token` and
  * `mfa_requirements`, as {@link toOAuth2Error} does for a reply it could read.
  *
+ * With `retryFields`, an `invalid_grant` body also yields `auth_session` and `verification_required`, which the
+ * passkey exchange needs to tell a wrong one-time code (retryable) from a terminal failure.
+ *
  * Only fills what {@link toOAuth2Error} left empty, so errors it already read are returned unchanged.
  * Never throws: a body that is missing, already consumed, not JSON or without a string `error` leaves
  * the result as {@link toOAuth2Error} returned it.
  *
  * @internal
  */
-export async function toOAuth2ErrorAsync(e: unknown): Promise<OAuth2Error> {
-  const base = toOAuth2Error(e);
+export async function toOAuth2ErrorAsync(
+  e: unknown,
+  options?: { retryFields?: boolean }
+): Promise<OAuth2Error & RecoveredRetryFields> {
+  const base: OAuth2Error & RecoveredRetryFields = toOAuth2Error(e);
   const response = typeof e === 'object' && e !== null ? (e as { cause?: unknown }).cause : undefined;
   if (!(response instanceof Response)) {
     return base;
@@ -171,17 +186,30 @@ export async function toOAuth2ErrorAsync(e: unknown): Promise<OAuth2Error> {
     try {
       const parsed: unknown = JSON.parse(await response.clone().text());
       if (typeof parsed === 'object' && parsed !== null) {
-        const { error, error_description, mfa_token, mfa_requirements } = parsed as {
-          error?: unknown;
-          error_description?: unknown;
-          mfa_token?: unknown;
-          mfa_requirements?: unknown;
-        };
+        const { error, error_description, mfa_token, mfa_requirements, auth_session, verification_required } =
+          parsed as {
+            error?: unknown;
+            error_description?: unknown;
+            mfa_token?: unknown;
+            mfa_requirements?: unknown;
+            auth_session?: unknown;
+            verification_required?: unknown;
+          };
         if (typeof error === 'string' && error !== '') {
           base.error = error;
           base.error_description = typeof error_description === 'string' ? error_description : '';
           // Same lift as `toOAuth2Error` does for an `mfa_required` reply it could read, so
           // `isMfaRequiredError` can narrow the error and the caller can continue with the MFA APIs.
+          if (options?.retryFields && error === 'invalid_grant') {
+            if (typeof auth_session === 'string') {
+              base.auth_session = auth_session;
+            }
+            if (Array.isArray(verification_required)) {
+              base.verification_required = verification_required.filter(
+                (identifier): identifier is 'email' | 'phone' => identifier === 'email' || identifier === 'phone'
+              );
+            }
+          }
           if (error === 'mfa_required') {
             base.mfa_token = typeof mfa_token === 'string' ? mfa_token : undefined;
             if (typeof mfa_requirements === 'object' && mfa_requirements !== null) {
@@ -257,7 +285,7 @@ export function classifyTokenFailure(e: unknown): TokenFailureDetails | undefine
     const claim = inner?.cause?.claim ?? inner?.claim;
     return typeof claim === 'string' ? { reason: 'claim_mismatch', claim } : { reason: 'claim_mismatch' };
   }
-  if (e instanceof TypeError || err.code === 'OAUTH_TIMEOUT' || err.code === 'OAUTH_ABORT') {
+  if (err.code === 'OAUTH_TIMEOUT' || err.code === 'OAUTH_ABORT') {
     return { reason: 'network' };
   }
   return undefined;

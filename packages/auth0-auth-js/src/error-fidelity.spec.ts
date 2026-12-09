@@ -175,6 +175,34 @@ describe('toOAuth2ErrorAsync', () => {
     expect(result.headers?.get('x-id')).toBe('1');
   });
 
+  describe('retryFields', () => {
+    const invalidGrant = (body: unknown) =>
+      withResponse(new Response(JSON.stringify(body), { status: 403, headers: { 'content-type': 'text/plain' } }));
+
+    test('recovers auth_session and verification_required from an invalid_grant body', async () => {
+      const result = await toOAuth2ErrorAsync(
+        invalidGrant({ error: 'invalid_grant', auth_session: 'sess', verification_required: ['email', 'phone', 'x'] }),
+        { retryFields: true }
+      );
+
+      expect(result.error).toBe('invalid_grant');
+      expect(result.auth_session).toBe('sess');
+      expect(result.verification_required).toEqual(['email', 'phone']);
+    });
+
+    test('recovers nothing without the option, or for an error other than invalid_grant', async () => {
+      const body = { error: 'invalid_grant', auth_session: 'sess', verification_required: ['email'] };
+
+      const without = await toOAuth2ErrorAsync(invalidGrant(body));
+      expect(without.auth_session).toBeUndefined();
+      expect(without.verification_required).toBeUndefined();
+
+      const other = await toOAuth2ErrorAsync(invalidGrant({ ...body, error: 'access_denied' }), { retryFields: true });
+      expect(other.auth_session).toBeUndefined();
+      expect(other.verification_required).toBeUndefined();
+    });
+  });
+
   test('behaves like toOAuth2Error when the cause is not a Response', async () => {
     expect(await toOAuth2ErrorAsync(new Error('plain'))).toMatchObject({ error: '', message: 'plain' });
     expect(await toOAuth2ErrorAsync('text')).toEqual({ error: 'unknown_error', error_description: 'text' });
@@ -205,7 +233,9 @@ describe('classifyTokenFailure', () => {
   });
 
   test('classifies a request that did not complete as network', () => {
-    expect(classifyTokenFailure(new TypeError('fetch failed'))).toEqual({ reason: 'network' });
+    const failed = new TypeError('fetch failed');
+    tagTokenFailure(failed, 'network');
+    expect(classifyTokenFailure(failed)).toEqual({ reason: 'network' });
     expect(classifyTokenFailure(Object.assign(new Error('t'), { code: 'OAUTH_TIMEOUT' }))).toEqual({ reason: 'network' });
     expect(classifyTokenFailure(Object.assign(new Error('a'), { code: 'OAUTH_ABORT' }))).toEqual({ reason: 'network' });
   });
@@ -214,6 +244,10 @@ describe('classifyTokenFailure', () => {
     const e = new Error('discovery failed');
     tagTokenFailure(e, 'discovery');
     expect(classifyTokenFailure(e)).toEqual({ reason: 'discovery' });
+  });
+
+  test('does not call every TypeError a network failure', () => {
+    expect(classifyTokenFailure(new TypeError('Headers.set: "a\nb" is an invalid header value.'))).toBeUndefined();
   });
 
   test('returns undefined for an error reply from Auth0 and for non-objects', () => {
@@ -361,6 +395,73 @@ describe('passkey get-token: errors Auth0 does not send as a JSON error', () => 
 
     expect(err).toBeInstanceOf(PasskeyGetTokenError);
     expect(err.reason).toBeUndefined();
+  });
+
+  test('does not call an unreadable client assertion signing key a discovery failure', async () => {
+    const err = await catchError<PasskeyGetTokenError>(
+      newClient({
+        clientSecret: undefined,
+        clientAssertionSigningKey: 'not a PKCS8 key',
+      }).passkey.getTokenByPasskey({ authSession: 's', credential })
+    );
+
+    expect(err).toBeInstanceOf(PasskeyGetTokenError);
+    expect(err.reason).toBeUndefined();
+  });
+
+  test('does not call a header that is not valid a network failure, and sends no request', async () => {
+    let requests = 0;
+    server.use(
+      http.post(tokenEndpoint, () => {
+        requests++;
+        return HttpResponse.json({});
+      })
+    );
+
+    const err = await catchError<PasskeyGetTokenError>(
+      newClient().passkey.getTokenByPasskey(
+        { authSession: 's', credential },
+        { headers: { 'x-trace': 'a\nb' } }
+      )
+    );
+
+    expect(err).toBeInstanceOf(PasskeyGetTokenError);
+    expect(err.reason).toBeUndefined();
+    expect(requests).toBe(0);
+  });
+
+  describe('retry fields of a reply that is not read as JSON', () => {
+    const textPlain = (body: unknown) =>
+      new HttpResponse(JSON.stringify(body), { status: 403, headers: { 'content-type': 'text/plain' } });
+
+    test('keeps a wrong one-time code retryable', async () => {
+      server.use(
+        http.post(tokenEndpoint, () =>
+          textPlain({ error: 'invalid_grant', auth_session: 'sess', verification_required: ['email'] })
+        )
+      );
+
+      const err = await catchError<PasskeyGetTokenError>(
+        newClient().passkey.getTokenByPasskey({ authSession: 's', credential })
+      );
+
+      expect(err.cause?.error).toBe('invalid_grant');
+      expect(err.isRetryable).toBe(true);
+      expect(err.authSession).toBe('sess');
+      expect(err.verificationRequired).toEqual(['email']);
+    });
+
+    test('keeps an invalid_grant without an auth_session terminal', async () => {
+      server.use(http.post(tokenEndpoint, () => textPlain({ error: 'invalid_grant' })));
+
+      const err = await catchError<PasskeyGetTokenError>(
+        newClient().passkey.getTokenByPasskey({ authSession: 's', credential })
+      );
+
+      expect(err.cause?.error).toBe('invalid_grant');
+      expect(err.isRetryable).toBe(false);
+      expect(err.authSession).toBeUndefined();
+    });
   });
 });
 

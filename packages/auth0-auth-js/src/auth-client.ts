@@ -34,7 +34,13 @@ import { isE164PhoneNumber } from './passwordless/utils.js';
 import { DatabaseClient } from './database/database-client.js';
 import { AnonymousSessionClient } from './anonymous-session/anonymous-session-client.js';
 import { createTelemetryFetch, getTelemetryConfig, type TelemetryConfig } from './telemetry.js';
-import { MAX_TIMER_MS, composeRequestFetch, createCapturingFetch, createTimeoutFetch } from './request-fetch.js';
+import {
+  MAX_TIMER_MS,
+  composeRequestFetch,
+  createCapturingFetch,
+  createTimeoutFetch,
+  tagNetworkFailures,
+} from './request-fetch.js';
 import {
   AuthClientOptions,
   BackchannelAuthenticationOptions,
@@ -463,7 +469,7 @@ export class AuthClient {
 
     this.#telemetryConfig = getTelemetryConfig(options.telemetry);
     const telemetryFetch = createTelemetryFetch(
-      options.customFetch ?? ((...args) => fetch(...args)),
+      tagNetworkFailures(options.customFetch ?? ((...args) => fetch(...args))),
       this.#telemetryConfig
     );
     // Every request (openid-client, jose, discovery and the sub-clients) goes through this one fetch,
@@ -512,7 +518,7 @@ export class AuthClient {
         // The passkey token exchange authenticates the client like any other
         // grant; `#discover()` throws `MissingClientAuthError` for public
         // clients that have no credentials configured.
-        const { serverMetadata } = await this.#discoverTagged(() => this.#discover());
+        const { serverMetadata } = await this.#discover();
 
         // Build a dedicated configuration so the passkey JSON fetch shim is not
         // applied to the shared configuration used by other grants. The passkey
@@ -564,7 +570,7 @@ export class AuthClient {
         // clients that have no credentials configured; the OTP grant requires a
         // confidential client. When request options are supplied it returns a
         // per-call configuration carrying a request-scoped fetch.
-        const { configuration } = await this.#discoverTagged(() => this.#discoverForRequest(requestOptions));
+        const { configuration } = await this.#discoverForRequest(requestOptions);
 
         if (capture) {
           // Per-invocation only — NEVER hoist to class field (concurrent calls would share capturedResponse).
@@ -632,23 +638,6 @@ export class AuthClient {
       useMtls: this.#options.useMtls,
       customFetch: this.#customFetch,
     });
-  }
-
-  /**
-   * Runs a discovery step and marks a failure to fetch or read the discovery document as
-   * `discovery` (see {@link TokenFailureReason}), so a sub-client that rebuilds the error can report it.
-   * Errors that are not about discovery itself (missing client authentication, an unsupported mTLS
-   * setup) are left unmarked.
-   */
-  async #discoverTagged<T>(step: () => Promise<T>): Promise<T> {
-    try {
-      return await step();
-    } catch (e) {
-      if (!(e instanceof MissingClientAuthError) && !(e instanceof NotSupportedError)) {
-        tagTokenFailure(e, 'discovery');
-      }
-      throw e;
-    }
   }
 
   #getDiscoveryCacheKey(): string {
@@ -782,19 +771,27 @@ export class AuthClient {
     // document and never authenticates, so `None()` is sufficient and keeps this
     // fetch shareable between strict and optional callers.
     const discoveryPromise = (async () => {
-      const configuration = await client.discovery(
-        this.#server.issuer,
-        this.#options.clientId,
-        { use_mtls_endpoint_aliases: this.#options.useMtls },
-        client.None(),
-        {
-          [client.customFetch]: this.#customFetch,
-          ...(this.#options.allowInsecureRequests && { execute: [client.allowInsecureRequests] }),
-          ...(this.#options.httpTimeout !== undefined && {
-            timeout: openidClientTimeoutSeconds(this.#options.httpTimeout),
-          }),
-        }
-      );
+      let configuration: client.Configuration;
+      try {
+        configuration = await client.discovery(
+          this.#server.issuer,
+          this.#options.clientId,
+          { use_mtls_endpoint_aliases: this.#options.useMtls },
+          client.None(),
+          {
+            [client.customFetch]: this.#customFetch,
+            ...(this.#options.allowInsecureRequests && { execute: [client.allowInsecureRequests] }),
+            ...(this.#options.httpTimeout !== undefined && {
+              timeout: openidClientTimeoutSeconds(this.#options.httpTimeout),
+            }),
+          }
+        );
+      } catch (e) {
+        // Marked here, around the fetch of the discovery document only, so that a failure of client
+        // authentication setup (an unreadable signing key) is not reported as a discovery failure.
+        tagTokenFailure(e, 'discovery');
+        throw e;
+      }
 
       const serverMetadata = configuration.serverMetadata();
       this.#discoveryCache.set(cacheKey, { serverMetadata });
