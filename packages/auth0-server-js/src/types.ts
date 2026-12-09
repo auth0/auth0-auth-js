@@ -324,6 +324,8 @@ export interface TokenSet {
    * case-insensitively. With DPoP the server can still decline to bind and return a Bearer token.
    *
    * `undefined` for tokens stored before this field existed, until their next refresh.
+   * Never set on tokens returned by `anonymous.createSession()` or `anonymous.getAccessToken()`;
+   * anonymous tokens are always Bearer.
    */
   tokenType?: string;
 }
