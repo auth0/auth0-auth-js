@@ -109,6 +109,7 @@
   - [`logout()` applies `RequestOptions` to revocation only](#logout-applies-requestoptions-to-revocation-only)
   - [Sub-client argument shapes](#sub-client-argument-shapes)
   - [Methods that do not accept `RequestOptions`](#methods-that-do-not-accept-requestoptions)
+- [Using DPoP](#using-dpop)
 - [Enterprise Connect](#enterprise-connect)
   - [Domain Discovery](#enterprise-connect-domain-discovery)
   - [Handling the Callback](#enterprise-connect-callback)
@@ -3327,3 +3328,34 @@ await serverClient.database.signUp(
 - `startInteractiveLogin`, `startLinkUser` and `startUnlinkUser` build a redirect URL through the underlying auth-js URL builders, which do not accept `RequestOptions`. (They may still trigger a one-time OIDC discovery fetch on a cold cache.)
 - `buildSessionTransferRedirect` is a pure URL builder and performs no request at all.
 - `handleBackchannelLogout` is excluded because the auth-js method it delegates to, `verifyLogoutToken`, takes no `requestOptions`. Its JWKS fetch therefore always uses the client's configured `customFetch` and cannot be given a per-request `signal`. A future auth-js minor may close this gap.
+
+## Using DPoP
+
+[DPoP](https://www.rfc-editor.org/rfc/rfc9449) (RFC 9449) binds the access token to a key pair that your server holds. Pass the key pair as `dpopKeyPair` in the `RequestOptions` argument of the calls that need it.
+
+Use one stable ES256 (P-256) key pair for the whole application. The session does not store the key, so your application must keep it and pass it again on every call. A token refresh without it sends no proof, and Auth0 silently returns a Bearer token that replaces the stored DPoP token, with no error.
+
+```ts
+import { randomDPoPKeyPair } from 'openid-client';
+import { calculateJwkThumbprint } from 'jose';
+
+// Generate once, and keep it for the lifetime of the application.
+const dpopKeyPair = await randomDPoPKeyPair('ES256');
+const jkt = await calculateJwkThumbprint(await crypto.subtle.exportKey('jwk', dpopKeyPair.publicKey));
+
+// 1. Bind the authorization code to the key.
+const authorizationUrl = await serverClient.startInteractiveLogin(
+  { authorizationParams: { dpop_jkt: jkt } },
+  storeOptions
+);
+
+// 2. Send the proof with the code exchange.
+await serverClient.completeInteractiveLogin(callbackUrl, storeOptions, { dpopKeyPair });
+
+// 3. Send the proof with every refresh.
+const tokenSet = await serverClient.getAccessToken({ audience: 'https://api.example.com' }, storeOptions, { dpopKeyPair });
+```
+
+- Pass the same key at the callback and on every `getAccessToken()` call, and on the other token requests that accept `RequestOptions`.
+- `getUserInfo()` always uses the `DPoP` scheme when given a key, and a Bearer token sent that way is rejected (401). Auth0 returns a Bearer token when the API does not have DPoP enabled, so check the token type first and pass `dpopKeyPair` only for a DPoP token. See "Choosing the authorization scheme" once the token type is exposed to your application.
+- The SDK sends proofs only to Auth0. Proofs for your own APIs are your responsibility: create them with the same key pair and send the access token with the `DPoP` scheme.
