@@ -1625,7 +1625,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @param options {@link TokenByPasswordlessDbConnectionOptions} (`{ authSession, otp, scope?, audience? }`).
    * @param storeOptions Optional options passed to the resolver / stores.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token request; with `dpopKeyPair` the token request carries a DPoP proof.
    *   Applied to the token request.
    *
    * @throws {PasswordlessDbGetTokenError} If the OTP is invalid, expired, or rate-limited. When the

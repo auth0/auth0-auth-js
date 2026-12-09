@@ -3333,15 +3333,23 @@ await serverClient.database.signUp(
 
 [DPoP](https://www.rfc-editor.org/rfc/rfc9449) (RFC 9449) binds the access token to a key pair that your server holds. Pass the key pair as `dpopKeyPair` in the `RequestOptions` argument of the calls that need it.
 
-Use one stable ES256 (P-256) key pair for the whole application. The session does not store the key, so your application must keep it and pass it again on every call. A token refresh without it sends no proof, and Auth0 silently returns a Bearer token that replaces the stored DPoP token, with no error.
+Use one stable ES256 (P-256) key pair for the whole application. The session does not store the key, so your application must keep it and pass it again on every call. Generate it once as extractable, store the JWKs (encrypted, in your secret store), and import them at start-up. A key that lives only in one process breaks after a restart or on a second instance: the cached DPoP token is still served, but the next proof uses a different key, so `getUserInfo()` fails with a 401. `jose` is a dependency of this SDK, not of your app: install it (`npm install jose`) to use it in the sample. A token refresh without it sends no proof, and Auth0 silently returns a Bearer token that replaces the stored DPoP token, with no error.
 
 ```ts
-import { randomDPoPKeyPair } from 'openid-client';
 import { calculateJwkThumbprint } from 'jose';
 
-// Generate once, and keep it for the lifetime of the application.
-const dpopKeyPair = await randomDPoPKeyPair('ES256');
-const jkt = await calculateJwkThumbprint(await crypto.subtle.exportKey('jwk', dpopKeyPair.publicKey));
+// First run only: generate an extractable P-256 (ES256) key and store both JWKs securely.
+const generated = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+const privateJwk = await crypto.subtle.exportKey('jwk', generated.privateKey);
+const publicJwk = await crypto.subtle.exportKey('jwk', generated.publicKey);
+
+// Every start-up: import the stored JWKs, so every instance and every restart uses the same key.
+const algorithm = { name: 'ECDSA', namedCurve: 'P-256' };
+const dpopKeyPair: CryptoKeyPair = {
+  privateKey: await crypto.subtle.importKey('jwk', privateJwk, algorithm, false, ['sign']),
+  publicKey: await crypto.subtle.importKey('jwk', publicJwk, algorithm, true, ['verify']),
+};
+const jkt = await calculateJwkThumbprint(publicJwk);
 
 // 1. Bind the authorization code to the key.
 const authorizationUrl = await serverClient.startInteractiveLogin(
@@ -3357,5 +3365,5 @@ const tokenSet = await serverClient.getAccessToken({ audience: 'https://api.exam
 ```
 
 - Pass the same key at the callback and on every `getAccessToken()` call, and on the other token requests that accept `RequestOptions`.
-- `getUserInfo()` always uses the `DPoP` scheme when given a key, and a Bearer token sent that way is rejected (401). Auth0 returns a Bearer token when the API does not have DPoP enabled, so check the token type first and pass `dpopKeyPair` only for a DPoP token. See "Choosing the authorization scheme" once the token type is exposed to your application.
+- `getUserInfo()` always uses the `DPoP` scheme when given a key, and a Bearer token sent that way is rejected (401). Auth0 returns a Bearer token when the API does not have DPoP enabled, so pass `dpopKeyPair` to `getUserInfo()` only when the token is DPoP-bound.
 - The SDK sends proofs only to Auth0. Proofs for your own APIs are your responsibility: create them with the same key pair and send the access token with the `DPoP` scheme.
