@@ -145,7 +145,7 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
    *
    * @param options The auth session, serialized credential, optional realm/scope/audience/organization, and the `verification` codes when `register()` returned `verificationRequired`.
    * @param storeOptions Optional options used to pass to the State Store (and to resolve the domain in resolver mode).
-   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the token exchange. Use headers to forward the end user's IP address as auth0-forwarded-for.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token exchange; with `dpopKeyPair` it carries a DPoP proof. Use headers to forward the end user's IP address as auth0-forwarded-for.
    * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
    * @throws {PasskeyGetTokenError} If there was an issue exchanging the credential for tokens. No session is persisted. When `isRetryable` is `true`, retry as described above. When the cause is `mfa_required`, use `isMfaRequiredError(error)` to narrow the error and read `cause.mfa_token`. When `cause.error` is `invalid_request`, for example for a missing code, the attempt usually stays open: fix the request and call again with the same `authSession`. Otherwise the attempt is usually over, so start again with `register()` or `challenge()`. A temporary failure, such as rate limiting (`statusCode` 429), can leave it open.
@@ -301,7 +301,7 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
    *
    * @param options The serialized credential, a one-time code for every identifier that still needs one (see `verificationRequired`), and optional scope/audience. Set scope/audience in your server code, never from the request.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the token exchange. Use headers to forward the end user's IP address as auth0-forwarded-for.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token exchange; with `dpopKeyPair` it carries a DPoP proof. Use headers to forward the end user's IP address as auth0-forwarded-for.
    * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}. Any error it throws is rethrown unchanged and nothing is persisted; the transaction is already deleted, as the auth session is used up.
    *
    * @throws {MissingRequiredArgumentError} When `credential` is not provided, or its `response.clientDataJSON` is missing or cannot be read. Auth0 is not called, and the flow is kept.

@@ -90,6 +90,7 @@
   - [Updating the session after a refresh](#updating-the-session-after-a-refresh)
   - [Forcing a refresh](#forcing-a-refresh)
   - [Refreshing before expiry](#refreshing-before-expiry)
+  - [Choosing the authorization scheme](#choosing-the-authorization-scheme)
   - [Passing `StoreOptions`](#passing-storeoptions-10)
 - [Retrieving an Access Token for a Connection](#retrieving-an-access-token-for-a-connection)
   - [Passing `StoreOptions`](#passing-storeoptions-11)
@@ -115,6 +116,7 @@
   - [`logout()` applies `RequestOptions` to revocation only](#logout-applies-requestoptions-to-revocation-only)
   - [Sub-client argument shapes](#sub-client-argument-shapes)
   - [Methods that do not accept `RequestOptions`](#methods-that-do-not-accept-requestoptions)
+- [Using DPoP](#using-dpop)
 - [Enterprise Connect](#enterprise-connect)
   - [Domain Discovery](#enterprise-connect-domain-discovery)
   - [Handling the Callback](#enterprise-connect-callback)
@@ -2646,6 +2648,23 @@ const serverClient = new ServerClient({
 The buffer applies to `getAccessToken`, `getAccessTokenForConnection` and `anonymous.getAccessToken`. It defaults to `0` and must be a finite number >= 0; any other value makes the constructor throw `InvalidConfigurationError`. Keep it well below your access token lifetime, otherwise every call refreshes.
 
 The buffer only moves a renewal earlier, so it applies only when there is something to renew with. When the session has no refresh token, or a call without an `audience` cannot use the session's refresh token because it belongs to another API, `getAccessToken` serves a cached token until it expires. When there is no token to exchange (no refresh token, or with the access token subject no valid access token), `getAccessTokenForConnection` does the same with a cached connection token. `anonymous.getAccessToken` always applies it, because it renews with the anonymous session token.
+### Choosing the authorization scheme
+
+The token set carries the `tokenType` returned by Auth0, lowercased: `'bearer'` or `'dpop'`. Use it to build the `Authorization` header, instead of assuming `Bearer`. Even with DPoP enabled, the server can decline to bind a token and return a Bearer token:
+
+```ts
+// Pass the same key used at login, so a refresh sends a DPoP proof.
+const tokenSet = await serverClient.getAccessToken({ audience: 'https://api.example.com' }, undefined, { dpopKeyPair });
+
+const scheme = tokenSet.tokenType?.toLowerCase() === 'dpop' ? 'DPoP' : 'Bearer';
+const headers: Record<string, string> = { Authorization: `${scheme} ${tokenSet.accessToken}` };
+```
+
+Pass the same `dpopKeyPair` you used at login. Without it, a refresh sends no DPoP proof, so Auth0 returns a Bearer token that replaces the DPoP token, with no error. The key only matters when a refresh happens: a cached token that is still valid is returned without any request.
+
+For a DPoP token, each request to your API also needs a `DPoP` header: an ES256 JWT (`typ: dpop+jwt`, with the public key in the `jwk` header) signed with the same key, whose claims are `jti`, `iat`, `htm` (the HTTP method), `htu` (the URL without query or fragment) and `ath` (the base64url SHA-256 of the access token), as described in [RFC 9449](https://www.rfc-editor.org/rfc/rfc9449).
+
+`tokenType` is `undefined` for tokens stored before this field existed, until their next refresh. It is never set on anonymous tokens (`anonymous.createSession()` / `anonymous.getAccessToken()`), which are always Bearer.
 
 ### Passing `StoreOptions`
 
@@ -3514,3 +3533,42 @@ await serverClient.database.signUp(
 - `startInteractiveLogin`, `startLinkUser` and `startUnlinkUser` build a redirect URL through the underlying auth-js URL builders, which do not accept `RequestOptions`. (They may still trigger a one-time OIDC discovery fetch on a cold cache.)
 - `buildSessionTransferRedirect` is a pure URL builder and performs no request at all.
 - `handleBackchannelLogout` is excluded because the auth-js method it delegates to, `verifyLogoutToken`, takes no `requestOptions`. Its JWKS fetch therefore always uses the client's configured `customFetch` and cannot be given a per-request `signal`. A future auth-js minor may close this gap.
+
+## Using DPoP
+
+[DPoP](https://www.rfc-editor.org/rfc/rfc9449) (RFC 9449) binds the access token to a key pair that your server holds. Pass the key pair as `dpopKeyPair` in the `RequestOptions` argument of the calls that need it.
+
+Use one stable ES256 (P-256) key pair for the whole application. The session does not store the key, so your application must keep it and pass it again on every call. Generate it once as extractable, store the JWKs (encrypted, in your secret store), and import them at start-up. A key that lives only in one process breaks after a restart or on a second instance: the cached DPoP token is still served, but the next proof uses a different key, so `getUserInfo()` fails with a 401. `jose` is a dependency of this SDK, not of your app: install it (`npm install jose`) to use it in the sample. A token refresh without it sends no proof, and Auth0 silently returns a Bearer token that replaces the stored DPoP token, with no error.
+
+```ts
+import { calculateJwkThumbprint } from 'jose';
+
+// First run only: generate an extractable P-256 (ES256) key and store both JWKs securely.
+const generated = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+const privateJwk = await crypto.subtle.exportKey('jwk', generated.privateKey);
+const publicJwk = await crypto.subtle.exportKey('jwk', generated.publicKey);
+
+// Every start-up: import the stored JWKs, so every instance and every restart uses the same key.
+const algorithm = { name: 'ECDSA', namedCurve: 'P-256' };
+const dpopKeyPair: CryptoKeyPair = {
+  privateKey: await crypto.subtle.importKey('jwk', privateJwk, algorithm, false, ['sign']),
+  publicKey: await crypto.subtle.importKey('jwk', publicJwk, algorithm, true, ['verify']),
+};
+const jkt = await calculateJwkThumbprint(publicJwk);
+
+// 1. Bind the authorization code to the key.
+const authorizationUrl = await serverClient.startInteractiveLogin(
+  { authorizationParams: { dpop_jkt: jkt } },
+  storeOptions
+);
+
+// 2. Send the proof with the code exchange.
+await serverClient.completeInteractiveLogin(callbackUrl, storeOptions, { dpopKeyPair });
+
+// 3. Send the proof with every refresh.
+const tokenSet = await serverClient.getAccessToken({ audience: 'https://api.example.com' }, storeOptions, { dpopKeyPair });
+```
+
+- Pass the same key at the callback and on every `getAccessToken()` call, and on the other token requests that accept `RequestOptions`.
+- `getUserInfo()` always uses the `DPoP` scheme when given a key, and a Bearer token sent that way is rejected (401). Auth0 returns a Bearer token when the API does not have DPoP enabled, so pass `dpopKeyPair` to `getUserInfo()` only when the token is DPoP-bound.
+- The SDK sends proofs only to Auth0. Proofs for your own APIs are your responsibility: create them with the same key pair and send the access token with the `DPoP` scheme.

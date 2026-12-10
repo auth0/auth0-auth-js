@@ -30,7 +30,7 @@
     },
     "dependencies": {
         "jose": "^6.1.0",
-        "openid-client": "^6.8.0"
+        "openid-client": "^6.9.1"
     },
     "devDependencies": {
         "@auth0/typescript-config": "*",

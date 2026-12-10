@@ -935,7 +935,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * Takes an URL, extract the Authorization Code flow query parameters and requests a token.
    * @param url The URl from which the query params should be extracted to exchange for a token.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code-for-token exchange.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the code-for-token exchange; with `dpopKeyPair` it carries a DPoP proof.
    * @param options Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteInteractiveLoginOptions}.
    *
    * @throws {MissingTransactionError} When no transaction was found. With `enableParallelTransactions`, that
@@ -1150,7 +1150,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * Takes an URL, extract the Authorization Code flow query parameters and requests a token.
    * @param url The URl from which the query params should be extracted to exchange for a token.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code-for-token exchange.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the code-for-token exchange; with `dpopKeyPair` it carries a DPoP proof.
    * @param options Optional options. `beforeSessionSaved` runs once the session is built, before it is saved, as in {@link completeInteractiveLogin}; see {@link CompleteInteractiveLoginOptions}.
    *
    * @throws {MissingTransactionError} When no transaction was found.
@@ -1240,7 +1240,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * Takes an URL, extract the Authorization Code flow query parameters and requests a token.
    * @param url The URl from which the query params should be extracted to exchange for a token.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code-for-token exchange.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the code-for-token exchange; with `dpopKeyPair` it carries a DPoP proof.
    * @param options Optional options. `beforeSessionSaved` runs once the session is built, before it is saved, as in {@link completeInteractiveLogin}; see {@link CompleteInteractiveLoginOptions}.
    *
    * @throws {MissingTransactionError} When no transaction was found.
@@ -1274,7 +1274,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @see https://auth0.com/docs/get-started/authentication-and-authorization-flow/client-initiated-backchannel-authentication-flow
    * @param options Options used to configure the backchannel login process.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the backchannel authorize request and the token polling that follows it.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the backchannel authorize request and the token polling that follows it; with `dpopKeyPair` the token request carries a DPoP proof.
    * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
    * @throws {BackchannelAuthenticationError} If there was an issue when doing backchannel authentication.
@@ -1500,7 +1500,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @param options Discriminated completion options (`connection`, identifier, `verificationCode`).
    * @param storeOptions Optional options passed to the resolver / stores.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the token request.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token request; with `dpopKeyPair` it carries a DPoP proof.
    * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
    * @throws {PasswordlessVerifyError} If the code is invalid, expired, or rate-limited. When the
@@ -1617,7 +1617,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @param url The callback URL containing the authorization `code` and `state`.
    * @param storeOptions Optional options passed to the resolver / stores.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the code exchange.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the code exchange; with `dpopKeyPair` the exchange carries a DPoP proof.
    * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
    * @throws {MissingTransactionError} If no magic-link transaction was found. With `enableParallelTransactions`
@@ -1774,7 +1774,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @param options {@link TokenByPasswordlessDbConnectionOptions} (`{ authSession, otp, scope?, audience? }`).
    * @param storeOptions Optional options passed to the resolver / stores.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token request; with `dpopKeyPair` the token request carries a DPoP proof.
    * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *   Applied to the token request.
    *
@@ -1958,8 +1958,10 @@ export class ServerClient<TStoreOptions = unknown> {
    * @param options Options containing the access token and an optional expected subject
    *                for OIDC subject-consistency validation.
    * @param storeOptions Optional store options, used to resolve the domain in resolver mode.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch) forwarded
-   *                to the underlying `/userinfo` request.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair) forwarded
+   *                to the underlying `/userinfo` request. With `dpopKeyPair` the request uses the `DPoP` scheme with a
+   *                proof, so pass it only for a DPoP-bound access token (`token_type` `DPoP`): a Bearer token sent this way
+   *                is rejected (401). Auth0 returns a Bearer token when the API does not have DPoP enabled.
    * @throws {UserInfoError} When the `/userinfo` request fails or the subject check fails.
    * @returns A Promise resolving to the UserInfo claims.
    *
@@ -2028,7 +2030,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @param options Optional options for requesting a specific audience/scope, skipping the cache or enabling full response.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch). Only supported with the options form (second overload). A cache hit returns before any network call, so `requestOptions` (including `signal`) is a no-op on that path; it applies only to the refresh-token exchange on a cache miss.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Only supported with the options form (second overload). A cache hit returns before any network call, so `requestOptions` (including `signal`) is a no-op on that path; it applies only to the refresh-token exchange on a cache miss; with `dpopKeyPair` the token request carries a DPoP proof. Pass the same key pair as at login, or a refresh sends no proof and returns a Bearer token that replaces the stored DPoP token.
    * @param hooks Optional hooks. `beforeSessionSaved` runs after a refresh, before the new state is saved; see {@link GetAccessTokenHooks}. Only supported with the options form.
    *
    * @remarks
@@ -2208,6 +2210,7 @@ export class ServerClient<TStoreOptions = unknown> {
       scope: tokenEndpointResponse.scope,
       expiresAt: tokenEndpointResponse.expiresAt,
       audience: audience,
+      ...(tokenEndpointResponse.tokenType !== undefined && { tokenType: tokenEndpointResponse.tokenType }),
     };
 
     if (resolvedOptions?.fullResponse) {
@@ -2232,7 +2235,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @param options - Options for retrieving an access token for a connection.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch). A cache hit returns before any network call, so `requestOptions` (including `signal`) is a no-op on that path; it applies only to the Token Vault exchange on a cache miss.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). A cache hit returns before any network call, so `requestOptions` (including `signal`) is a no-op on that path; it applies only to the Token Vault exchange on a cache miss; with `dpopKeyPair` the token request carries a DPoP proof.
    *
    * @throws {TokenForConnectionError} If the session has no token to exchange or there was an issue requesting the access token.
    *
@@ -2614,7 +2617,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @param options Options for the custom token exchange, including the subject token and its type.
    * @param storeOptions Optional options passed to the StateStore.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the token exchange.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token exchange; with `dpopKeyPair` it carries a DPoP proof.
    * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
    *
    * @throws {TokenExchangeError} If the exchange fails or the subject token is invalid.
@@ -2713,7 +2716,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @param options Options for the custom token exchange, including the subject token and its type.
    * @param storeOptions Optional options passed to the StateStore (used only for domain resolution in resolver mode).
-   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the token exchange.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token exchange; with `dpopKeyPair` it carries a DPoP proof.
    *
    * @throws {TokenExchangeError} If the exchange fails or the subject token is invalid.
    * @throws {MissingClientAuthError} If client credentials are not configured.
@@ -2778,7 +2781,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @param options Options including the developer-supplied `subjectToken`/`subjectTokenType` and an optional explicit `actor`.
    * @param storeOptions Optional options used to read the agent session (for the actor) and resolve the request domain.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the STT exchange, and to the refresh of an expired agent session ID token when one is needed to resolve the actor.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the STT exchange, and to the refresh of an expired agent session ID token when one is needed to resolve the actor; with `dpopKeyPair` the STT exchange carries a DPoP proof.
    *
    * @throws {TokenExchangeError} With code `actor_unavailable` when no explicit actor is given and no usable session ID token can be resolved — no logged-in agent, a session that belongs to a different domain in resolver mode, or an expired ID token that cannot be refreshed (raised before the exchange). When the refresh itself failed, `cause` carries the server's error; for `mfa_required`, `isMfaRequiredError(error)` narrows it and `cause.mfa_token` is set. With code `unexpected_issued_token_type` when the server answers with a token that is not a session transfer token (`issued_token_type` missing or not the session-transfer URN). With the default code when the exchange itself fails; a server-side `setactor_required` or `session_transfer_disabled` condition is surfaced via `cause.error` / `cause.error_description`. An organization the tenant rejects also surfaces here.
    * @throws {MissingClientAuthError} When client credentials are not configured (STT requires a confidential client).

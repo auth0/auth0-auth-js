@@ -1752,3 +1752,19 @@ describe('updateStateData with login - the login replaces every older token set 
     expect(state.tokenSets.map((t) => t.accessToken)).toEqual(['<old1>', '<old2>', '<new>']);
   });
 });
+
+const tokenResponse = (overrides: Partial<TokenResponse> = {}) =>
+  ({
+    accessToken: '<access_token_new>',
+    expiresAt: Math.floor(Date.now() / 1000) + 500,
+    scope: 'a b',
+    ...overrides,
+  }) as TokenResponse;
+
+test('updateStateData - stores tokenType when the response has one, and omits it otherwise', () => {
+  const withType = updateStateData('<audience>', undefined, tokenResponse({ tokenType: 'dpop' }));
+  const withoutType = updateStateData('<audience>', undefined, tokenResponse());
+
+  expect(withType.tokenSets[0]!.tokenType).toBe('dpop');
+  expect(withoutType.tokenSets[0]).not.toHaveProperty('tokenType');
+});

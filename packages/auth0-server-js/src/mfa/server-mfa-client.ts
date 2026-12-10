@@ -113,7 +113,7 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * @param storeOptions - Optional options forwarded to the session store (and used to resolve the
    *   domain in resolver mode). Can be omitted when using the built-in stores in static mode; required
    *   if your custom store needs extra context (e.g. a request object) or you are in resolver mode.
-   * @param requestOptions - Optional per-request options (signal, headers, customFetch).
+   * @param requestOptions - Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token request; with `dpopKeyPair` the token request carries a DPoP proof.
    * @param loginOptions - Optional options. `beforeSessionSaved` runs once the session is built, before it is saved;
    *   see {@link CompleteLoginOptions}.
    * @returns The tokens returned by Auth0 after successful verification

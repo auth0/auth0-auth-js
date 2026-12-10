@@ -350,6 +350,17 @@ export interface TokenSet {
    * there; it is not part of the typed API. `scope` is authoritative for what the token actually carries.
    */
   requestedScope?: string;
+
+  /**
+   * The token type returned by the authorization server, lowercased by the underlying OAuth
+   * client: `"bearer"` or `"dpop"`. Use it to choose the `Authorization` scheme; compare it
+   * case-insensitively. With DPoP the server can still decline to bind and return a Bearer token.
+   *
+   * `undefined` for tokens stored before this field existed, until their next refresh.
+   * Never set on tokens returned by `anonymous.createSession()` or `anonymous.getAccessToken()`;
+   * anonymous tokens are always Bearer.
+   */
+  tokenType?: string;
 }
 
 export interface ConnectionTokenSet {
