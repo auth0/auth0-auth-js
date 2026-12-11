@@ -1393,6 +1393,9 @@ Read more above in [Configuring the Store](#configuring-the-store)
 
 ## Starting Link User
 
+> [!WARNING]
+> `startLinkUser()` and `startUnlinkUser()` are deprecated and will be removed in a future major version. Use Connected Accounts instead.
+
 As user-linking is a two-step process, it begins with configuring a `redirect_uri`, which is the URL Auth0 will redirect the user to after succesful authentication to complete the user-linking. Once configured, call `startLinkUser` and redirect the user to the returned authorization URL:
 
 ```ts
@@ -1480,6 +1483,9 @@ const authorizeUrl = await serverClient.startLinkUser({}, storeOptions);
 Read more above in [Configuring the Transaction and State Store](#configuring-the-transaction-and-state-store)
 
 ## Completing Link User
+
+> [!WARNING]
+> `completeLinkUser()` and `completeUnlinkUser()` are deprecated and will be removed in a future major version. Use Connected Accounts instead.
 
 As user-linking is a two-step process, after starting it, it also needs to be completed. This can be achieved using the SDK's `completeLinkUser()`.
 

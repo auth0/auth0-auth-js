@@ -1098,6 +1098,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @returns A promise resolving to a URL object, representing the URL to redirect the user-agent to to request authorization at Auth0.
    *
    * @category Account Linking
+   *
+   * @deprecated `startLinkUser()` will be removed in a future major version. Use Connected Accounts instead.
    */
   public async startLinkUser(options: StartLinkUserOptions, storeOptions?: TStoreOptions) {
     const stateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
@@ -1160,6 +1162,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @returns A promise resolving to an object, containing the original appState (if present).
    *
    * @category Account Linking
+   *
+   * @deprecated `completeLinkUser()` will be removed in a future major version. Use Connected Accounts instead.
    */
   public async completeLinkUser<TAppState = unknown>(
     url: URL,
@@ -1189,6 +1193,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @returns A promise resolving to a URL object, representing the URL to redirect the user-agent to to request authorization at Auth0.
    *
    * @category Account Linking
+   *
+   * @deprecated `startUnlinkUser()` will be removed in a future major version. Use Connected Accounts instead.
    */
   public async startUnlinkUser(options: StartUnlinkUserOptions, storeOptions?: TStoreOptions) {
     const stateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
@@ -1250,6 +1256,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * @returns A promise resolving to an object, containing the original appState (if present).
    *
    * @category Account Linking
+   *
+   * @deprecated `completeUnlinkUser()` will be removed in a future major version. Use Connected Accounts instead.
    */
   public async completeUnlinkUser<TAppState = unknown>(
     url: URL,
