@@ -349,6 +349,7 @@ export enum NotSupportedErrorCode {
   MTLS_WITHOUT_CUSTOMFETCH_NOT_SUPPORT = 'mtls_without_custom_fetch_not_supported',
   RP_INITIATED_LOGOUT_NOT_SUPPORTED = 'rp_initiated_logout_not_supported_error',
   MTLS_ENDPOINT_ALIASES_MISSING = 'mtls_endpoint_aliases_missing',
+  EMBEDDED_CLIENT_ASSERTION_NOT_SUPPORTED = 'embedded_client_assertion_not_supported_error',
 }
 
 /**
