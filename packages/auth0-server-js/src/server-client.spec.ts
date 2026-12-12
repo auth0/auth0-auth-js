@@ -10438,7 +10438,10 @@ describe('requestSessionTransferToken - beforeSessionSaved on the actor refresh'
 
     expect(beforeSessionSaved).toHaveBeenCalledWith(
       expect.objectContaining({ idToken: freshIdToken, refreshToken: '<new_refresh_token>' }),
-      { idTokenClaims: { sub: 'agent_123', name: 'Agent' } }
+      {
+        idTokenClaims: { sub: 'agent_123', name: 'Agent' },
+        previousStateData: expect.objectContaining({ refreshToken: '<refresh_token>' }),
+      }
     );
     expect(stateStore.set).toHaveBeenCalledWith(
       expect.any(String),
@@ -17773,6 +17776,58 @@ describe('beforeSessionSaved on the logins without a redirect callback', () => {
     expect(beforeSessionSaved).not.toHaveBeenCalled();
     expect(stateStore.set).not.toHaveBeenCalled();
   });
+
+  const storedSession = (): StateData => ({
+    user: { sub: 'user_123', iss: `https://${domain}/`, custom: 'kept' },
+    idToken: '<id_token_old>',
+    refreshToken: '<refresh_token_old>',
+    tokenSets: [],
+    internal: { sid: '<sid>', createdAt: now() - 100 },
+  });
+
+  test('mfa.verify with origin refresh passes previousStateData: a copy of the session as stored before', async () => {
+    vi.spyOn(Object.getPrototypeOf(probe.mfa), 'verify').mockResolvedValue(loginTokenResponse({ sid: '<sid>' }));
+    const stored = storedSession();
+    const snapshot = structuredClone(stored);
+    const { serverClient } = setup(stored);
+    let seen: StateData | undefined;
+    const beforeSessionSaved = vi.fn((stateData: StateData, context: { previousStateData?: StateData }) => {
+      seen = structuredClone(context.previousStateData);
+      // A copy: changing it changes nothing.
+      context.previousStateData!.user!.custom = 'changed';
+      return stateData;
+    });
+
+    await serverClient.mfa.verify(
+      { mfaToken: '<mfa_token>', factorType: 'otp', otp: '123456', origin: 'refresh' },
+      undefined,
+      undefined,
+      { beforeSessionSaved }
+    );
+
+    expect(beforeSessionSaved).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual(snapshot);
+    expect(stored.user!.custom).toBe('kept');
+  });
+
+  test('mfa.verify with origin login passes no previousStateData', async () => {
+    vi.spyOn(Object.getPrototypeOf(probe.mfa), 'verify').mockResolvedValue(loginTokenResponse({ sid: '<sid_new>' }));
+    const { serverClient } = setup(storedSession());
+    const beforeSessionSaved = vi.fn(
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      (stateData: StateData, _context: { previousStateData?: StateData }) => stateData
+    );
+
+    await serverClient.mfa.verify(
+      { mfaToken: '<mfa_token>', factorType: 'otp', otp: '123456', origin: 'login' },
+      undefined,
+      undefined,
+      { beforeSessionSaved }
+    );
+
+    expect(beforeSessionSaved).toHaveBeenCalledTimes(1);
+    expect(beforeSessionSaved.mock.calls[0]![1]).not.toHaveProperty('previousStateData');
+  });
 });
 describe('getAccessToken - beforeSessionSaved', () => {
   const now = () => Math.floor(Date.now() / 1000);
@@ -17878,7 +17933,10 @@ describe('getAccessToken - beforeSessionSaved', () => {
           user: expect.objectContaining({ name: 'New' }),
           tokenSets: [expect.objectContaining({ accessToken: '<access_token_refreshed>' })],
         }),
-        { idTokenClaims: expect.objectContaining({ sub: 'user_123', name: 'New' }) }
+        {
+          idTokenClaims: expect.objectContaining({ sub: 'user_123', name: 'New' }),
+          previousStateData: expect.objectContaining({ refreshToken: '<refresh_token>', user: expect.objectContaining({ name: 'Old' }) }),
+        }
       );
       expect(stateStore.set.mock.calls[0]![1]).toBe(replaced);
       // The return value is not affected by the hook.
@@ -17906,7 +17964,30 @@ describe('getAccessToken - beforeSessionSaved', () => {
 
       expect(beforeSessionSaved).toHaveBeenCalledWith(expect.objectContaining({ idToken: '<id_token>' }), {
         idTokenClaims: undefined,
+        previousStateData: expect.anything(),
       });
+    });
+
+    test('passes previousStateData: a copy of the session as stored before the refresh', async () => {
+      // No new refresh token, so the new state keeps the stored `internal` object.
+      vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockResolvedValue(refreshResponse());
+      const stored = session([cachedTokenSet(-10)]);
+      const snapshot = structuredClone(stored);
+      const { serverClient } = setup({ stored });
+      let previous: StateData | undefined;
+
+      await serverClient.getAccessToken({ audience, scope: 'read:data' }, {}, undefined, {
+        beforeSessionSaved: (stateData, { previousStateData }) => {
+          previous = previousStateData;
+          // Changing the new state does not reach the previous one, even where the two shared objects.
+          stateData.internal.createdAt = 0;
+          return stateData;
+        },
+      });
+
+      expect(previous).toEqual(snapshot);
+      expect(previous).not.toBe(stored);
+      expect(previous!.user!.name).toBe('Old');
     });
 
     test('a throwing hook saves nothing and rethrows the same error', async () => {
