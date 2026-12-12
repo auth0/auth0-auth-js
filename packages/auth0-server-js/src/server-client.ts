@@ -180,11 +180,11 @@ const readLogoutHintClaims = (idToken: string): { sid?: string; aud?: string | s
   }
 };
 
-// Chooses the hint that lets Auth0 skip the confirmation prompt. The `sid` names the Auth0 session that a hint
-// belongs to, so the ID token is sent first when it has a `sid` and was issued to this application. Otherwise the
-// `sid` of the session is sent as `logout_hint`. When no `sid` is known at all (logins through a grant, such as a
-// passkey or passwordless login, give an ID token without one), no hint is sent and Auth0 asks the user: an ID token
-// without a `sid` names no session.
+// Chooses the hint that lets Auth0 skip the confirmation prompt. The ID token is sent when it was issued to this
+// application, with or without a `sid`: logins through a grant, such as a passkey or passwordless login, give an ID
+// token without one, and Auth0 accepts it, skips the prompt and ends the session of its own cookie. Auth0 refuses an
+// ID token issued to another application, so the `sid` of the session is sent as `logout_hint` instead, when it is
+// known. One hint at most: Auth0 refuses two that do not match.
 const selectLogoutHint = (
   hint: 'id_token_hint' | 'logout_hint',
   stateData: StateData | undefined,
@@ -198,7 +198,7 @@ const selectLogoutHint = (
   const claims = idToken ? readLogoutHintClaims(idToken) : {};
   const sendIdToken = hint === 'id_token_hint' && idToken !== undefined && claims.aud === clientId;
 
-  if (sendIdToken && claims.sid) {
+  if (sendIdToken) {
     return { idTokenHint: idToken };
   }
 
