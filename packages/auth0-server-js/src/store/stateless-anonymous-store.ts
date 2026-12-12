@@ -57,8 +57,10 @@ export interface StatelessAnonymousStoreOptions extends EncryptedStoreOptions {
    * Lifetime of an anonymous session in seconds, used to work out the cookie's `Max-Age`.
    *
    * Default: 30 days, matching the Auth0 default. This should match
-   * `sessions.anonymous.lifetime_in_minutes` on your tenant. It is only a client-side
-   * bound: Auth0 is the authority on when the anonymous session token stops working, and a
+   * `sessions.anonymous.lifetime_in_minutes` on your tenant, or be shorter to end anonymous
+   * sessions on the browser sooner. When Auth0 reports when the session token expires, the
+   * cookie ends at the earlier of the two. It is only a client-side bound: Auth0 is the
+   * authority on when the anonymous session token stops working, and a
    * request made after that point fails with `AnonymousSessionExpiredError` regardless of
    * what is configured here.
    */
@@ -172,14 +174,14 @@ export class StatelessAnonymousStore<TStoreOptions> extends AbstractAnonymousSto
   }
 
   /**
-   * Absolute expiry of the anonymous session, in Unix seconds.
-   *
-   * Prefers the value Auth0 reports. `sessionTokenExpiresAt` is not populated yet, because
-   * `auth0-auth-js` does not surface `session_expires_in` from the token response; until it
-   * does, this falls back to the configured lifetime measured from creation.
+   * Absolute expiry of the anonymous session, in Unix seconds: the configured lifetime measured from creation,
+   * capped by the expiry Auth0 reports (`sessionTokenExpiresAt`, from `session_expires_in`) when there is one. The
+   * cookie never outlives the session token, and a shorter configured lifetime is kept.
    */
   #getExpiration(anonymousStateData: AnonymousStateData): number {
-    return anonymousStateData.sessionTokenExpiresAt ?? anonymousStateData.createdAt + this.#sessionTokenLifetime;
+    const configured = anonymousStateData.createdAt + this.#sessionTokenLifetime;
+    const reported = anonymousStateData.sessionTokenExpiresAt;
+    return reported === undefined ? configured : Math.min(reported, configured);
   }
 
   #getCookieKeys(identifier: string, options?: TStoreOptions): string[] {
