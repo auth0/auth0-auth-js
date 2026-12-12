@@ -424,6 +424,16 @@ export class ServerClient<TStoreOptions = unknown> {
     if (this.#options.httpTimeout !== undefined && !isValidHttpTimeout(this.#options.httpTimeout)) {
       throw new InvalidConfigurationError('httpTimeout must be a positive integer (milliseconds)');
     }
+    // The same rules as the AuthClient's, checked here for the same reason.
+    if (this.#options.clockSkew !== undefined && !Number.isFinite(this.#options.clockSkew)) {
+      throw new InvalidConfigurationError('clockSkew must be a finite number of seconds.');
+    }
+    if (
+      this.#options.clockTolerance !== undefined &&
+      !(Number.isFinite(this.#options.clockTolerance) && this.#options.clockTolerance >= 0)
+    ) {
+      throw new InvalidConfigurationError('clockTolerance must be a finite, non-negative number of seconds.');
+    }
 
     this.#authClientOptions = {
       clientId: this.#options.clientId,
@@ -434,6 +444,8 @@ export class ServerClient<TStoreOptions = unknown> {
       discoveryCache: this.#options.discoveryCache,
       customFetch: this.#options.customFetch,
       httpTimeout: this.#options.httpTimeout,
+      clockSkew: this.#options.clockSkew,
+      clockTolerance: this.#options.clockTolerance,
       useMtls: this.#options.useMtls,
     };
 

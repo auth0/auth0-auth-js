@@ -7651,6 +7651,43 @@ describe('passwordless (session layer)', () => {
     expect(authorization).toMatch(/^DPoP /);
   });
 
+  test.each([120, -120])('FT-10d2: clockSkew %s shifts the iat of the DPoP proof', async (clockSkew) => {
+    let proof: string | null = null;
+    server.use(
+      http.post(mockOpenIdConfiguration.token_endpoint, async ({ request }) => {
+        proof = request.headers.get('dpop');
+        return HttpResponse.json({
+          access_token: accessToken,
+          id_token: await generateToken(domain, 'user_123', '<client_id>'),
+          expires_in: 86400,
+          token_type: 'DPoP',
+        });
+      })
+    );
+
+    const now = Math.floor(Date.now() / 1000);
+    await newServerClient({ clockSkew }).completePasswordless(
+      { connection: 'email', email: 'jane@example.com', verificationCode: '123456' },
+      undefined,
+      { dpopKeyPair: await newDpopKeyPair() }
+    );
+
+    const iat = decodeProof(proof).iat as number;
+    expect(Math.abs(iat - (now + clockSkew))).toBeLessThanOrEqual(2);
+  });
+
+  test.each([
+    { clockSkew: NaN },
+    { clockSkew: Infinity },
+    { clockTolerance: -1 },
+    { clockTolerance: NaN },
+  ])('rejects %o at construction, in both domain modes', (extra) => {
+    expect(() => newServerClient(extra)).toThrow(InvalidConfigurationError);
+    expect(() => newServerClient({ ...extra, domain: () => Promise.resolve(domain) })).toThrow(
+      InvalidConfigurationError
+    );
+  });
+
   test.each([{ fullResponse: false }, { fullResponse: true }])(
     'FT-10e: getAccessToken refresh sends a DPoP proof (fullResponse: $fullResponse)',
     async ({ fullResponse }) => {
