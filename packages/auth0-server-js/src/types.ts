@@ -1008,15 +1008,15 @@ export interface LogoutOptions extends Pick<BuildLogoutUrlOptions, 'returnTo' | 
    * confirmation prompt.
    *
    * - `'none'` (default): sends no hint, so Auth0 asks the user to confirm the logout. Any other value does the same.
-   * - `'id_token_hint'`: sends the session's ID token as `id_token_hint`, but only when the token has a `sid`
-   *   claim and was issued to this application. Otherwise the SDK sends the session's `sid` as `logout_hint`,
-   *   when it knows it.
+   * - `'id_token_hint'`: sends the session's ID token as `id_token_hint` when it was issued to this application,
+   *   also when it has no `sid` claim. Otherwise the SDK sends the session's `sid` as `logout_hint`, when it knows it.
    * - `'logout_hint'`: sends the session's `sid` as `logout_hint`. Use it to keep the ID token, which carries the
    *   user's profile claims, out of the URL. It also keeps the URL short.
    *
-   * The SDK sends one hint at most. It sends none when there is no session, when the session belongs to another
-   * Auth0 domain, or when it knows no `sid`: a passkey or passwordless login gives an ID token without one, and an
-   * ID token without a `sid` names no session, so Auth0 asks the user instead.
+   * The SDK sends one hint at most, because Auth0 refuses an `id_token_hint` and a `logout_hint` that do not match.
+   * It sends none when there is no session, or when the session belongs to another Auth0 domain. With
+   * `'logout_hint'`, it also sends none when it knows no `sid`: a passkey or passwordless login gives an ID token
+   * without one, so use `'id_token_hint'` for those.
    *
    * Only pass a hint when your own route has checked that the user triggered the logout. Code that can't check, like a
    * logout route built into a framework, should keep the default.

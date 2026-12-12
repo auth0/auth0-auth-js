@@ -16017,13 +16017,13 @@ describe('logout hints', () => {
       expect(url.searchParams.size).toBe(4);
     });
 
-    test('should send the session id as logout_hint when the ID token has no sid', async () => {
+    test('should add the id_token_hint when the ID token has no sid', async () => {
       const serverClient = createServerClient(await createStore(sessionWith({ idToken: idTokenWithoutSid })));
 
       const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
-      expect(url.searchParams.get('logout_hint')).toBe('<sid>');
-      expect(url.searchParams.has('id_token_hint')).toBe(false);
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithoutSid);
+      expect(url.searchParams.has('logout_hint')).toBe(false);
       expect(url.searchParams.size).toBe(3);
     });
 
@@ -16045,17 +16045,22 @@ describe('logout hints', () => {
       expect(url.searchParams.has('id_token_hint')).toBe(false);
     });
 
-    test('should send no hint when the ID token has no sid and the session has no session id', async () => {
+    test('should add the id_token_hint when the ID token has no sid and the session has no session id', async () => {
+      // A passkey or passwordless login: Auth0 accepts the token, skips the prompt and ends the session of its cookie.
       const session = sessionWith({
         idToken: idTokenWithoutSid,
         internal: { sid: undefined as unknown as string, createdAt: Math.floor(Date.now() / 1000) },
       });
       const serverClient = createServerClient(await createStore(session));
 
-      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithoutSid);
+      expect(url.searchParams.has('logout_hint')).toBe(false);
+      expect(url.searchParams.size).toBe(3);
     });
 
-    test('should send no hint when the sid of the ID token and the session id are empty strings', async () => {
+    test('should add the id_token_hint when the sid of the ID token and the session id are empty strings', async () => {
       const idTokenWithEmptySid = await generateToken(domain, 'user_123', clientId, undefined, { sid: '' });
       const session = sessionWith({
         idToken: idTokenWithEmptySid,
@@ -16063,17 +16068,23 @@ describe('logout hints', () => {
       });
       const serverClient = createServerClient(await createStore(session));
 
-      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithEmptySid);
+      expect(url.searchParams.has('logout_hint')).toBe(false);
     });
 
-    test('should send no hint when the ID token has no sid and the session has no internal data', async () => {
+    test('should add the id_token_hint when the ID token has no sid and the session has no internal data', async () => {
       const session = sessionWith({
         idToken: idTokenWithoutSid,
         internal: undefined as unknown as StateData['internal'],
       });
       const serverClient = createServerClient(await createStore(session));
 
-      expectNoHints(await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' }));
+      const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
+
+      expect(url.searchParams.get('id_token_hint')).toBe(idTokenWithoutSid);
+      expect(url.searchParams.has('logout_hint')).toBe(false);
     });
 
     test('should not add a hint when no sid is known and the ID token was issued to another application', async () => {
@@ -16147,14 +16158,14 @@ describe('logout hints', () => {
       expect(url.searchParams.has('id_token_hint')).toBe(false);
     });
 
-    test('should ignore a sid claim that is not a string and use the session id', async () => {
+    test('should add the id_token_hint when the sid claim is not a string', async () => {
       const idToken = await generateToken(domain, 'user_123', clientId, undefined, { sid: 42 });
       const serverClient = createServerClient(await createStore(sessionWith({ idToken })));
 
       const url = await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
-      expect(url.searchParams.get('logout_hint')).toBe('<sid>');
-      expect(url.searchParams.has('id_token_hint')).toBe(false);
+      expect(url.searchParams.get('id_token_hint')).toBe(idToken);
+      expect(url.searchParams.has('logout_hint')).toBe(false);
     });
 
     test('should still add the id_token_hint when the session has no internal data', async () => {
