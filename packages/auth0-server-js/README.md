@@ -59,6 +59,8 @@ For an issuer with a path, such as `https://myorg.okta.com/oauth2/default`, set 
 
 To put a time limit on each HTTP request the SDK makes to Auth0, set `httpTimeout` in milliseconds. It is not set by default. See [Configuring a request time limit](./EXAMPLES.md#configuring-a-request-time-limit).
 
+If your server's clock differs from Auth0's, set `clockSkew` or `clockTolerance` (in seconds) so ID tokens near expiry are not refused. Neither is set by default. See [Configuring the clock options](./EXAMPLES.md#configuring-the-clock-options).
+
 
 ### 3. Configuring the Store
 
