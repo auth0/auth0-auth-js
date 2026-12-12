@@ -29,7 +29,7 @@ const logoutUrl = await authClient.buildLogoutUrl({
 });
 ```
 
-The specification says the server should accept an expired ID token here, so you don't need to refresh it just to log out. Only send an ID token that has a `sid` claim, which names the Auth0 session it belongs to. Not every ID token has one, so check for it before you send the token.
+The specification says the server should accept an expired ID token here, so you don't need to refresh it just to log out. Only send an ID token that was issued to your application: Auth0 refuses one issued to another application. An ID token without a `sid` claim, as after a passkey or passwordless login, works too: Auth0 skips the page and ends the session of its own cookie.
 
 The ID token carries the user's profile claims and becomes part of the URL, which can end up in server and proxy logs and in the browser history. Servers and proxies also limit URL length, often to between 4 KB and 8 KB. If either is a concern, pass the `sid` claim of the ID token as `logoutHint` instead. The SDK sends it as the `logout_hint` parameter, and Auth0 skips the page for it too:
 
@@ -46,7 +46,7 @@ const logoutUrl = await authClient.buildLogoutUrl({
 > Leaving out the hint only helps where Auth0 shows that page: with RP-Initiated Logout enabled and the logout going to `end_session_endpoint`. `/v2/logout` (the `'auto'` fallback, or `strategy: 'v2'`) and tenants that turned the prompt off never ask, so there a `GET` route that any site can trigger logs the user out with or without a hint. Use a `POST` route with CSRF protection in those cases.
 
 > [!NOTE]
-> You only need one of `idTokenHint` and `logoutHint`. If you send both, make sure they belong to the same session. If the ID token belongs to a different session than the one in the user's browser, the specification requires the server to ask the user anyway.
+> You only need one of `idTokenHint` and `logoutHint`. If you send both, they must belong to the same session: Auth0 refuses a `logoutHint` that does not match the `sid` of the ID token, or, for an ID token without a `sid`, the session of its cookie. If the ID token belongs to a different session than the one in the user's browser, the specification requires the server to ask the user anyway.
 
 ## Passing `state`
 
