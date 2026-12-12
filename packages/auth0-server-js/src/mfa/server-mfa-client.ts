@@ -177,10 +177,13 @@ export class ServerMfaClient<TStoreOptions = unknown> {
       builtStateData.internal.sid === existingStateData.internal.sid &&
       builtStateData.internal.createdAt === existingStateData.internal.createdAt;
 
+    // A step-up continues the session, as a refresh does, so the hook gets the session as stored before it, as on a
+    // refresh. A copy: changing it changes nothing.
     const updatedStateData = await runBeforeSessionSaved(
       continuesSession ? builtStateData : applySessionExpiryAtLogin(builtStateData, tokenResponse.claims),
       tokenResponse,
-      loginOptions
+      loginOptions,
+      continuesSession ? structuredClone(existingStateData) : undefined
     );
 
     await this.#options.stateStore.set(

@@ -289,7 +289,8 @@ export function applySessionExpiryAtLogin(stateData: StateData, claims: TokenRes
 export async function runBeforeSessionSaved(
   stateData: StateData,
   tokenEndpointResponse: TokenResponse,
-  options?: CompleteLoginOptions
+  options?: CompleteLoginOptions,
+  previousStateData?: StateData
 ): Promise<StateData> {
   if (!options?.beforeSessionSaved) {
     return stateData;
@@ -298,6 +299,7 @@ export async function runBeforeSessionSaved(
   return options.beforeSessionSaved(stateData, {
     idTokenClaims: tokenEndpointResponse.claims as Record<string, unknown> | undefined,
     authorizationDetails: tokenEndpointResponse.authorizationDetails,
+    ...(previousStateData && { previousStateData }),
   });
 }
 

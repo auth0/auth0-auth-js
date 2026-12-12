@@ -675,6 +675,16 @@ export interface BeforeSessionSavedContext<TAppState = unknown> {
    * session: Auth0 can discard an expired or replayed ticket. Not set by the other logins.
    */
   anonymousSessionLinked?: boolean;
+  /**
+   * The session as it was stored before this update, read just before the tokens were merged into it.
+   * Set only when an existing session is updated by a refresh (`getAccessToken()` and
+   * `requestSessionTransferToken()`) or continued by an MFA step-up (`mfa.verify()` with `origin: 'refresh'` for
+   * the same session); `undefined` on every login, which builds a new session.
+   *
+   * A copy: changing it changes nothing. Use it to compare with the new state, or to carry over values
+   * the new state should keep.
+   */
+  previousStateData?: StateData;
 }
 
 /**
@@ -968,8 +978,9 @@ export interface GetAccessTokenHooks {
    * before it is saved. The returned state is saved exactly as returned. Not called when a cached
    * token is served.
    *
-   * The context carries only `idTokenClaims`: the claims of the new ID token, or `undefined` when
-   * the refresh returned no ID token. When the hook runs, the state already has the claims of the
+   * The context carries `idTokenClaims`: the claims of the new ID token, or `undefined` when the
+   * refresh returned no ID token; and `previousStateData`: the session as it was stored before the
+   * refresh. When the hook runs, the state already has the claims of the
    * new ID token written to `user`, and the claims it does not carry kept as they were; change it
    * here if you want something else, for example to repeat what a login hook did to `user`.
    *

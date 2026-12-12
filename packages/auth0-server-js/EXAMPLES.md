@@ -2608,6 +2608,20 @@ const tokenSet = await serverClient.getAccessToken({ audience: 'https://api.exam
 });
 ```
 
+The context also carries `previousStateData`: the session as it was stored before the refresh. It is a copy, so changing it changes nothing. Use it to compare with the new state, or to carry over a value the new state should keep:
+
+```ts
+const tokenSet = await serverClient.getAccessToken({ audience: 'https://api.example.com' }, storeOptions, undefined, {
+  beforeSessionSaved: (stateData, { previousStateData }) => {
+    // Keep a value your login hook added to `user`, which the claims of the new ID token do not carry.
+    const tenant = previousStateData?.user?.tenant;
+    return tenant && stateData.user ? { ...stateData, user: { ...stateData.user, tenant } } : stateData;
+  },
+});
+```
+
+`previousStateData` is also set for `requestSessionTransferToken()` and for an MFA step-up of the same session (`mfa.verify()` with `origin: 'refresh'`). It is `undefined` on every login, which builds a new session.
+
 > [!WARNING]
 > If the hook throws, the error reaches the caller and nothing is saved. With refresh token rotation, Auth0 has already issued a new refresh token at that point, and it is lost. The next refresh uses the old refresh token, which Auth0 can reject, so the user may have to log in again. Avoid throwing from this hook unless you also end the session.
 
