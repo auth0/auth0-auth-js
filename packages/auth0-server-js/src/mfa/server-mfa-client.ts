@@ -15,6 +15,7 @@ import type {
   ChallengeOptions,
   ChallengeResponse,
   RequestOptions,
+  TokenResponse,
 } from '@auth0/auth0-auth-js';
 
 /** @category Sub-clients */
@@ -119,6 +120,7 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    * @returns The tokens returned by Auth0 after successful verification
    * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code)
    * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @throws {PoppyError} With the `poppy` option, when the login is refused: `invalid_poppy_guest`, `invalid_poppy_agent`, `poppy_guest_not_supported` or `poppy_sign_in_required` (a guest is in the browser and the login is not a signed-in agent's). Nothing is persisted, and `beforeSessionSaved` is not called. A signed-in agent gets a session with the same deadline as the callback gives, and no refresh token; `beforeSessionSaved` is not called for it either.
    */
   async verify(
     options: ServerMfaVerifyOptions,
@@ -131,12 +133,51 @@ export class ServerMfaClient<TStoreOptions = unknown> {
 
     const tokenResponse = await authClient.mfa.verify(options, requestOptions);
 
+    // With the `poppy` option, the guard runs before anything is written. A login that it refuses throws, and a signed-in
+    // agent is saved there, so there is no session to write here. An agent session holds no refresh token, so a
+    // verification for an agent is always a login: the guard gets the audience a login uses.
+    const poppy = await this.#options.completePoppyLogin?.(
+      tokenResponse,
+      { audience: audienceLabel(resolveAudienceOption(options, this.#options.defaultAudience)), domain },
+      storeOptions
+    );
+
+    if (!poppy) {
+      await this.#saveSession(domain, tokenResponse, options, storeOptions, loginOptions);
+    }
+
+    const result: MfaVerifyResponse = {
+      accessToken: tokenResponse.accessToken,
+      tokenType: tokenResponse.tokenType ?? 'bearer',
+      expiresAt: tokenResponse.expiresAt,
+      scope: tokenResponse.scope,
+    };
+
+    if (tokenResponse.idToken) result.idToken = tokenResponse.idToken;
+    // A signed-in agent session has no refresh token, so the caller gets none either.
+    if (tokenResponse.refreshToken && !poppy) result.refreshToken = tokenResponse.refreshToken;
+    if (tokenResponse.recoveryCode) result.recoveryCode = tokenResponse.recoveryCode;
+
+    return result;
+  }
+
+  async #saveSession(
+    domain: string,
+    tokenResponse: TokenResponse,
+    options: ServerMfaVerifyOptions,
+    storeOptions?: TStoreOptions,
+    loginOptions?: CompleteLoginOptions
+  ): Promise<void> {
     const storedStateData = await this.#options.stateStore.get(this.#options.stateStoreIdentifier, storeOptions);
     // A response without an ID token gives `updateStateData` no `iss`/`sub` to compare, so it would
     // keep the stored user. If that session belongs to another tenant, start a fresh one instead of
     // stamping this tenant's domain on the other tenant's user and tokens.
-    const existingStateData =
+    const sameDomainStateData =
       storedStateData && this.#options.isSessionForDomain(storedStateData, domain) ? storedStateData : undefined;
+    // The parent client can decide that the stored session is not built on, and then this verification starts a new one.
+    const existingStateData = this.#options.existingForLogin
+      ? this.#options.existingForLogin(sameDomainStateData)
+      : sameDomainStateData;
 
     // The audience the new token is stored under, by the rule of what Auth0 answered with `mfa_required`. An `audience`
     // key in the call wins, also when it is `''` or `undefined`, which mean no audience.
@@ -196,18 +237,5 @@ export class ServerMfaClient<TStoreOptions = unknown> {
     // Verification is the point at which the login completes, so the anonymous session the
     // visitor may have had is over.
     await this.#options.onUserSessionEstablished?.(storeOptions);
-
-    const result: MfaVerifyResponse = {
-      accessToken: tokenResponse.accessToken,
-      tokenType: tokenResponse.tokenType ?? 'bearer',
-      expiresAt: tokenResponse.expiresAt,
-      scope: tokenResponse.scope,
-    };
-
-    if (tokenResponse.idToken) result.idToken = tokenResponse.idToken;
-    if (tokenResponse.refreshToken) result.refreshToken = tokenResponse.refreshToken;
-    if (tokenResponse.recoveryCode) result.recoveryCode = tokenResponse.recoveryCode;
-
-    return result;
   }
 }

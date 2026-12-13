@@ -104,6 +104,13 @@ import type { StoreIdentifier } from './store/transaction-slot.js';
 import { ServerDatabaseClient } from './database/server-database-client.js';
 import { NullStateStore, applyEnterpriseConnectRestrictions } from './enterprise-connect.js';
 import { ServerAnonymousClient } from './anonymous/server-anonymous-client.js';
+import { completeAgentLogin } from './poppy/agent-login.js';
+import { holdsPoppySession } from './poppy/claims.js';
+import { POPPY_GUEST_IDENTIFIER } from './poppy/constants.js';
+import { assertGuestIdentifierFree, resolvePoppyOptions } from './poppy/options.js';
+import type { ResolvedPoppyOptions } from './poppy/options.js';
+import { ServerPoppyClient } from './poppy/server-poppy-client.js';
+import type { PoppyAgentContext } from './poppy/types.js';
 
 // The `max_age` to enforce at the callback: a non-negative whole number, or a string of digits (surrounding
 // whitespace allowed). Anything else (blank, fractional, negative, hex, exponent, unsafe integer) is not a usable
@@ -219,6 +226,7 @@ export class ServerClient<TStoreOptions = unknown> {
   readonly #stateStore: StateStore<TStoreOptions>;
   readonly #stateStoreIdentifier: string;
   readonly #anonymousSessionIdentifier: string;
+  readonly #passkeyTransactionIdentifier: string;
   readonly #enterpriseConnect: boolean;
   readonly #authClientOptions: Omit<AuthClientOptions, 'domain'>;
   readonly #staticDomain?: string;
@@ -228,6 +236,8 @@ export class ServerClient<TStoreOptions = unknown> {
   readonly #passkeyClient: ServerPasskeyClient<TStoreOptions>;
   readonly #databaseClient: ServerDatabaseClient<TStoreOptions>;
   readonly #anonymousClient?: ServerAnonymousClient<TStoreOptions>;
+  readonly #poppyOptions?: ResolvedPoppyOptions<TStoreOptions>;
+  readonly #poppyClient?: ServerPoppyClient<TStoreOptions>;
 
   /**
    * The underlying `authClient` instance that can be used to interact with the Auth0 Authentication API.
@@ -366,6 +376,27 @@ export class ServerClient<TStoreOptions = unknown> {
     return this.#anonymousClient;
   }
 
+  /**
+   * The Poppy client, for Poppy (Personal Agent Protocol) in the web flow.
+   *
+   * Requires the `poppy` option on the `ServerClient`. Poppy has one issuer, so the `domain` must be a static
+   * string. The option cannot be combined with `enterpriseConnect`: the `ServerClient` throws
+   * `InvalidConfigurationError` when it is. In Enterprise Connect mode this property is not available.
+   *
+   * @throws {InvalidConfigurationError} When no `poppy` option is configured.
+   *
+   * @beta
+   * @category Poppy
+   */
+  public get poppy(): ServerPoppyClient<TStoreOptions> {
+    if (!this.#poppyClient) {
+      throw new InvalidConfigurationError(
+        'poppy is only available when the `poppy` option is configured on the ServerClient.'
+      );
+    }
+    return this.#poppyClient;
+  }
+
   /** @category Getting Started */
   constructor(options: ServerClientOptions<TStoreOptions>) {
     this.#options = options;
@@ -375,6 +406,7 @@ export class ServerClient<TStoreOptions = unknown> {
     this.#keepDomainPath = !!this.#options.keepDomainPath;
     this.#enableParallelTransactions = !!this.#options.enableParallelTransactions;
     this.#anonymousSessionIdentifier = this.#options.anonymousSessionIdentifier || '__a0_anon';
+    this.#passkeyTransactionIdentifier = this.#options.passkeyTransactionIdentifier || '__a0_passkey_tx';
 
     // Only an omitted buffer defaults to 0: an explicit `null` (from JavaScript) is not a number and is rejected.
     const tokenRefreshBuffer = this.#options.tokenRefreshBuffer === undefined ? 0 : this.#options.tokenRefreshBuffer;
@@ -491,6 +523,9 @@ export class ServerClient<TStoreOptions = unknown> {
       isSessionForDomain: (stateData, domain) =>
         !this.#isResolverMode() || this.#getSessionDomain(stateData) === domain,
       onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
+      existingForLogin: (stored) => this.#existingForLogin(stored),
+      completePoppyLogin: (response, input, storeOptions) =>
+        this.#completePoppyLogin(response, { ...input, callback: false }, storeOptions),
     });
 
     // The passkey client resolves the domain per call, so it is available in both
@@ -504,7 +539,7 @@ export class ServerClient<TStoreOptions = unknown> {
         store: this.#transactionStore,
         identifier: {
           option: 'passkeyTransactionIdentifier',
-          identifier: this.#options.passkeyTransactionIdentifier || '__a0_passkey_tx',
+          identifier: this.#passkeyTransactionIdentifier,
         },
         otherIdentifiers: storeIdentifiers,
         isEntry: isPasskeyTransactionData,
@@ -512,6 +547,9 @@ export class ServerClient<TStoreOptions = unknown> {
       defaultScope: this.#options.authorizationParams?.scope,
       defaultAudience: this.#options.authorizationParams?.audience,
       onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
+      existingForLogin: (stored) => this.#existingForLogin(stored),
+      completePoppyLogin: (response, input, storeOptions) =>
+        this.#completePoppyLogin(response, { ...input, callback: false }, storeOptions),
     });
 
     // The database client resolves the domain per call (works in both static and
@@ -538,6 +576,46 @@ export class ServerClient<TStoreOptions = unknown> {
         // and none of it applies to an anonymous identity.
         defaultAudience: this.#options.authorizationParams?.audience,
         tokenRefreshBuffer: this.#tokenRefreshBuffer,
+      });
+    }
+
+    // Poppy has one issuer, so its options are checked against the one static domain (`resolvePoppyOptions` throws in
+    // resolver mode). The check runs here, so a wrong config stops the app when it starts, not on a visitor's login.
+    if (this.#options.poppy) {
+      // The Enterprise Connect callback returns before the Poppy hook, so a guest's token would reach the app as a user.
+      if (this.#enterpriseConnect) {
+        throw new InvalidConfigurationError(
+          'Invalid poppy configuration: poppy cannot be combined with enterpriseConnect.'
+        );
+      }
+
+      this.#poppyOptions = resolvePoppyOptions(this.#options.poppy, { domain: this.#staticDomain });
+
+      // The guest cookie is named after the guest identifier, and that name is also the salt of its encryption. No other
+      // store may share the name or find the guest cookie by the start of its own name. Unlike the slots of the
+      // transaction store, which are checked when they are first used, this is checked here: the guest cookie is always
+      // in the browser of an app with the `poppy` option, whether or not the app uses the passkey methods.
+      assertGuestIdentifierFree([
+        { option: 'stateIdentifier', identifier: this.#stateStoreIdentifier },
+        { option: 'transactionIdentifier', identifier: this.#transactionStoreIdentifier },
+        ...(this.#options.anonymousStore
+          ? [{ option: 'anonymousSessionIdentifier', identifier: this.#anonymousSessionIdentifier }]
+          : []),
+        { option: 'passkeyTransactionIdentifier', identifier: this.#passkeyTransactionIdentifier },
+      ]);
+
+      const { config, protectedResource, guestStore } = this.#poppyOptions;
+      this.#poppyClient = new ServerPoppyClient({
+        config,
+        protectedResource,
+        guestStore,
+        guestStoreIdentifier: POPPY_GUEST_IDENTIFIER,
+        getSession: (storeOptions) => this.getSession(storeOptions),
+        // The `anonymous` getter throws without an anonymous store, so the read is given only when there is one.
+        getAnonymousSession: this.#options.anonymousStore
+          ? (storeOptions) => this.anonymous.getSession(storeOptions)
+          : undefined,
+        getServerMetadata: () => this.#authClient!.getServerMetadata(),
       });
     }
   }
@@ -752,6 +830,152 @@ export class ServerClient<TStoreOptions = unknown> {
   }
 
   /**
+   * Drops the guest of an agent's browser, swallowing store failures.
+   *
+   * Called by {@link ServerClient.logout} first, before the user session and the anonymous session are deleted, so that
+   * a state store that fails to delete cannot leave the guest behind. It is best-effort: a failing guest store must not
+   * block the logout redirect. A guest that stays behind cannot outlive its deadline, because every read of it checks
+   * that.
+   *
+   * No-op without the `poppy` option.
+   */
+  async #discardPoppyGuest(storeOptions?: TStoreOptions): Promise<void> {
+    if (!this.#poppyOptions) {
+      return;
+    }
+
+    try {
+      await this.#poppyOptions.guestStore.delete(POPPY_GUEST_IDENTIFIER, storeOptions);
+    } catch {
+      // best-effort: cleanup must not block the logout
+    }
+  }
+
+  /**
+   * Whether the browser holds a guest of an agent.
+   *
+   * {@link ServerClient.logout} reads it before it drops the guest. A guest is a virtual user without a record in the
+   * users database of Auth0, and the OIDC logout endpoint looks the user of the session up there and fails for it.
+   * So the logout of a guest goes to `/v2/logout`, which does not.
+   *
+   * The deadline is not checked on purpose: a guest that ended a moment ago can still have its Auth0 session. A
+   * store that fails reads as no guest, and the logout then goes on with the state store (see
+   * `usesGuestLogout`): with no session either it takes `/v2/logout`, and otherwise the endpoint
+   * that Auth0 advertises.
+   *
+   * No-op (false) without the `poppy` option.
+   */
+  async #holdsPoppyGuest(storeOptions?: TStoreOptions): Promise<boolean> {
+    if (!this.#poppyOptions) {
+      return false;
+    }
+
+    try {
+      return (await this.#poppyOptions.guestStore.get(POPPY_GUEST_IDENTIFIER, storeOptions)) !== undefined;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Whether the logout of this browser goes to `/v2/logout`: with the `poppy` option, when the browser holds a guest, or
+   * holds no user session at all.
+   *
+   * The second case is a guest that has ended. Its cookie is gone at its deadline, which can come before the end of the
+   * Auth0 session (a short `agentSessionMaxAge`), and the visitor can still log out. With no guest and no session, the
+   * OIDC logout endpoint would be the one for a guest that is not known any more, which fails for a guest on a tenant
+   * that has not got the fix for it. `/v2/logout` ends the Auth0 session of a person as well. This rule can go when
+   * the OIDC logout endpoint works for the anonymous session of a guest on every tenant.
+   *
+   * A state store that fails reads as a session, so that the logout takes the usual endpoint.
+   *
+   * No-op (false) without the `poppy` option.
+   */
+  async #usesGuestLogout(storeOptions?: TStoreOptions): Promise<boolean> {
+    if (!this.#poppyOptions) {
+      return false;
+    }
+
+    if (await this.#holdsPoppyGuest(storeOptions)) {
+      return true;
+    }
+
+    try {
+      return (await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions)) === undefined;
+    } catch (error) {
+      // A cookie whose encrypted value has expired holds no session: a browser drops the cookie at its `Max-Age`, but a
+      // copy can still be sent. The code is checked, and not the class, so it works with any copy of jose. Any other
+      // failure is read as a session that is there, so the logout takes the usual path.
+      return (error as { code?: unknown } | null)?.code === 'ERR_JWT_EXPIRED';
+    }
+  }
+
+  /**
+   * The stored session that a login builds on.
+   *
+   * Every login method that merges into the stored session calls this with it. With the `poppy` option, a stored agent
+   * session (a user session that holds a Poppy Session) is not built on: the login starts a new session from its own
+   * tokens. Otherwise the new session would keep the agent in `act`, add a refresh token, and for some methods lose
+   * the deadline of the agent session, so it would last past that deadline. The login of a person is merged as before.
+   *
+   * Without the `poppy` option the stored session is returned as it is.
+   */
+  #existingForLogin(stored: StateData | undefined): StateData | undefined {
+    return this.#poppyOptions && holdsPoppySession(stored?.user) ? undefined : stored;
+  }
+
+  /**
+   * The guard that every login method runs, with the `poppy` option, once it has the tokens and before it writes any
+   * session. See `completeAgentLogin` for the rules. It throws a `PoppyError` when the login is refused, and then nothing
+   * is written.
+   *
+   * It gives the context of the agent when the login was an agent's and has been saved here (a guest, or a signed-in
+   * agent), and the method then writes nothing more. It gives `undefined` for a person's login, and the method goes on
+   * with the normal login. The regular anonymous session is cleared here after any agent login, a guest's too: the
+   * browser is the agent's now, and a leftover anonymous session would answer for it and would be linked to the next
+   * account that logs in.
+   *
+   * No-op without the `poppy` option.
+   *
+   * @param callback Whether the login is the redirect callback. A guest joins only there.
+   * @param silent Whether the login was started with `prompt=none`. The same guest that comes back from one is a refresh.
+   * @param requestOptions The per-request options of the login. They reach the revocation of the replaced session.
+   */
+  async #completePoppyLogin(
+    response: TokenResponse,
+    input: { audience: string; domain: string; callback: boolean; silent?: boolean },
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<PoppyAgentContext | undefined> {
+    if (!this.#poppyOptions) {
+      return undefined;
+    }
+
+    const poppy = await completeAgentLogin({
+      response,
+      ...input,
+      stateStore: this.#stateStore,
+      stateStoreIdentifier: this.#stateStoreIdentifier,
+      guestStore: this.#poppyOptions.guestStore,
+      guestStoreIdentifier: POPPY_GUEST_IDENTIFIER,
+      agentSessionMaxAge: this.#poppyOptions.agentSessionMaxAge,
+      // The same call as in `logout()`, with the per-request options of the login, so that the `signal` of the caller can
+      // stop a slow `/oauth/revoke`. It finds no token, and throws, when the browser has no session.
+      revokeReplacedSession: () => this.revokeRefreshToken({}, storeOptions, requestOptions),
+      storeOptions,
+    });
+
+    // The browser is the agent's, a guest's or a signed-in agent's, so the regular anonymous session ends with the
+    // login. A guest is not a user, but the anonymous session would still answer for the browser, and the next login
+    // would link it to that person's account.
+    if (poppy) {
+      await this.#clearAnonymousSessionAfterLogin(storeOptions);
+    }
+
+    return poppy;
+  }
+
+  /**
    * Returns whether the anonymous session that `startInteractiveLogin` sent a transfer ticket for is
    * still the anonymous session at the callback, by comparing the digest stored in the transaction
    * with the digest of the session token in the anonymous store.
@@ -923,6 +1147,14 @@ export class ServerClient<TStoreOptions = unknown> {
       transactionState.maxAge = maxAge;
     }
 
+    // With the `poppy` option, the callback needs to know that the login was silent: the same guest that comes back from
+    // a silent login is a refresh, and from any other login it is refused. Without the option nothing is stored, so the
+    // transaction of an app that does not use Poppy is the same as before. The `prompt` is read as the request sends
+    // it: the per-login parameters over the ones of the client.
+    if (this.#poppyOptions && { ...this.#options.authorizationParams, ...authorizationParams }.prompt === 'none') {
+      transactionState.silent = true;
+    }
+
     if (options?.appState) {
       transactionState.appState = options.appState;
     }
@@ -947,7 +1179,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * Takes an URL, extract the Authorization Code flow query parameters and requests a token.
    * @param url The URl from which the query params should be extracted to exchange for a token.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the code-for-token exchange; with `dpopKeyPair` it carries a DPoP proof.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the code-for-token exchange; with `dpopKeyPair` it carries a DPoP proof. For a Poppy guest join, also applied to the best-effort revocation of the replaced session's refresh token.
    * @param options Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteInteractiveLoginOptions}.
    *
    * @throws {MissingTransactionError} When no transaction was found. With `enableParallelTransactions`, that
@@ -957,8 +1189,9 @@ export class ServerClient<TStoreOptions = unknown> {
    *   includes a callback whose `state` is missing or doesn't match the one the login sent, and the transaction is then
    *   deleted.
    * @throws {OrganizationValidationError} When an organization was requested at login and the returned ID token's organization claim is missing or does not match; nothing is persisted.
-   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. Also in Enterprise Connect mode.
-   * @throws {Error} Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired), or, with the `poppy` option, when an agent session has already ended; nothing is persisted. Also in Enterprise Connect mode.
+   * @throws {PoppyError} With the `poppy` option, when the login is refused: `invalid_poppy_guest` when the ID token looks like a guest's but is not a valid one, `invalid_poppy_agent` when its `act` holds a Poppy Session that is not well formed or an agent's token has no valid `sub` or `exp`, and `poppy_sign_in_required` when a guest is in the browser and the login is none of these: a signed-in agent, a new guest, or the same guest coming back from a silent login (`prompt=none`) or after its access token has expired (a person's login, and the same guest coming back from any other login while its token is valid, are refused); nothing is persisted.
+   * @throws {Error} Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted. The hook is not called for the join of an agent's browser.
    *
    * @returns A promise resolving to an object, containing the original appState (if present) and the authorizationDetails (when RAR was used).
    * In Enterprise Connect mode, also includes `idTokenClaims` and `user`, and, as nothing is stored in that mode, the issued
@@ -966,6 +1199,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * When an `anonymousStore` is configured, also includes `anonymousSessionLinked` (also given to `beforeSessionSaved`):
    * `true` when `startInteractiveLogin` sent a transfer ticket for the anonymous session and the anonymous session is
    * still that one; see `BeforeSessionSavedContext.anonymousSessionLinked`.
+   * With the `poppy` option, a login by an agent's browser also includes `poppy`: who is driving the browser, and whether it is signed in. A guest is not a user, so `getSession()` and `getUser()` do not return it. A guest join ends any session in the state store, a person's login too, because the browser is the agent's now. It revokes the refresh token of that session first, best-effort. The regular anonymous session ends with any agent login, a guest's too. The same guest coming back from a silent login (`prompt=none`), or after its access token has expired, renews the token and keeps the creation time and the deadline of the first join (the deadline can only get earlier). The SDK never writes a guest and a person's session together: while a guest is in the browser, a person's login is refused.
    *
    * @remarks
    * This method does not support the `fullResponse` opt-in in v1. It would be added to the
@@ -988,6 +1222,13 @@ export class ServerClient<TStoreOptions = unknown> {
     tokenSet?: TokenSet;
     sessionExpiresAt?: number;
     anonymousSessionLinked?: boolean;
+    /**
+     * Who is driving the browser. It is set when the `poppy` option is on and the login is a join by an agent's
+     * browser.
+     *
+     * @beta
+     */
+    poppy?: PoppyAgentContext;
   }> {
     // With `enableParallelTransactions` the transaction is kept under its `state`, so the callback's `state`
     // finds it. Without it, or for the link/unlink callbacks, which carry no `state`, it is the fixed identifier.
@@ -1068,13 +1309,45 @@ export class ServerClient<TStoreOptions = unknown> {
       };
     }
 
+    // With the `poppy` option, the login goes through the guard first. The join of an agent's browser is a guest or a
+    // signed-in agent, and it never takes the normal path below, so `beforeSessionSaved` is not called for it. A login
+    // that is refused throws here, and nothing is written. A Poppy Session that is not well formed is refused too: it is
+    // not taken for a normal login.
+    const poppy = await this.#completePoppyLogin(
+      tokenEndpointResponse,
+      {
+        audience: audienceLabel(transactionData.audience),
+        domain,
+        callback: true,
+        silent: transactionData.silent === true,
+      },
+      storeOptions,
+      requestOptions
+    );
+
+    if (poppy) {
+      return {
+        appState: transactionData.appState as TAppState | undefined,
+        authorizationDetails: tokenEndpointResponse.authorizationDetails,
+        anonymousSessionLinked,
+        poppy,
+      };
+    }
+
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
     let stateData = applySessionExpiryAtLogin(
-      updateStateData(audienceLabel(transactionData.audience), existingStateData, tokenEndpointResponse, {
-        domain,
-        login: true,
-        requestedScope: transactionData.scope,
-      }),
+      updateStateData(
+        audienceLabel(transactionData.audience),
+        // When the stored session is an agent's, a normal login does not build on it. It would keep the agent in `act`
+        // and the tokens of the join. The session is built again from this login.
+        this.#existingForLogin(existingStateData),
+        tokenEndpointResponse,
+        {
+          domain,
+          login: true,
+          requestedScope: transactionData.scope,
+        }
+      ),
       tokenEndpointResponse.claims
     );
 
@@ -1291,6 +1564,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @throws {BackchannelAuthenticationError} If there was an issue when doing backchannel authentication.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   * @throws {PoppyError} With the `poppy` option, when the login is refused (see `completeInteractiveLogin`): `invalid_poppy_guest`, `invalid_poppy_agent`, `poppy_guest_not_supported` (a guest joins only through `completeInteractiveLogin`) or `poppy_sign_in_required`; nothing is persisted, and `beforeSessionSaved` is not called. A signed-in agent gets a session with the same deadline as the callback gives, and no refresh token; `beforeSessionSaved` is not called for it either.
    * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object, containing the authorizationDetails (when RAR was used).
@@ -1344,27 +1618,38 @@ export class ServerClient<TStoreOptions = unknown> {
       }, requestOptions);
     }
 
-    const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
-
     // Stored under the audience auth-js sent: it merges the client's and the call's `authorizationParams` and drops
     // nullish values, so an `audience` key in the call wins even when it means no audience, as in `resolveAudience`.
     // An empty audience is still sent, but stored under 'default'.
     const audience = resolveAudience(this.#options.authorizationParams, authorizationParams);
-    const stateData = await runBeforeSessionSaved(
-      applySessionExpiryAtLogin(
-        updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
-          domain,
-          login: true,
-          requestedScope: scope,
-        }),
-        tokenEndpointResponse.claims
-      ),
+
+    // With the `poppy` option, the guard runs before anything is written. A login that it refuses throws, and a signed-in
+    // agent is saved there, with the same state and cap as in the callback; `beforeSessionSaved` is not called for it.
+    const poppy = await this.#completePoppyLogin(
       tokenEndpointResponse,
-      loginOptions
+      { audience: audienceLabel(audience), domain, callback: false },
+      storeOptions
     );
 
-    await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
-    await this.#clearAnonymousSessionAfterLogin(storeOptions);
+
+    if (!poppy) {
+      const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
+      const stateData = await runBeforeSessionSaved(
+        applySessionExpiryAtLogin(
+          updateStateData(audienceLabel(audience), this.#existingForLogin(existingStateData), tokenEndpointResponse, {
+            domain,
+            login: true,
+            requestedScope: scope,
+          }),
+          tokenEndpointResponse.claims
+        ),
+        tokenEndpointResponse,
+        loginOptions
+      );
+
+      await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
+      await this.#clearAnonymousSessionAfterLogin(storeOptions);
+    }
 
     const result: LoginBackchannelResult = {
       authorizationDetails: tokenEndpointResponse.authorizationDetails,
@@ -1519,6 +1804,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *   connection requires MFA, the server responds with `mfa_required`; narrow the thrown error
    *   with `isMfaRequiredError(error)` to read `cause.mfa_token`.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   * @throws {PoppyError} With the `poppy` option, when the login is refused (see `completeInteractiveLogin`): `invalid_poppy_guest`, `invalid_poppy_agent`, `poppy_guest_not_supported` (a guest joins only through `completeInteractiveLogin`) or `poppy_sign_in_required`; nothing is persisted, and `beforeSessionSaved` is not called. A signed-in agent gets a session with the same deadline as the callback gives, and no refresh token; `beforeSessionSaved` is not called for it either.
    * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
@@ -1587,24 +1873,34 @@ export class ServerClient<TStoreOptions = unknown> {
             }, requestOptions);
     }
 
-    const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
-
-    // Stored under the audience that was sent.
-    const stateData = await runBeforeSessionSaved(
-      applySessionExpiryAtLogin(
-        updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
-          domain,
-          login: true,
-          requestedScope: scope,
-        }),
-        tokenEndpointResponse.claims
-      ),
+    // With the `poppy` option, the guard runs before anything is written. A login that it refuses throws, and a signed-in
+    // agent is saved there, with the same state and cap as in the callback; `beforeSessionSaved` is not called for it.
+    const poppy = await this.#completePoppyLogin(
       tokenEndpointResponse,
-      loginOptions
+      { audience: audienceLabel(audience), domain, callback: false },
+      storeOptions
     );
 
-    await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
-    await this.#clearAnonymousSessionAfterLogin(storeOptions);
+    if (!poppy) {
+      const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
+
+      // Stored under the audience that was sent.
+      const stateData = await runBeforeSessionSaved(
+        applySessionExpiryAtLogin(
+          updateStateData(audienceLabel(audience), this.#existingForLogin(existingStateData), tokenEndpointResponse, {
+            domain,
+            login: true,
+            requestedScope: scope,
+          }),
+          tokenEndpointResponse.claims
+        ),
+        tokenEndpointResponse,
+        loginOptions
+      );
+
+      await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
+      await this.#clearAnonymousSessionAfterLogin(storeOptions);
+    }
 
     const result: CompletePasswordlessResult = {
       authorizationDetails: tokenEndpointResponse.authorizationDetails,
@@ -1641,6 +1937,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *   then deleted.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. The spent transaction is deleted
    *   first.
+   * @throws {PoppyError} With the `poppy` option, when the login is refused (see `completeInteractiveLogin`): `invalid_poppy_guest`, `invalid_poppy_agent`, `poppy_guest_not_supported` (a guest joins only through `completeInteractiveLogin`) or `poppy_sign_in_required`; nothing is persisted, and `beforeSessionSaved` is not called. A signed-in agent gets a session with the same deadline as the callback gives, and no refresh token; `beforeSessionSaved` is not called for it either.
    * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted. The spent
    *   transaction is already deleted at that point.
    *
@@ -1710,24 +2007,39 @@ export class ServerClient<TStoreOptions = unknown> {
       // see above
     }
 
-    const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
-
-    const stateData = await runBeforeSessionSaved(
-      applySessionExpiryAtLogin(
-        updateStateData(audienceLabel(transactionData.audience), existingStateData, tokenEndpointResponse, {
-          domain,
-          login: true,
-          requestedScope: transactionData.scope,
-        }),
-        tokenEndpointResponse.claims
-      ),
+    // With the `poppy` option, the guard runs before anything is written. A login that it refuses throws, and a signed-in
+    // agent is saved there, with the same state and cap as in the callback; `beforeSessionSaved` is not called for it.
+    const poppy = await this.#completePoppyLogin(
       tokenEndpointResponse,
-      loginOptions
+      { audience: audienceLabel(transactionData.audience), domain, callback: false },
+      storeOptions
     );
 
-    await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
-    // Directly after the user session is written, as on every other login path.
-    await this.#clearAnonymousSessionAfterLogin(storeOptions);
+    if (!poppy) {
+      const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
+
+      const stateData = await runBeforeSessionSaved(
+        applySessionExpiryAtLogin(
+          updateStateData(
+            audienceLabel(transactionData.audience),
+            this.#existingForLogin(existingStateData),
+            tokenEndpointResponse,
+            {
+              domain,
+              login: true,
+              requestedScope: transactionData.scope,
+            }
+          ),
+          tokenEndpointResponse.claims
+        ),
+        tokenEndpointResponse,
+        loginOptions
+      );
+
+      await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
+      // Directly after the user session is written, as on every other login path.
+      await this.#clearAnonymousSessionAfterLogin(storeOptions);
+    }
 
     return {
       authorizationDetails: tokenEndpointResponse.authorizationDetails,
@@ -1794,6 +2106,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *   connection requires a further factor, the server responds with `mfa_required`; narrow the thrown
    *   error with `isMfaRequiredError(error)` to read `cause.mfa_token` and continue via `serverClient.mfa`.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   * @throws {PoppyError} With the `poppy` option, when the login is refused (see `completeInteractiveLogin`): `invalid_poppy_guest`, `invalid_poppy_agent`, `poppy_guest_not_supported` (a guest joins only through `completeInteractiveLogin`) or `poppy_sign_in_required`; nothing is persisted, and `beforeSessionSaved` is not called. A signed-in agent gets a session with the same deadline as the callback gives, and no refresh token; `beforeSessionSaved` is not called for it either.
    * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to the authorizationDetails (when RAR was used).
@@ -1845,26 +2158,36 @@ export class ServerClient<TStoreOptions = unknown> {
       );
     }
 
-    const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
-
-    // A login like the others: its token set goes first with the scope it asked for as the key, the identity comes from
-    // its ID token, the session-expiry ceiling is stamped, and `beforeSessionSaved` runs last. The label `'default'` is
-    // never sent.
-    const stateData = await runBeforeSessionSaved(
-      applySessionExpiryAtLogin(
-        updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
-          domain,
-          login: true,
-          requestedScope: scope,
-        }),
-        tokenEndpointResponse.claims
-      ),
+    // With the `poppy` option, the guard runs before anything is written. A login that it refuses throws, and a signed-in
+    // agent is saved there, with the same state and cap as in the callback; `beforeSessionSaved` is not called for it.
+    const poppy = await this.#completePoppyLogin(
       tokenEndpointResponse,
-      loginOptions
+      { audience: audienceLabel(audience), domain, callback: false },
+      storeOptions
     );
 
-    await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
-    await this.#clearAnonymousSessionAfterLogin(storeOptions);
+    if (!poppy) {
+      const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
+
+      // A login like the others: its token set goes first with the scope it asked for as the key, the identity comes from
+      // its ID token, the session-expiry ceiling is stamped, and `beforeSessionSaved` runs last. The label `'default'` is
+      // never sent.
+      const stateData = await runBeforeSessionSaved(
+        applySessionExpiryAtLogin(
+          updateStateData(audienceLabel(audience), this.#existingForLogin(existingStateData), tokenEndpointResponse, {
+            domain,
+            login: true,
+            requestedScope: scope,
+          }),
+          tokenEndpointResponse.claims
+        ),
+        tokenEndpointResponse,
+        loginOptions
+      );
+
+      await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
+      await this.#clearAnonymousSessionAfterLogin(storeOptions);
+    }
 
     const result: CompletePasswordlessResult = {
       authorizationDetails: tokenEndpointResponse.authorizationDetails,
@@ -2496,6 +2819,14 @@ export class ServerClient<TStoreOptions = unknown> {
    * hint, Auth0 ends its session without asking the user, so make sure only the user can trigger
    * your logout route.
    *
+   * With the `poppy` option, it drops the guest of an agent's browser as well. That is best-effort too: a guest store
+   * that fails does not stop the logout. When the browser held a guest, or holds no session at all, the returned URL is
+   * the `/v2/logout` endpoint of the tenant, whatever `strategy` is and whatever the tenant advertises as its
+   * `end_session_endpoint`, so no hint or `state` is sent. The OIDC logout endpoint fails for the session of a guest on
+   * a tenant that has not got the fix for it, because that user has no record, and it asks the visitor to confirm when
+   * it gets no hint. A guest that has ended can still have its Auth0 session, and then the browser has no guest and no
+   * session either.
+   *
    * @param options Options used to configure the logout process.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch). Applied to the token revocation ONLY. Building the logout URL is local string work and issues no request, so nothing here can affect it.
@@ -2525,6 +2856,10 @@ export class ServerClient<TStoreOptions = unknown> {
 
 
     if (!this.#isResolverMode()) {
+      // Read the browser before it is dropped: it decides which logout endpoint the browser is sent to.
+      const guestLogout = await this.#usesGuestLogout(storeOptions);
+      // The guest goes first: dropping it never throws, so a state store that fails to delete cannot leave it behind.
+      await this.#discardPoppyGuest(storeOptions);
       // The hint comes from the session, so read it before the session is cleared. When that read works, the refresh
       // token to revoke comes from it too, so the store is read once, as without a hint.
       const read = hintToSend(options.hint) ? await this.#readStateForLogout(storeOptions) : undefined;
@@ -2540,6 +2875,11 @@ export class ServerClient<TStoreOptions = unknown> {
       }
       await this.#stateStore.delete(this.#stateStoreIdentifier, storeOptions);
       await this.#discardAnonymousSession(storeOptions);
+      // A guest's logout goes to `/v2/logout`, whatever `strategy` asks for: see `#usesGuestLogout`. That endpoint
+      // takes no hint and no `state`.
+      if (guestLogout) {
+        return this.authClient.buildLogoutUrl({ ...this.#toBuildLogoutUrlOptions(options), strategy: 'v2' });
+      }
       return this.authClient.buildLogoutUrl(
         this.#toBuildLogoutUrlOptions(options, this.#sessionOfDomain(sessionToLogout, this.#staticDomain))
       );
@@ -2637,6 +2977,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {TokenExchangeError} If the exchange fails or the subject token is invalid.
    * @throws {MissingClientAuthError} If client credentials are not configured.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   * @throws {PoppyError} With the `poppy` option, when the login is refused (see `completeInteractiveLogin`): `invalid_poppy_guest`, `invalid_poppy_agent`, `poppy_guest_not_supported` (a guest joins only through `completeInteractiveLogin`) or `poppy_sign_in_required`; nothing is persisted, and `beforeSessionSaved` is not called. A signed-in agent gets a session with the same deadline as the callback gives, and no refresh token; `beforeSessionSaved` is not called for it either.
    * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
    *
    * @returns A promise resolving to an object containing `authorizationDetails` when RAR was used.
@@ -2685,25 +3026,36 @@ export class ServerClient<TStoreOptions = unknown> {
       }, requestOptions);
     }
 
-    const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
     // Stored under the audience that was sent: the exchange sends only `options.audience`, with no fallback to the
     // client's audience.
     const audience = resolveAudienceOption(options, undefined);
-    const stateData = await runBeforeSessionSaved(
-      applySessionExpiryAtLogin(
-        updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
-          domain,
-          login: true,
-          requestedScope: scope,
-        }),
-        tokenEndpointResponse.claims
-      ),
+
+    // With the `poppy` option, the guard runs before anything is written. A login that it refuses throws, and a signed-in
+    // agent is saved there, with the same state and cap as in the callback; `beforeSessionSaved` is not called for it.
+    const poppy = await this.#completePoppyLogin(
       tokenEndpointResponse,
-      loginOptions
+      { audience: audienceLabel(audience), domain, callback: false },
+      storeOptions
     );
 
-    await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
-    await this.#clearAnonymousSessionAfterLogin(storeOptions);
+    if (!poppy) {
+      const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
+      const stateData = await runBeforeSessionSaved(
+        applySessionExpiryAtLogin(
+          updateStateData(audienceLabel(audience), this.#existingForLogin(existingStateData), tokenEndpointResponse, {
+            domain,
+            login: true,
+            requestedScope: scope,
+          }),
+          tokenEndpointResponse.claims
+        ),
+        tokenEndpointResponse,
+        loginOptions
+      );
+
+      await this.#stateStore.set(this.#stateStoreIdentifier, stateData, true, storeOptions);
+      await this.#clearAnonymousSessionAfterLogin(storeOptions);
+    }
 
     const result: LoginWithCustomTokenExchangeResult = {
       authorizationDetails: tokenEndpointResponse.authorizationDetails,

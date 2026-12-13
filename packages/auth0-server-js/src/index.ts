@@ -14,6 +14,7 @@ export type {
   TokenByPasswordlessDbConnectionOptions,
 } from '@auth0/auth0-auth-js';
 export {
+  TokenByCodeError,
   TokenExchangeError,
   TokenRevocationError,
   MissingClientAuthError,
@@ -53,3 +54,4 @@ export * from './mfa/index.js';
 export * from './passkey/index.js';
 export * from './database/index.js';
 export * from './anonymous/index.js';
+export * from './poppy/index.js';
