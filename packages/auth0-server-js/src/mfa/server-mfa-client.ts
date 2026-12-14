@@ -1,8 +1,3 @@
-<<<<<<< origin/beta
-import { updateStateData, applySessionExpiryAtLogin } from '../state/utils.js';
-import type { ServerMfaClientOptions, MfaVerifyResponse } from './types.js';
-import type { TokenResponse } from '@auth0/auth0-auth-js';
-=======
 import {
   updateStateData,
   applySessionExpiryAtLogin,
@@ -12,7 +7,6 @@ import {
 import type { CompleteLoginOptions } from '../types.js';
 import { audienceLabel, mergeScopes, resolveAudienceOption } from '../utils.js';
 import type { ServerMfaClientOptions, MfaVerifyResponse, ServerMfaVerifyOptions } from './types.js';
->>>>>>> origin/main
 import type {
   ListAuthenticatorsOptions,
   AuthenticatorResponse,
@@ -124,11 +118,8 @@ export class ServerMfaClient<TStoreOptions = unknown> {
    *   see {@link CompleteLoginOptions}.
    * @returns The tokens returned by Auth0 after successful verification
    * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code)
-<<<<<<< origin/beta
    * @throws {PoppyError} With the `poppy` option, when the login is refused: `invalid_poppy_guest`, `invalid_poppy_agent`, `poppy_guest_not_supported` or `poppy_sign_in_required` (a guest is in the browser and the login is not a signed-in agent's). Nothing is persisted. A signed-in agent gets a session with the same deadline as the callback gives, and no refresh token.
-=======
    * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
->>>>>>> origin/main
    */
   async verify(
     options: ServerMfaVerifyOptions,
@@ -139,19 +130,83 @@ export class ServerMfaClient<TStoreOptions = unknown> {
     const domain = await this.#options.resolveDomain(storeOptions);
     const authClient = this.#options.getAuthClient(domain);
 
-<<<<<<< origin/beta
-    const audience = options.audience ?? this.#options.defaultAudience;
+    const tokenResponse = await authClient.mfa.verify(options, requestOptions);
+
+    const storedStateData = await this.#options.stateStore.get(this.#options.stateStoreIdentifier, storeOptions);
+    // A response without an ID token gives `updateStateData` no `iss`/`sub` to compare, so it would
+    // keep the stored user. If that session belongs to another tenant, start a fresh one instead of
+    // stamping this tenant's domain on the other tenant's user and tokens.
+    const sessionOfDomain =
+      storedStateData && this.#options.isSessionForDomain(storedStateData, domain) ? storedStateData : undefined;
+    // The parent client can decide that the stored session is not built on (an agent's, with the `poppy` option), and
+    // then this login starts a new one.
+    const existingStateData = this.#options.existingForLogin
+      ? this.#options.existingForLogin(sessionOfDomain)
+      : sessionOfDomain;
+
+    // The audience the new token is stored under, by the rule of what Auth0 answered with `mfa_required`. An `audience`
+    // key in the call wins, also when it is `''` or `undefined`, which mean no audience.
+    // - A login uses the audience of the client, as the logins do.
+    // - A refresh (a step-up of `getAccessToken()`) uses the rule of `getAccessToken()`: a refresh without an audience is
+    //   for the grant of the session's refresh token, which is the latest login's, so it is stored under that login's
+    //   audience (`tokenSets[0]`), and the audience of the client is only the fallback for a session without token sets.
+    const audience =
+      options.origin === 'login'
+        ? audienceLabel(resolveAudienceOption(options, this.#options.defaultAudience))
+        : (resolveAudienceOption(options, undefined) ??
+          existingStateData?.tokenSets[0]?.audience ??
+          this.#options.defaultAudience);
 
     // With the `poppy` option, the guard runs before anything is written. A login that it refuses throws, and a signed-in
     // agent is saved there, so there is no session to write here.
-    const poppy = await this.#options.completePoppyLogin?.(
-      tokenResponse,
-      { audience, domain: this.#options.domain },
-      storeOptions
-    );
+    const poppy = await this.#options.completePoppyLogin?.(tokenResponse, { audience, domain }, storeOptions);
 
     if (!poppy) {
-      await this.#saveSession(tokenResponse, audience, storeOptions);
+      const builtStateData = updateStateData(audience, existingStateData, tokenResponse, {
+        domain,
+        login: options.origin === 'login',
+        // Keyed on the scope the call that raised `mfa_required` asked for, as `getAccessToken()` computes it:
+        // merged with the configured scope, or alone with `mergeScopes: false`, so the key never claims a scope the
+        // token lacks.
+        requestedScope: options.scope
+          ? options.mergeScopes === false
+            ? options.scope
+            : mergeScopes(this.#options.defaultScope, options.scope)
+          : undefined,
+        // A step-up refresh keeps the grant of the refresh token it was raised for, so the audience recorded for it
+        // stays. A login records its own audience. Without `origin`, the step-up is only assumed, so the record is not
+        // carried over: it is never a guess.
+        refreshTokenAudience: options.origin === 'refresh' ? getRefreshTokenAudience(existingStateData) : undefined,
+      });
+
+      // A step-up continues the session it was raised for, so it keeps that session's `session_expiry` ceiling, as a
+      // refresh does: the ceiling is set once, at login. Only a login, or a response that starts a fresh session (no
+      // session before, or another user), sets it from the new ID token.
+      const continuesSession =
+        options.origin !== 'login' &&
+        !!existingStateData &&
+        builtStateData.internal.sid === existingStateData.internal.sid &&
+        builtStateData.internal.createdAt === existingStateData.internal.createdAt;
+
+      // A step-up continues the session, as a refresh does, so the hook gets the session as stored before it, as on a
+      // refresh. A copy: changing it changes nothing.
+      const updatedStateData = await runBeforeSessionSaved(
+        continuesSession ? builtStateData : applySessionExpiryAtLogin(builtStateData, tokenResponse.claims),
+        tokenResponse,
+        loginOptions,
+        continuesSession ? structuredClone(existingStateData) : undefined
+      );
+
+      await this.#options.stateStore.set(
+        this.#options.stateStoreIdentifier,
+        updatedStateData,
+        true,
+        storeOptions
+      );
+
+      // Verification is the point at which the login completes, so the anonymous session the
+      // visitor may have had is over.
+      await this.#options.onUserSessionEstablished?.(storeOptions);
     }
 
     const result: MfaVerifyResponse = {
@@ -167,92 +222,5 @@ export class ServerMfaClient<TStoreOptions = unknown> {
     if (tokenResponse.recoveryCode) result.recoveryCode = tokenResponse.recoveryCode;
 
     return result;
-  }
-
-  async #saveSession(tokenResponse: TokenResponse, audience: string, storeOptions?: TStoreOptions): Promise<void> {
-    const existingStateData = await this.#options.stateStore.get(
-      this.#options.stateStoreIdentifier,
-      storeOptions
-    );
-
-    // The parent client can decide that the stored session is not built on, and then this login starts a new one.
-    const baseStateData = this.#options.existingForLogin
-      ? this.#options.existingForLogin(existingStateData)
-      : existingStateData;
-
-    const updatedStateData = applySessionExpiryAtLogin(
-      updateStateData(audience, baseStateData, tokenResponse, {
-        domain: this.#options.domain,
-      }),
-      tokenResponse.claims
-=======
-    const tokenResponse = await authClient.mfa.verify(options, requestOptions);
-
-    const storedStateData = await this.#options.stateStore.get(this.#options.stateStoreIdentifier, storeOptions);
-    // A response without an ID token gives `updateStateData` no `iss`/`sub` to compare, so it would
-    // keep the stored user. If that session belongs to another tenant, start a fresh one instead of
-    // stamping this tenant's domain on the other tenant's user and tokens.
-    const existingStateData =
-      storedStateData && this.#options.isSessionForDomain(storedStateData, domain) ? storedStateData : undefined;
-
-    // The audience the new token is stored under, by the rule of what Auth0 answered with `mfa_required`. An `audience`
-    // key in the call wins, also when it is `''` or `undefined`, which mean no audience.
-    // - A login uses the audience of the client, as the logins do.
-    // - A refresh (a step-up of `getAccessToken()`) uses the rule of `getAccessToken()`: a refresh without an audience is
-    //   for the grant of the session's refresh token, which is the latest login's, so it is stored under that login's
-    //   audience (`tokenSets[0]`), and the audience of the client is only the fallback for a session without token sets.
-    const audience =
-      options.origin === 'login'
-        ? audienceLabel(resolveAudienceOption(options, this.#options.defaultAudience))
-        : (resolveAudienceOption(options, undefined) ??
-          existingStateData?.tokenSets[0]?.audience ??
-          this.#options.defaultAudience);
-
-    const builtStateData = updateStateData(audience, existingStateData, tokenResponse, {
-      domain,
-      login: options.origin === 'login',
-      // Keyed on the scope the call that raised `mfa_required` asked for, as `getAccessToken()` computes it:
-      // merged with the configured scope, or alone with `mergeScopes: false`, so the key never claims a scope the
-      // token lacks.
-      requestedScope: options.scope
-        ? options.mergeScopes === false
-          ? options.scope
-          : mergeScopes(this.#options.defaultScope, options.scope)
-        : undefined,
-      // A step-up refresh keeps the grant of the refresh token it was raised for, so the audience recorded for it
-      // stays. A login records its own audience. Without `origin`, the step-up is only assumed, so the record is not
-      // carried over: it is never a guess.
-      refreshTokenAudience: options.origin === 'refresh' ? getRefreshTokenAudience(existingStateData) : undefined,
-    });
-
-    // A step-up continues the session it was raised for, so it keeps that session's `session_expiry` ceiling, as a
-    // refresh does: the ceiling is set once, at login. Only a login, or a response that starts a fresh session (no
-    // session before, or another user), sets it from the new ID token.
-    const continuesSession =
-      options.origin !== 'login' &&
-      !!existingStateData &&
-      builtStateData.internal.sid === existingStateData.internal.sid &&
-      builtStateData.internal.createdAt === existingStateData.internal.createdAt;
-
-    // A step-up continues the session, as a refresh does, so the hook gets the session as stored before it, as on a
-    // refresh. A copy: changing it changes nothing.
-    const updatedStateData = await runBeforeSessionSaved(
-      continuesSession ? builtStateData : applySessionExpiryAtLogin(builtStateData, tokenResponse.claims),
-      tokenResponse,
-      loginOptions,
-      continuesSession ? structuredClone(existingStateData) : undefined
->>>>>>> origin/main
-    );
-
-    await this.#options.stateStore.set(
-      this.#options.stateStoreIdentifier,
-      updatedStateData,
-      true,
-      storeOptions
-    );
-
-    // Verification is the point at which the login completes, so the anonymous session the
-    // visitor may have had is over.
-    await this.#options.onUserSessionEstablished?.(storeOptions);
   }
 }

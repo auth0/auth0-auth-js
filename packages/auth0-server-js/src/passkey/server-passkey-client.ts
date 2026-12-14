@@ -475,28 +475,12 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
     storeOptions?: TStoreOptions,
     loginOptions?: CompleteLoginOptions
   ): Promise<PasskeyGetTokenResult> {
-<<<<<<< origin/beta
     // With the `poppy` option, the guard runs before anything is written. A login that it refuses throws, and a signed-in
     // agent is saved there, so there is no session to write here.
     const poppy = await this.#options.completePoppyLogin?.(
       tokenEndpointResponse,
-      { audience: audience ?? 'default', domain },
+      { audience: audienceLabel(audience), domain },
       storeOptions
-=======
-    const existingStateData = await this.#options.stateStore.get(this.#options.stateStoreIdentifier, storeOptions);
-
-    const stateData = await runBeforeSessionSaved(
-      applySessionExpiryAtLogin(
-        updateStateData(audienceLabel(audience), existingStateData, tokenEndpointResponse, {
-          domain,
-          login: true,
-          requestedScope: scope,
-        }),
-        tokenEndpointResponse.claims
-      ),
-      tokenEndpointResponse,
-      loginOptions
->>>>>>> origin/main
     );
 
     if (!poppy) {
@@ -507,9 +491,17 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
         ? this.#options.existingForLogin(existingStateData)
         : existingStateData;
 
-      const stateData = applySessionExpiryAtLogin(
-        updateStateData(audience ?? 'default', baseStateData, tokenEndpointResponse, { domain }),
-        tokenEndpointResponse.claims
+      const stateData = await runBeforeSessionSaved(
+        applySessionExpiryAtLogin(
+          updateStateData(audienceLabel(audience), baseStateData, tokenEndpointResponse, {
+            domain,
+            login: true,
+            requestedScope: scope,
+          }),
+          tokenEndpointResponse.claims
+        ),
+        tokenEndpointResponse,
+        loginOptions
       );
 
       await this.#options.stateStore.set(this.#options.stateStoreIdentifier, stateData, true, storeOptions);

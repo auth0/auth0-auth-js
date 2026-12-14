@@ -256,7 +256,6 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
   clearAnonymousSessionOnLogin?: boolean;
 
   /**
-<<<<<<< origin/beta
    * Turns on Poppy (Personal Agent Protocol) support for the web flow. It is needed for the `poppy` sub-client: reading
    * `serverClient.poppy` without it throws `InvalidConfigurationError`.
    *
@@ -288,10 +287,7 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
   poppy?: PoppyOptions<TStoreOptions>;
 
   /**
-   * Indicates whether the SDK should use the mTLS endpoints if they are available.
-=======
    * Indicates whether the SDK should use the mTLS endpoints.
->>>>>>> origin/main
    *
    * When set to `true`, using a `customFetch` is required, and the discovery document must advertise
    * `mtls_endpoint_aliases.token_endpoint`. Otherwise the underlying `AuthClient` throws a `NotSupportedError`
@@ -583,15 +579,6 @@ export interface TransactionData {
    */
   expiresAt?: number;
   /**
-<<<<<<< origin/beta
-   * Whether the login was started with `prompt=none`. Only the `poppy` option sets it: the same agent guest that comes
-   * back from a silent login is a refresh of its token, and the same guest that comes back from any other login is
-   * refused. Absent otherwise, so a transaction of an app without the `poppy` option is the same as before.
-   *
-   * @internal
-   */
-  silent?: boolean;
-=======
    * SHA-256 digest, hex encoded, of the anonymous session token that `startInteractiveLogin` sent a
    * transfer ticket for. Present only when a ticket was sent; the token itself is never stored. Checked
    * at callback to report `anonymousSessionLinked`.
@@ -605,7 +592,14 @@ export interface TransactionData {
    * at callback.
    */
   maxAge?: number;
->>>>>>> origin/main
+  /**
+   * Whether the login was started with `prompt=none`. Only the `poppy` option sets it: the same agent guest that comes
+   * back from a silent login is a refresh of its token, and the same guest that comes back from any other login is
+   * refused. Absent otherwise, so a transaction of an app without the `poppy` option is the same as before.
+   *
+   * @internal
+   */
+  silent?: boolean;
   [key: string]: unknown;
 }
 
