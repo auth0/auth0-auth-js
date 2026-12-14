@@ -45,12 +45,21 @@ function toConnectedAccount(account: ConnectedAccountApiResponse): ConnectedAcco
  * Reads the problem details (RFC 9457) and the HTTP metadata of an error response.
  */
 async function readErrorResponse(response: Response): Promise<ConnectedAccountsApiErrorResponse> {
-  const body = await response.clone().text();
   const cause: ConnectedAccountsApiErrorResponse = {
     statusCode: response.status,
     headers: filterSensitiveHeaders(response.headers),
-    body,
   };
+
+  let body: string;
+  try {
+    body = await response.clone().text();
+  } catch {
+    // The connection dropped, or the request was aborted, while the body was read: the status and headers still say
+    // what happened, and the error stays the one of the call.
+    return cause;
+  }
+  cause.body = body;
+
   try {
     const parsed: unknown = JSON.parse(body);
     if (typeof parsed === 'object' && parsed !== null) {
@@ -246,9 +255,10 @@ export class ConnectedAccountsClient {
    * @returns A promise resolving to the URL to redirect the user to, and the values to keep for the callback.
    */
   async connect(options: ConnectAccountOptions, requestOptions?: RequestOptions): Promise<ConnectAccountResult> {
-    const codeVerifier = options.codeVerifier ?? client.randomPKCECodeVerifier();
+    // Always generated here, never taken from the caller: the verifier must have the entropy RFC 7636 asks for.
+    const codeVerifier = client.randomPKCECodeVerifier();
     const codeChallenge = await client.calculatePKCECodeChallenge(codeVerifier);
-    const state = options.state ?? client.randomState();
+    const state = client.randomState();
 
     const response = await this.#send(
       'POST',
@@ -273,7 +283,17 @@ export class ConnectedAccountsClient {
       throw new ConnectedAccountsConnectError('Auth0 returned an unexpected response when starting to connect the account.');
     }
 
-    const connectUrl = new URL(connect_uri);
+    // The user is sent to this URL, so it must be one that is safe to send them to: an `https:` URL, also for a tenant
+    // that is reached over `http` for development (that tenant's `connect_uri` is not trusted any more than another's).
+    let connectUrl: URL;
+    try {
+      connectUrl = new URL(connect_uri);
+    } catch (e) {
+      throw new ConnectedAccountsConnectError('Auth0 returned a connect_uri that is not an https URL.', undefined, e);
+    }
+    if (connectUrl.protocol !== 'https:') {
+      throw new ConnectedAccountsConnectError('Auth0 returned a connect_uri that is not an https URL.');
+    }
     connectUrl.searchParams.set('ticket', connect_params.ticket);
 
     return {

@@ -52,15 +52,6 @@ export interface ConnectAccountOptions {
    * Parameters passed on to the identity provider.
    */
   authorizationParams?: Record<string, unknown>;
-  /**
-   * The `state` of the flow. Defaults to a random value, which is returned.
-   */
-  state?: string;
-  /**
-   * The PKCE code verifier. Defaults to a random one, which is returned. The code challenge is always its `S256`
-   * derivation.
-   */
-  codeVerifier?: string;
 }
 
 /**

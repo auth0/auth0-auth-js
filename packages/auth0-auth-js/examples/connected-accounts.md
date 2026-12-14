@@ -72,7 +72,7 @@ const { connectUrl, authSession, codeVerifier, state } = await authClient.connec
 // `expiresIn`, the lifetime of the connect session in seconds, is there when Auth0 sends it.
 ```
 
-The SDK generates the PKCE code verifier (always `S256`) and the `state`. Pass your own `codeVerifier` or `state` to use values you already hold.
+The SDK generates the PKCE code verifier (always `S256`) and the `state`, and returns them. `connect()` throws `ConnectedAccountsConnectError` when the `connect_uri` Auth0 returns is not an `https` URL, also for a tenant you reach over `http` with `allowInsecureRequests`: the user is sent to that URL.
 
 ### Completing the Connection
 

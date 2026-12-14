@@ -166,23 +166,25 @@ describe('ConnectedAccountsClient', () => {
       expect(result.expiresIn).toBeUndefined();
     });
 
-    test('uses a supplied state and code verifier, and derives the challenge from the verifier', async () => {
+    test('always generates its own PKCE code verifier and state', async () => {
       const captured: { request?: Request; body?: Record<string, unknown> } = {};
       answerConnect(captured);
-      const codeVerifier = oidcClient.randomPKCECodeVerifier();
 
+      // The options have no `state` or `codeVerifier`: a value passed anyway (from JavaScript) is not used.
       const result = await createClient().connect({
         accessToken,
         connection: 'google-oauth2',
         redirectUri: 'https://app.example.com/callback',
         state: 'my-state',
-        codeVerifier,
-      });
+        codeVerifier: 'a',
+      } as Parameters<ConnectedAccountsClient['connect']>[0]);
 
-      expect(captured.body!.state).toBe('my-state');
-      expect(captured.body!.code_challenge).toBe(s256(codeVerifier));
-      expect(result.state).toBe('my-state');
-      expect(result.codeVerifier).toBe(codeVerifier);
+      expect(result.state).not.toBe('my-state');
+      expect(result.codeVerifier).not.toBe('a');
+      // RFC 7636: 43 to 128 characters of the unreserved set.
+      expect(result.codeVerifier).toMatch(/^[A-Za-z0-9._~-]{43,128}$/);
+      expect(captured.body!.state).toBe(result.state);
+      expect(captured.body!.code_challenge).toBe(s256(result.codeVerifier));
     });
 
     test('leaves scopes and authorization_params out when not given', async () => {
@@ -289,6 +291,82 @@ describe('ConnectedAccountsClient', () => {
         .catch((e: unknown) => e)) as ConnectedAccountsConnectError;
 
       expect(error.originalError).toBeUndefined();
+    });
+
+    test('keeps the status and headers when the connection drops while the error body is read', async () => {
+      server.use(
+        http.post(connectUrl, () => {
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"title":'));
+              controller.error(new Error('connection dropped'));
+            },
+          });
+          return new HttpResponse(body, { status: 502, headers: { 'x-request-id': 'req-3' } });
+        })
+      );
+
+      const error = (await createClient()
+        .connect({ accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' })
+        .catch((e: unknown) => e)) as ConnectedAccountsConnectError;
+
+      expect(error).toBeInstanceOf(ConnectedAccountsConnectError);
+      expect(error.statusCode).toBe(502);
+      expect(error.headers?.get('x-request-id')).toBe('req-3');
+      expect(error.body).toBeUndefined();
+      expect(error.message).toBe('Failed to start connecting the account.');
+    });
+
+    describe('the connect_uri', () => {
+      const answerWith = (connectUri: string) =>
+        server.use(
+          http.post(connectUrl, () =>
+            HttpResponse.json(
+              { auth_session: 'a', connect_uri: connectUri, connect_params: { ticket: 't' }, expires_in: 1 },
+              { status: 201 }
+            )
+          )
+        );
+
+      test.each([
+        ['not a URL', 'not a url'],
+        ['a javascript: URL', 'javascript:alert(1)//'],
+        ['a data: URL', 'data:text/html,hi'],
+        ['an http: URL', 'http://auth0.local/connect'],
+      ])('is refused when it is %s', async (_, connectUri) => {
+        answerWith(connectUri);
+
+        const error = (await createClient()
+          .connect({ accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' })
+          .catch((e: unknown) => e)) as ConnectedAccountsConnectError;
+
+        expect(error).toBeInstanceOf(ConnectedAccountsConnectError);
+        expect(error.message).toBe('Auth0 returned a connect_uri that is not an https URL.');
+        // The ticket must not end up on such a URL: nothing is returned.
+      });
+
+      test('keeps the original error of a connect_uri that cannot be parsed', async () => {
+        answerWith('not a url');
+
+        const error = (await createClient()
+          .connect({ accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' })
+          .catch((e: unknown) => e)) as ConnectedAccountsConnectError;
+
+        expect(error.originalError).toBeInstanceOf(TypeError);
+      });
+
+      test('is accepted when it is an https URL, with a query of its own kept', async () => {
+        answerWith('https://auth0.local/connect?x=1');
+
+        const result = await createClient().connect({
+          accessToken,
+          connection: 'google-oauth2',
+          redirectUri: 'https://app.example.com/callback',
+        });
+
+        expect(result.connectUrl.searchParams.get('x')).toBe('1');
+        expect(result.connectUrl.searchParams.get('ticket')).toBe('t');
+      });
     });
 
     describe('a response with a WWW-Authenticate challenge', () => {

@@ -188,9 +188,9 @@ describe('AuthClient.connectedAccounts', () => {
     });
   });
 
-  test('works for an http domain with allowInsecureRequests, and for none without it', async () => {
+  test('works for an http domain with allowInsecureRequests, except that a connect_uri must still be https', async () => {
     const insecureDomain = 'insecure.auth0.local';
-    let seen: string | undefined;
+    const seen: string[] = [];
     server.use(
       http.get(`http://${insecureDomain}/.well-known/openid-configuration`, () =>
         HttpResponse.json({
@@ -199,13 +199,16 @@ describe('AuthClient.connectedAccounts', () => {
           token_endpoint: `http://${insecureDomain}/oauth/token`,
         })
       ),
-      http.post(`http://${insecureDomain}/me/v1/connected-accounts/connect`, ({ request }) => {
-        seen = request.url;
-        return HttpResponse.json(
+      http.get(`http://${insecureDomain}/me/v1/connected-accounts/accounts`, ({ request }) => {
+        seen.push(request.url);
+        return HttpResponse.json({ accounts: [{ id: 'cac_1', connection: 'google-oauth2' }] });
+      }),
+      http.post(`http://${insecureDomain}/me/v1/connected-accounts/connect`, () =>
+        HttpResponse.json(
           { auth_session: 'a', connect_uri: `http://${insecureDomain}/connect`, connect_params: { ticket: 't' }, expires_in: 1 },
           { status: 201 }
-        );
-      })
+        )
+      )
     );
 
     expect(() => new AuthClient({ domain: `http://${insecureDomain}`, clientId: '<client_id>' })).toThrow();
@@ -215,9 +218,15 @@ describe('AuthClient.connectedAccounts', () => {
       clientId: '<client_id>',
       allowInsecureRequests: true,
     });
-    await authClient.connectedAccounts.connect(connectOptions);
 
-    expect(seen).toBe(`http://${insecureDomain}/me/v1/connected-accounts/connect`);
+    await expect(authClient.connectedAccounts.list({ accessToken: '<access_token>' })).resolves.toEqual([
+      { id: 'cac_1', connection: 'google-oauth2' },
+    ]);
+    expect(seen).toEqual([`http://${insecureDomain}/me/v1/connected-accounts/accounts`]);
     expect(authClient.connectedAccounts.audience).toBe(`http://${insecureDomain}/me/`);
+    // The user is sent to this URL: it must be https, also against an http tenant.
+    await expect(authClient.connectedAccounts.connect(connectOptions)).rejects.toBeInstanceOf(
+      ConnectedAccountsConnectError
+    );
   });
 });
