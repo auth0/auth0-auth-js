@@ -440,10 +440,10 @@ export interface AnonymousSessionData {
    * Unix timestamp (seconds) at which the anonymous session itself expires (30 days by
    * default, tenant-configurable).
    *
-   * Currently always `undefined`: Auth0 returns the remaining session lifetime as
-   * `session_expires_in` on every anonymous token response, but `@auth0/auth0-auth-js`
-   * does not surface it yet. Until it does, the store falls back to a configured
-   * lifetime measured from {@link AnonymousSessionData.createdAt}.
+   * When Auth0 sends `session_expires_in` on the anonymous token response, this is the absolute
+   * expiry computed from it, and the store caps the session lifetime at it. When the response
+   * omits it, this is `undefined` and the store uses its configured lifetime, measured from
+   * {@link AnonymousSessionData.createdAt}.
    */
   sessionTokenExpiresAt?: number;
   /**
@@ -553,8 +553,8 @@ export interface TransactionData {
   anonymousSessionRef?: string;
   /**
    * The effective `max_age` (in seconds) sent on the authorization request, if any. Carried across
-   * the redirect so the ID token's `auth_time` can be checked against it (plus 30 seconds of clock
-   * tolerance) at callback. Set only for a usable `max_age`: a non-negative whole number, or a string
+   * the redirect so the ID token's `auth_time` can be checked against it (plus the clock tolerance: 30
+   * seconds unless `clockTolerance` is set) at callback. Set only for a usable `max_age`: a non-negative whole number, or a string
    * of digits. Any other value (blank, fractional, negative, non-numeric) is still sent but not enforced
    * at callback.
    */
@@ -780,6 +780,10 @@ export type PasskeyVerificationCodes = NonNullable<GetTokenByPasskeyOptions['ver
  * Result of `passkey.startSignup()`: what the browser needs for `navigator.credentials.create()`.
  * The `authSession` stays in the transaction store.
  *
+ * The binary fields of `authnParamsPublicKey` (`challenge` and `user.id`) are base64url strings. Decode them to
+ * `ArrayBuffer`s before `navigator.credentials.create()`, or use `PublicKeyCredential.parseCreationOptionsFromJSON()`
+ * where the browser supports it.
+ *
  * @interface
  */
 export type PasskeyStartSignupResult = Omit<PasskeySignupChallengeResponse, 'authSession'>;
@@ -787,6 +791,10 @@ export type PasskeyStartSignupResult = Omit<PasskeySignupChallengeResponse, 'aut
 /**
  * Result of `passkey.startLogin()`: what the browser needs for `navigator.credentials.get()`.
  * The `authSession` stays in the transaction store.
+ *
+ * The `challenge` in `authnParamsPublicKey` is a base64url string. Decode it to an `ArrayBuffer` before
+ * `navigator.credentials.get()`, or use `PublicKeyCredential.parseRequestOptionsFromJSON()` where the browser
+ * supports it.
  *
  * @interface
  */
@@ -803,7 +811,7 @@ export type PasskeyCompleteOptions = Pick<GetTokenByPasskeyOptions, 'credential'
 /**
  * Options for starting an email passwordless flow by sending a one-time code (OTP).
  *
- * Complete it with {@link ServerClient#loginWithPasswordless}.
+ * Complete it with {@link ServerClient#completePasswordless}.
  */
 export interface StartPasswordlessEmailCodeOptions {
   /** Discriminator: email connection. */
@@ -860,7 +868,7 @@ export interface StartPasswordlessEmailLinkOptions {
 /**
  * Options for starting an SMS passwordless flow (one-time code only; SMS has no magic link).
  *
- * Complete it with {@link ServerClient#loginWithPasswordless}.
+ * Complete it with {@link ServerClient#completePasswordless}.
  */
 export interface StartPasswordlessSmsOptions {
   /** Discriminator: sms connection. */
@@ -1005,6 +1013,11 @@ export interface GetAccessTokenHooks {
    * If the session changes while the hook runs (a logout, a login, or another refresh that rotated
    * the refresh token), the state the hook returned is not saved, so it cannot undo the logout or
    * replace the newer session. The refreshed token is still returned.
+   *
+   * This holds for a state store that reads the current session, such as `StatefulStateStore`. With
+   * `StatelessStateStore` the check reads the cookies of the request that started the refresh, so it
+   * cannot see a logout, login or refresh that another response applied meanwhile, and the refreshed
+   * state is saved after it.
    */
   beforeSessionSaved?: (stateData: StateData, context: BeforeSessionSavedContext) => StateData | Promise<StateData>;
 }
@@ -1295,7 +1308,8 @@ export interface RequestSessionTransferTokenOptions {
    *
    * If the session changes while the hook runs (a logout, a login, or another refresh that rotated
    * the refresh token), the state the hook returned is not saved, as for
-   * {@link GetAccessTokenHooks.beforeSessionSaved}. The refreshed ID token is still used as the actor.
+   * {@link GetAccessTokenHooks.beforeSessionSaved}, including its limit for `StatelessStateStore`, which cannot see
+   * a change that another response applied meanwhile. The refreshed ID token is still used as the actor.
    */
   beforeSessionSaved?: GetAccessTokenHooks['beforeSessionSaved'];
 }

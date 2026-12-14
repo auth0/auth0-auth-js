@@ -953,7 +953,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {MissingTransactionError} When no transaction was found. With `enableParallelTransactions`, that
    *   includes a callback whose `state` is missing, malformed or belongs to no stored transaction.
    * @throws {TokenByCodeError} If there was an issue requesting the access token, or the ID token's `auth_time` does not satisfy
-   *   the `max_age` sent at login (plus 30 seconds of clock tolerance). With `enableParallelTransactions`, that also
+   *   the `max_age` sent at login (plus the clock tolerance: 30 seconds unless `clockTolerance` is set). With `enableParallelTransactions`, that also
    *   includes a callback whose `state` is missing or doesn't match the one the login sent, and the transaction is then
    *   deleted.
    * @throws {OrganizationValidationError} When an organization was requested at login and the returned ID token's organization claim is missing or does not match; nothing is persisted.
@@ -2026,8 +2026,10 @@ export class ServerClient<TStoreOptions = unknown> {
    * (the configured scope, merged with `options.scope`), so a token is served again for the same ask even when Auth0
    * granted fewer scopes; the returned `scope` is always what Auth0 granted.
    *
-   * When the call refreshes and Auth0 returns an ID token, each claim of it is written to the user of the session, and
-   * the claims it does not carry keep their values. See `getUser()`.
+   * When the call refreshes and Auth0 returns an ID token, its profile claims are written to the user of the session,
+   * and the claims it does not carry keep their values. The claims about the login that started the session (`sid`,
+   * `auth_time`, `amr`, `acr`, `nonce`, `session_expiry` and `act`) are the exception: they keep their values from
+   * that login. See `getUser()`.
    *
    * When `options.fullResponse` is `true`, the method returns an {@link ApiResponse} envelope containing both
    * the token set and the raw {@link Response} from the token endpoint. The cache is bypassed in this case,
@@ -2047,7 +2049,7 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @remarks
    * Legacy single-argument form: `getAccessToken(storeOptions?)`. If your `TStoreOptions` type
-   * contains `audience`, `scope`, `fullResponse` or `refresh` keys, use the explicit two-argument form instead:
+   * contains `audience`, `scope`, `mergeScopes`, `fullResponse` or `refresh` keys, use the explicit two-argument form instead:
    * `getAccessToken({}, storeOptions)` to avoid call-site routing ambiguity.
    *
    * @throws {TokenByRefreshTokenError} If the refresh token was not found, if no `audience` was passed and the session's refresh token belongs to another login than the latest (raised before any refresh), or there was an issue requesting the access token. When the cause is `mfa_required`, use `isMfaRequiredError(error)` to narrow the error and read `cause.mfa_token`.
@@ -2485,9 +2487,10 @@ export class ServerClient<TStoreOptions = unknown> {
    * anonymous session to revoke them against.
    *
    * By default the returned URL carries no hint, so Auth0 asks the user to confirm the logout. Set
-   * `hint` to `'id_token_hint'` to send the session's ID token, when it has a `sid` claim and was
-   * issued to this application, or else the session's `sid` as `logout_hint`. Set it to
-   * `'logout_hint'` to always send the `sid`. When no `sid` is known, no hint is sent. With a hint,
+   * `hint` to `'id_token_hint'` to send the session's ID token when it was issued to this application,
+   * also when it has no `sid` claim, as after a passkey or passwordless login, or else the session's `sid` as
+   * `logout_hint`. Set it to `'logout_hint'` to always send the `sid`. No hint is sent when none can be
+   * built: for `'logout_hint'`, or for the `sid` fallback, when no `sid` is known. With a hint,
    * the SDK reads the session before it clears it, because the hint comes from it, and revokes the
    * refresh token from that same read. In single domain mode a session that can't be read doesn't block the logout:
    * the user is logged out, and Auth0 asks them to confirm. No hint is sent when the session
@@ -2791,7 +2794,8 @@ export class ServerClient<TStoreOptions = unknown> {
    * exchange. The refresh gets the same `requestOptions` as the exchange, so `signal` aborts it
    * and `headers`/`customFetch` apply to it. The refreshed tokens are stored, after the refreshed
    * session runs through `options.beforeSessionSaved`. The user of the agent session follows the
-   * claims of the refreshed ID token, as it does in `getAccessToken()`.
+   * profile claims of the refreshed ID token, as it does in `getAccessToken()`; the login claims (`sid`, `auth_time`,
+   * `amr`, `acr`, `nonce`, `session_expiry` and `act`) keep their values from the login.
    *
    * @param options Options including the developer-supplied `subjectToken`/`subjectTokenType` and an optional explicit `actor`.
    * @param storeOptions Optional options used to read the agent session (for the actor) and resolve the request domain.
@@ -2885,8 +2889,8 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * Returns `targetLoginUrl` with `session_transfer_token` (and `organization`, when provided)
    * appended as query parameters, URL-encoded. This performs no network call and writes nothing
-   * to the session — it only builds a string. The developer hands the returned URL to their
-   * framework's redirect.
+   * to the session — it only builds a URL. The developer hands the returned URL to their
+   * framework's redirect; a redirect API that expects a string takes its `href`.
    *
    * `targetLoginUrl` attaches a single-use credential, so it must be a trusted, app-controlled
    * value — never derived from untrusted input (e.g. a `returnTo`), or the token could leak to an
