@@ -1655,6 +1655,19 @@ export class AuthClient {
     options: ExchangeProfileOptions,
     requestOptions?: RequestOptions
   ): Promise<TokenResponse>;
+  /**
+   * @overload
+   * Exchanges an Auth0 token for an external provider's access token using Token Vault.
+   *
+   * This overload is used when you DO provide a `connection` parameter.
+   * It does not perform the custom token (profile) exchange described above.
+   *
+   * @param options Token Vault exchange configuration (with `connection` parameter)
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @returns Promise resolving to TokenResponse with the external provider's access token
+   * @throws {TokenExchangeError} When exchange fails or validation errors occur
+   * @throws {MissingClientAuthError} When client authentication is not configured
+   */
   public async exchangeToken(
     options: TokenVaultExchangeOptions,
     requestOptions?: RequestOptions
@@ -1798,17 +1811,19 @@ export class AuthClient {
    * a verifier at the exchange would be rejected with `invalid_grant`. The `pkceCodeVerifier` option
    * is intentionally omitted, which makes the underlying `openid-client` use its no-PKCE sentinel.
    * The returned `state` is validated against `options.expectedState` (anti-forgery binding). Pass the
-   * persisted `state` whenever the callback carries one: a callback that carries `state` is rejected when
-   * `expectedState` is omitted.
+   * `state` that was persisted when the magic link was sent, whenever that request had one, even if the
+   * callback arrives without a `state`: omitting `expectedState` makes the SDK expect no `state`, so a
+   * callback that carries one is rejected and a callback with the `state` stripped is accepted.
    *
    * This is the token-layer primitive used by the session layer's `completePasswordlessMagicLink`.
    * The PKCE-bound {@link AuthClient#getTokenByCode} remains the path for interactive logins.
    *
    * @param url The callback URL containing the authorization `code` and `state`.
    * @param options Options for the exchange, including the expected `state`. Pass
-   * `options.expectedState` whenever the callback URL carries a `state`. When it is omitted,
-   * the callback must carry no `state`; otherwise the exchange fails with a `TokenByCodeError`
-   * before the token request is sent.
+   * `options.expectedState` with the `state` persisted when the magic link was sent, whenever that
+   * request had one. Omit it only for a link that was sent without a `state`: the callback must then
+   * carry no `state`, otherwise the exchange fails with a `TokenByCodeError` before the token
+   * request is sent.
    *
    * @throws {TokenByCodeError} If state validation fails or the token exchange fails.
    *
@@ -2238,8 +2253,9 @@ export class AuthClient {
    * Exchanges a passwordless email one-time code for a token (OTP grant).
    *
    * For the `send: 'code'` flow only. Magic links are completed on the redirect callback with
-   * {@link AuthClient#getTokenByMagicLinkCode}, not through this method. Pass it the persisted
-   * `expectedState`; `getTokenByCode` does not apply, because a magic link carries no PKCE challenge.
+   * {@link AuthClient#getTokenByMagicLinkCode}, not through this method. Pass it the `expectedState`
+   * persisted when the link was sent; `getTokenByCode` does not apply, because a magic link carries no
+   * PKCE challenge.
    *
    * Tenant prerequisites: a confidential application with the Passwordless OTP grant
    * enabled and an Identifier-First authentication profile.
