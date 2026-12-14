@@ -189,6 +189,22 @@ test('set - prefers sessionTokenExpiresAt over the configured lifetime', async (
   expect(maxAge).toBeLessThanOrEqual(100);
 });
 
+test('set - keeps a configured lifetime shorter than sessionTokenExpiresAt', async () => {
+  const store = new StatelessAnonymousStore({ secret: '<secret>', sessionTokenLifetime: 24 }, new TestCookieHandler());
+  const storeOptions = makeStoreOptions();
+
+  await store.set(
+    identifier,
+    stateData({ sessionTokenExpiresAt: now() + DEFAULT_ANONYMOUS_SESSION_LIFETIME }),
+    false,
+    storeOptions
+  );
+
+  const maxAge = maxAgesFromSet(storeOptions)[0]!;
+  expect(maxAge).toBeGreaterThan(19);
+  expect(maxAge).toBeLessThanOrEqual(24);
+});
+
 test('set - clears the cookies instead of writing an already expired session', async () => {
   const store = new StatelessAnonymousStore({ secret: '<secret>' }, new TestCookieHandler());
   const storeOptions = makeStoreOptions({ [`${identifier}.0`]: 'existing' });
