@@ -221,8 +221,107 @@ describe('MfaClient', () => {
         active: true,
         name: 'SMS',
         oobChannels: ['sms'],
+        oobChannel: 'sms',
         type: undefined,
       });
+    });
+
+    test.each([
+      { shape: 'oob_channel only', fields: { oob_channel: 'sms' }, expected: 'sms' },
+      { shape: 'oob_channels array only (first element)', fields: { oob_channels: ['voice', 'sms'] }, expected: 'voice' },
+      { shape: 'oob_channels string only', fields: { oob_channels: 'email' }, expected: 'email' },
+      {
+        shape: 'both present (oob_channel wins)',
+        fields: { oob_channel: 'auth0', oob_channels: ['sms'] },
+        expected: 'auth0',
+      },
+      { shape: 'neither present', fields: {}, expected: undefined },
+    ])('should map oobChannel from $shape', async ({ fields, expected }) => {
+      server.use(
+        http.get(`https://${domain}/mfa/authenticators`, () =>
+          HttpResponse.json([{ id: 'oob|dev_1', authenticator_type: 'oob', active: true, ...fields }])
+        )
+      );
+      const client = new MfaClient({ domain, clientId });
+
+      const authenticators = await client.listAuthenticators({ mfaToken });
+
+      expect(authenticators[0]?.oobChannel).toBe(expected);
+    });
+
+    test('should return oob_channel as oobChannel (shape of a Guardian push authenticator)', async () => {
+      server.use(
+        http.get(`https://${domain}/mfa/authenticators`, () =>
+          HttpResponse.json([
+            {
+              id: 'push|dev_789',
+              authenticator_type: 'oob',
+              active: true,
+              oob_channel: 'auth0',
+              name: 'iPhone',
+              type: 'push-notification',
+            },
+          ])
+        )
+      );
+      const client = new MfaClient({ domain, clientId });
+
+      const authenticators = await client.listAuthenticators({ mfaToken });
+
+      expect(authenticators).toStrictEqual([
+        {
+          id: 'push|dev_789',
+          authenticatorType: 'oob',
+          active: true,
+          name: 'iPhone',
+          oobChannels: undefined,
+          oobChannel: 'auth0',
+          type: 'push-notification',
+        },
+      ]);
+    });
+
+    test('should return phone_number, created_at and last_auth as phoneNumber, createdAt and lastAuthenticatedAt', async () => {
+      server.use(
+        http.get(`https://${domain}/mfa/authenticators`, () =>
+          HttpResponse.json([
+            {
+              id: 'sms|dev_1',
+              authenticator_type: 'oob',
+              active: true,
+              oob_channel: 'sms',
+              name: '+XXXXXXXX1234',
+              phone_number: '+XXXXXXXX1234',
+              created_at: '2024-01-02T03:04:05.000Z',
+              last_auth: '2024-02-03T04:05:06.000Z',
+            },
+          ])
+        )
+      );
+      const client = new MfaClient({ domain, clientId });
+
+      const authenticators = await client.listAuthenticators({ mfaToken });
+
+      expect(authenticators[0]).toMatchObject({
+        phoneNumber: '+XXXXXXXX1234',
+        createdAt: '2024-01-02T03:04:05.000Z',
+        lastAuthenticatedAt: '2024-02-03T04:05:06.000Z',
+      });
+    });
+
+    test('should leave the three fields out when the response does not carry them', async () => {
+      server.use(
+        http.get(`https://${domain}/mfa/authenticators`, () =>
+          HttpResponse.json([{ id: 'totp|dev_1', authenticator_type: 'otp', active: true }])
+        )
+      );
+      const client = new MfaClient({ domain, clientId });
+
+      const [authenticator] = await client.listAuthenticators({ mfaToken });
+
+      expect(authenticator).not.toHaveProperty('phoneNumber');
+      expect(authenticator).not.toHaveProperty('createdAt');
+      expect(authenticator).not.toHaveProperty('lastAuthenticatedAt');
     });
 
     test('should throw MfaListAuthenticatorsError on invalid token', async () => {
@@ -692,6 +791,134 @@ describe('MfaClient', () => {
 
       const client = new MfaClient({ domain, clientId, getConfiguration: makeGetConfiguration(domain, clientId) });
       await expect(client.verify({ mfaToken, factorType: 'otp', otp: '123456' })).rejects.toThrow(MfaVerifyError);
+      await expect(client.verify({ mfaToken, factorType: 'otp', otp: '123456' })).rejects.toMatchObject({
+        cause: { error: 'mfa_verify_error' },
+      });
+    });
+
+    describe('chained mfa_required', () => {
+      test('surfaces the fresh mfa_token and mfa_requirements on the thrown error cause', async () => {
+        server.use(
+          http.post(`https://${domain}/oauth/token`, () =>
+            HttpResponse.json(
+              {
+                error: 'mfa_required',
+                error_description: 'Another factor is required.',
+                mfa_token: '<next_mfa_token>',
+                mfa_requirements: { challenge: [{ type: 'oob' }] },
+              },
+              { status: 403 }
+            )
+          )
+        );
+
+        const client = new MfaClient({ domain, clientId, getConfiguration: makeGetConfiguration(domain, clientId) });
+        try {
+          await client.verify({ mfaToken, factorType: 'otp', otp: '123456' });
+          expect.fail('should have thrown');
+        } catch (e) {
+          expect(e).toBeInstanceOf(MfaVerifyError);
+          const err = e as MfaVerifyError;
+          expect(err.cause?.error).toBe('mfa_required');
+          expect(err.cause?.mfa_token).toBe('<next_mfa_token>');
+          expect(err.cause?.mfa_requirements).toEqual({ challenge: [{ type: 'oob' }] });
+        }
+      });
+
+      test('surfaces the fresh mfa_token on the fullResponse path too', async () => {
+        server.use(
+          http.post(`https://${domain}/oauth/token`, () =>
+            HttpResponse.json(
+              {
+                error: 'mfa_required',
+                error_description: 'Another factor is required.',
+                mfa_token: '<next_mfa_token>',
+                mfa_requirements: { challenge: [{ type: 'oob' }] },
+              },
+              { status: 403 }
+            )
+          )
+        );
+
+        const serverMetadata = {
+          issuer: `https://${domain}/`,
+          token_endpoint: `https://${domain}/oauth/token`,
+          jwks_uri: `https://${domain}/.well-known/jwks.json`,
+          token_endpoint_auth_methods_supported: ['none'],
+        };
+        const client = new MfaClient({
+          domain,
+          clientId,
+          getConfiguration: makeGetConfiguration(domain, clientId),
+          createCaptureConfiguration: async (capturingFetch: typeof fetch) => {
+            const config = new oidcClient.Configuration(serverMetadata, clientId);
+            config[oidcClient.customFetch] = capturingFetch;
+            return config;
+          },
+        });
+        try {
+          await client.verify({ mfaToken, factorType: 'otp', otp: '123456', fullResponse: true });
+          expect.fail('should have thrown');
+        } catch (e) {
+          expect(e).toBeInstanceOf(MfaVerifyError);
+          expect((e as MfaVerifyError).cause?.mfa_token).toBe('<next_mfa_token>');
+          expect((e as MfaVerifyError).cause?.mfa_requirements).toEqual({ challenge: [{ type: 'oob' }] });
+        }
+      });
+
+      test('regression: a normal (non-chained) verify failure leaves mfa_token undefined', async () => {
+        server.use(
+          http.post(`https://${domain}/oauth/token`, () =>
+            HttpResponse.json({ error: 'invalid_grant', error_description: 'Invalid OTP' }, { status: 403 })
+          )
+        );
+
+        const client = new MfaClient({ domain, clientId, getConfiguration: makeGetConfiguration(domain, clientId) });
+        try {
+          await client.verify({ mfaToken, factorType: 'otp', otp: 'wrong' });
+          expect.fail('should have thrown');
+        } catch (e) {
+          const err = e as MfaVerifyError;
+          expect(err.cause?.error).toBe('invalid_grant');
+          expect(err.cause?.mfa_token).toBeUndefined();
+          expect(err.cause?.mfa_requirements).toBeUndefined();
+        }
+      });
+    });
+
+    describe('DPoP (RFC 9449)', () => {
+      test('attaches a DPoP proof header when a dpopKeyPair is supplied', async () => {
+        let dpopHeader: string | null = null;
+        server.use(
+          http.post(`https://${domain}/oauth/token`, async ({ request }) => {
+            dpopHeader = request.headers.get('dpop');
+            return HttpResponse.json({ access_token: 'dpop-at', token_type: 'DPoP', expires_in: 86400 });
+          })
+        );
+
+        const dpopKeyPair = await oidcClient.randomDPoPKeyPair();
+        const client = new MfaClient({ domain, clientId, getConfiguration: makeGetConfiguration(domain, clientId) });
+        const result = await client.verify({ mfaToken, factorType: 'otp', otp: '123456' }, { dpopKeyPair });
+
+        expect(result.accessToken).toBe('dpop-at');
+        expect(dpopHeader).toBeTypeOf('string');
+        expect((dpopHeader as unknown as string).split('.')).toHaveLength(3);
+      });
+
+      test('regression: no DPoP header is sent when dpopKeyPair is absent', async () => {
+        let dpopHeader: string | null = 'sentinel';
+        server.use(
+          http.post(`https://${domain}/oauth/token`, async ({ request }) => {
+            dpopHeader = request.headers.get('dpop');
+            return HttpResponse.json({ access_token: 'plain-at', token_type: 'Bearer', expires_in: 86400 });
+          })
+        );
+
+        const client = new MfaClient({ domain, clientId, getConfiguration: makeGetConfiguration(domain, clientId) });
+        await client.verify({ mfaToken, factorType: 'otp', otp: '123456' });
+
+        expect(dpopHeader).toBeNull();
+      });
     });
 
     describe('fullResponse concurrency (Finding #1 regression)', () => {

@@ -189,8 +189,6 @@ const credential = {
 
 interface Method {
   name: string;
-  /** Whether the method reads the `session_expiry` claim of its login. The others never set a ceiling. */
-  stampsCeiling: boolean;
   /** Logs the browser in with the method. The fake Auth0 answers with the current `idToken`. */
   run: (app: App) => Promise<unknown>;
 }
@@ -198,17 +196,16 @@ interface Method {
 const METHODS: Method[] = [
   {
     name: 'loginBackchannel',
-    stampsCeiling: true,
     run: (app) => app.client.loginBackchannel({ loginHint: { sub: ANA }, bindingMessage: 'Sign in' }, app.browser),
   },
   {
     name: 'mfa.verify',
-    stampsCeiling: true,
-    run: (app) => app.client.mfa.verify({ mfaToken: 'mfa_token', factorType: 'otp', otp: '123456' }, app.browser),
+    run: (app) =>
+      // `origin: 'login'`: the verification completes a login, as after any other login method.
+      app.client.mfa.verify({ mfaToken: 'mfa_token', factorType: 'otp', otp: '123456', origin: 'login' }, app.browser),
   },
   {
     name: 'passkey.complete',
-    stampsCeiling: true,
     run: async (app) => {
       await app.client.passkey.startLogin(undefined, app.browser);
       await app.client.passkey.complete({ credential }, app.browser);
@@ -216,7 +213,6 @@ const METHODS: Method[] = [
   },
   {
     name: 'completePasswordless',
-    stampsCeiling: false,
     run: (app) =>
       app.client.completePasswordless(
         { connection: 'email', email: 'ana@zepto.example', verificationCode: '123456' },
@@ -225,7 +221,6 @@ const METHODS: Method[] = [
   },
   {
     name: 'completePasswordlessMagicLink',
-    stampsCeiling: false,
     run: async (app) => {
       await app.transactionStore.set(TRANSACTION_ID, { state: 'state_1', domain: POPPY_DOMAIN }, false, app.browser);
       await app.client.completePasswordlessMagicLink(
@@ -236,7 +231,6 @@ const METHODS: Method[] = [
   },
   {
     name: 'loginWithCustomTokenExchange',
-    stampsCeiling: false,
     run: (app) =>
       app.client.loginWithCustomTokenExchange(
         { subjectToken: 'external_token', subjectTokenType: 'urn:acme:legacy-token' },
@@ -276,12 +270,17 @@ describe.each(METHODS)('$name', (method) => {
       expect(JSON.stringify(state?.user)).not.toContain('poppy_');
       expect(await app.client.poppy.getContext(app.browser)).toStrictEqual(HUMAN);
       expect(state?.refreshToken).toBe('rt_login');
-      expect(state?.tokenSets).toStrictEqual([
-        { audience: 'default', accessToken: 'at_login', scope: 'openid profile', expiresAt: at + 3600 },
-      ]);
+      // One token set, the one of this login: none of the agent's join stays.
+      expect(state?.tokenSets).toHaveLength(1);
+      expect(state?.tokenSets[0]).toMatchObject({
+        audience: 'default',
+        accessToken: 'at_login',
+        scope: 'openid profile',
+        expiresAt: at + 3600,
+      });
       expect(state?.internal.createdAt).toBe(at);
       // The deadline of this login, and never the one of the agent session (3600 seconds after the join).
-      expect(state?.sessionExpiresAt).toBe(method.stampsCeiling ? at + 5000 : undefined);
+      expect(state?.sessionExpiresAt).toBe(at + 5000);
 
       if (stateful) {
         // A new session id, and the record of the agent session is gone: no orphan stays in the session store.
@@ -290,7 +289,7 @@ describe.each(METHODS)('$name', (method) => {
       }
     });
 
-    test('over the own login of a person, merges into it as before', async () => {
+    test('over the own login of a person, builds on it as any login does', async () => {
       const app = createApp({ stateful });
       await seedOwnLogin(app);
       const stored = ownLogin();
@@ -301,15 +300,18 @@ describe.each(METHODS)('$name', (method) => {
       await loginWith(app, method, at + 5000);
 
       const state = await stateOf(app);
-      // The user claims, the time of the first login and the connection token of the own login stay.
-      expect(state?.user).toMatchObject({ sub: ANA, name: 'Own Login', email: 'old@zepto.example' });
-      expect(state?.internal).toStrictEqual(stored.internal);
+      // A login is a new authentication: the user and the time of the login are the ones of this login, and not the
+      // ones of the stored login of the same person. The connection token of the own login stays.
+      expect(state?.user?.sub).toBe(ANA);
+      expect(state?.user).not.toHaveProperty('email');
+      expect(state?.user).not.toHaveProperty('name');
+      expect(state?.internal.createdAt).toBe(at);
       expect(state?.connectionTokenSets).toStrictEqual(stored.connectionTokenSets);
-      // The refresh token of this login replaces the old one, and its tokens are added to the token sets.
+      // The refresh token of this login replaces the old one, and its token set replaces the old one of the audience.
       expect(state?.refreshToken).toBe('rt_login');
-      expect(state?.tokenSets.map((set) => set.accessToken)).toEqual(['at_old', 'at_login']);
-      // A method that reads the `session_expiry` of its login stamps it. The others keep the ceiling that is stored.
-      expect(state?.sessionExpiresAt).toBe(method.stampsCeiling ? at + 5000 : stored.sessionExpiresAt);
+      expect(state?.tokenSets.map((set) => set.accessToken)).toEqual(['at_login']);
+      // A login stamps the `session_expiry` of its ID token as the ceiling.
+      expect(state?.sessionExpiresAt).toBe(at + 5000);
       expect(await app.client.poppy.getContext(app.browser)).toStrictEqual(HUMAN);
 
       if (stateful) {
@@ -320,7 +322,7 @@ describe.each(METHODS)('$name', (method) => {
     });
   });
 
-  test('without the poppy option, builds on a stored session that holds an agent in act, as before', async () => {
+  test('without the poppy option, a login over a stored session that holds an agent in act is a normal login', async () => {
     const app = createApp({ poppy: false });
     await joinSignedIn(app);
     const first = (await stateOf(app))?.internal.createdAt;
@@ -330,9 +332,12 @@ describe.each(METHODS)('$name', (method) => {
     await loginWith(app, method, at + 5000);
 
     const state = await stateOf(app);
-    // Nothing changes without the option: the stored user, with the agent in `act`, and its first login stay.
-    expect(state?.user?.act?.poppy_sid).toBe(SESSION_ID);
-    expect(state?.internal.createdAt).toBe(first);
+    // Nothing Poppy-specific happens without the option, so the login is a normal one: the user and the time are the
+    // ones of this login, which is not an agent's (its ID token has no `act`).
+    expect(state?.user?.sub).toBe(ANA);
+    expect(state?.user).not.toHaveProperty('act');
+    expect(state?.internal.createdAt).toBe(at);
+    expect(state?.internal.createdAt).not.toBe(first);
     expect(state?.refreshToken).toBe('rt_login');
   });
 });

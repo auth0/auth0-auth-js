@@ -11,9 +11,25 @@ export type { TelemetryConfig } from './telemetry.js';
 export interface AuthClientOptions {
   /**
    * The Auth0 domain to use for authentication.
-   * @example 'example.auth0.com' (without https://)
+   *
+   * Either a host, or an issuer URL. A URL keeps its port and path, for an issuer that is not at the root
+   * of its host (for example an Okta custom authorization server). It must use `https`, unless
+   * `allowInsecureRequests` is set. Surrounding whitespace is trimmed. It cannot contain a query, a fragment
+   * or credentials, and must be the issuer itself, not a `/.well-known/` metadata URL.
+   *
+   * @example 'example.auth0.com'
+   * @example 'https://myorg.okta.com/oauth2/default'
    */
   domain: string;
+  /**
+   * Allows `http` for the authorization server, for local development and tests against a mock server
+   * (for example `domain: 'http://localhost:3000'`). Every request to the authorization server is then
+   * allowed over `http`, including the JWKS fetch for logout-token verification (`verifyLogoutToken`), whose
+   * `jwks_uri` must otherwise use `https`. Do not enable it in production.
+   *
+   * @default false
+   */
+  allowInsecureRequests?: boolean;
   /**
    * The client ID of the application.
    */
@@ -40,6 +56,37 @@ export interface AuthClientOptions {
   customFetch?: typeof fetch;
 
   /**
+   * Optional time limit, in milliseconds, for each HTTP request the client makes to Auth0: discovery, token
+   * endpoint and other API requests, and the JWKS fetch used to verify logout tokens.
+   *
+   * When not set, this library adds no limit and the underlying libraries keep their own behavior.
+   * The limit applies to every individual request, not to a whole operation, so a retried request (for
+   * example a DPoP nonce retry) gets a new limit. A per-request `customFetch` gets it only on token endpoint and
+   * other openid-client requests, as `init.signal`, so it applies only if that fetch passes the signal on; other
+   * API requests made with a per-request `customFetch` get no limit. For the openid-client requests on that
+   * path the limit is rounded up to whole seconds, so `500` becomes 1000 ms there, while the client's default fetch
+   * applies the exact value. Must be a positive integer.
+   *
+   * On runtimes without `AbortSignal.any` (Node before 18.17 or 20.3), the limit covers the time until the
+   * response headers arrive, not reading the body.
+   */
+  httpTimeout?: number;
+
+  /**
+   * Optional offset, in seconds, between this server's clock and Auth0's (positive when this clock is
+   * behind). Applied when `openid-client` checks the `exp`, `nbf` and, when `maxAge` is set, `auth_time`
+   * claims of ID tokens in token responses. Defaults to `0`. Must be a finite number.
+   */
+  clockSkew?: number;
+
+  /**
+   * Optional tolerance, in seconds, for the `exp`, `nbf` and, when `maxAge` is set, `auth_time` claims of ID
+   * tokens in token responses. Defaults to 30 (`openid-client`'s default). `maxAge` is a security setting: a
+   * larger tolerance widens the accepted login age by the same amount. Must be a finite, non-negative number.
+   */
+  clockTolerance?: number;
+
+  /**
    * Optional cache configuration for discovery and JWKS lookups.
    *
    * Allows:
@@ -54,9 +101,12 @@ export interface AuthClientOptions {
   discoveryCache?: DiscoveryCacheOptions;
 
   /**
-   * Indicates whether the SDK should use the mTLS endpoints if they are available.
+   * Indicates whether the SDK should use the mTLS endpoints.
    *
-   * When set to `true`, using a `customFetch` is required.
+   * When set to `true`, using a `customFetch` is required, and the discovery document must advertise
+   * `mtls_endpoint_aliases.token_endpoint` (the alias must use `https` for anonymous sessions). Otherwise the client throws a
+   * `NotSupportedError` with the code `mtls_endpoint_aliases_missing` and sends nothing to the token endpoint.
+   * The exception is `anonymous.mintTransferToken()`, which returns `null` instead of throwing.
    */
   useMtls?: boolean;
 
@@ -68,16 +118,19 @@ export interface AuthClientOptions {
 }
 
 /**
- * Per-request options accepted as an optional trailing argument by every
- * network-performing method on {@link AuthClient} and its sub-clients
- * (`mfa`, `passkey`, `passwordless`, `database`).
+ * Per-request options accepted as an optional trailing argument by the
+ * network-performing methods on {@link AuthClient} and its sub-clients
+ * (`mfa`, `passkey`, `passwordless`, `database`) whose signatures declare it.
+ *
+ * Methods that do not accept `RequestOptions`: `getServerMetadata`, `verifyLogoutToken`, and every method of
+ * the `anonymous` sub-client (`AnonymousSessionClient`), which takes its own `customFetch` at construction.
  *
  * These apply to a single call only and never mutate the client's shared
  * configuration, so they are safe to use across concurrent requests.
  *
  * This shape is intended to grow. Additional optional fields (for example a
- * per-request timeout, or DPoP state) may be added later without a breaking
- * change; treat it as an open, additive object rather than exactly these keys.
+ * per-request timeout) may be added later without a breaking change; treat it
+ * as an open, additive object rather than exactly these keys.
  *
  * Note: the URL builders (`buildAuthorizationUrl`, `buildLinkUserUrl`,
  * `buildUnlinkUserUrl`, `buildLogoutUrl`) do not perform a token-endpoint request
@@ -120,6 +173,44 @@ export interface RequestOptions {
    * mTLS-capable.
    */
   customFetch?: typeof fetch;
+  /**
+   * A DPoP key pair (RFC 9449). When supplied to a method that uses it, this call requests a
+   * sender-constrained token: the SDK builds a DPoP handle against the
+   * configuration used for the request, attaches the proof, and retries once
+   * when the server answers `use_dpop_nonce`. Omit for bearer tokens.
+   *
+   * Only the methods that send a token-endpoint grant (for example `getTokenByCode`,
+   * `getTokenByMagicLinkCode`, `getTokenByRefreshToken`, `getTokenByPassword`,
+   * `getTokenByPasswordlessEmail`, `getTokenByPasswordlessSms`, `getTokenByClientCredentials`,
+   * `exchangeToken`, `backchannelAuthentication`, and `mfa.verify`) and `getUserInfo` use it.
+   * Other methods that accept `RequestOptions`, such as `revokeToken`, ignore it and send no DPoP proof.
+   *
+   * Reuse the same key pair for the code exchange and every later refresh or
+   * token exchange, so the tokens stay bound to one key. One key pair for the
+   * whole application is enough; a per-session key is not required.
+   *
+   * Use an ES256 (P-256) key, for example from `openid-client`'s
+   * `randomDPoPKeyPair()` or
+   * `crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])`.
+   * Auth0 accepts ES256 keys only and the SDK does not check the algorithm, so
+   * a key of another algorithm is rejected by the server with
+   * `invalid_dpop_proof`. Keys are non-extractable by default; to store a key
+   * outside the process, generate it as extractable (for example
+   * `randomDPoPKeyPair('ES256', { extractable: true })`).
+   *
+   * Note: this binds the token at the token endpoint. `getUserInfo` also sends
+   * a proof (with the `ath` claim) to `/userinfo` when it is given a key pair,
+   * and then always uses the `DPoP` authorization scheme. The server may still
+   * issue a Bearer token (for example when the API/audience does not have DPoP
+   * enabled), and a Bearer token sent with the `DPoP` scheme is rejected (401).
+   * So check `tokenType` on the token response and pass `dpopKeyPair` to
+   * `getUserInfo` only when it is `'dpop'`. The matching `dpop_jkt` (JWK
+   * thumbprint) on the authorize request is passed via `authorizationParams`,
+   * and proofs for your own resource servers remain the caller's responsibility.
+   *
+   * @see {@link https://www.rfc-editor.org/rfc/rfc9449 RFC 9449 - OAuth 2.0 DPoP}
+   */
+  dpopKeyPair?: CryptoKeyPair;
 }
 
 /**
@@ -145,6 +236,20 @@ export interface DiscoveryCacheOptions {
   maxEntries?: number;
 }
 
+/**
+ * Parameters sent with the authorization request. A parameter set to `undefined` or `null` is not sent.
+ * Set in the parameters of a call, it also removes the value set in the client's `authorizationParams`.
+ *
+ * The named properties below are declared as optional `string`s, so in TypeScript an explicit `undefined`
+ * clears a value (for example `{ audience: undefined }`), unless `exactOptionalPropertyTypes` is on: then an
+ * explicit `undefined` does not type-check either, and clearing a value from TypeScript needs a type assertion.
+ * `null` is handled the same way at runtime, which matters for JavaScript callers, but it does not type-check
+ * under `strictNullChecks` for `scope`, `audience`, `redirect_uri` and `anon_transfer_token`.
+ *
+ * The exception is `scope`. Without one, the SDK sends its default, `openid profile email offline_access`, which
+ * includes `offline_access`. Setting `scope` to `undefined` or `null` therefore does not leave it out, and in a call
+ * it replaces the client's `scope` with that default.
+ */
 export interface AuthorizationParameters {
   /**
    * The scope to use for the authentication request.
@@ -182,6 +287,19 @@ export interface BuildAuthorizationUrlOptions {
    * Authorization Parameters to be sent with the authorization request.
    */
   authorizationParams?: AuthorizationParameters;
+  /**
+   * An optional anti-forgery `state` value to embed in the authorization request, as a check in
+   * addition to PKCE. Use an unpredictable value that is new for every login, for example
+   * `crypto.randomUUID()`, and keep it for the browser that started the login, together with the
+   * `codeVerifier`. A fixed or guessable `state` gives no protection. Auth0 sends it back on the
+   * callback; pass the same value as {@link TokenByCodeOptions.expectedState} to `getTokenByCode`,
+   * which then rejects a callback that carries another `state`.
+   *
+   * When both this and `authorizationParams.state` are set, this one is sent. When this is omitted or
+   * an empty string, it adds no `state`: a `state` in `authorizationParams` is then sent as is, and
+   * without one no `state` is sent and PKCE alone binds the callback to the request, as before.
+   */
+  state?: string;
 }
 
 export interface BuildAuthorizationUrlResult {
@@ -277,10 +395,11 @@ export interface TokenByClientCredentialsOptions {
    * `TokenResponse.scope` for what was actually granted.
    *
    * Omit the property to send no `scope` parameter. `null` is treated as
-   * omitted. The value is split on whitespace and rejoined with single
+   * omitted: it does not throw, and the request proceeds without a `scope`
+   * parameter. The value is split on whitespace and rejoined with single
    * spaces before sending. A blank (empty or whitespace only) or non-string
-   * value throws an `InvalidScopeError`, because Auth0 treats an empty
-   * `scope` as omitted and would silently return the full grant.
+   * value other than `null` throws an `InvalidScopeError`, because Auth0 treats
+   * an empty `scope` as omitted and would silently return the full grant.
    *
    * @example "read:data write:data"
    */
@@ -330,10 +449,13 @@ export interface TokenByPasswordOptions {
   /**
    * The realm to use for the authentication request.
    * 
-   * Specifies which database connection or identity provider to authenticate against
-   * when using the password-realm grant type. This is useful when your tenant has
-   * multiple database connections and you need to authenticate against a specific one
-   * instead of using the tenant's default directory.
+   * Specifies which database connection or identity provider to authenticate against.
+   * This is useful when your tenant has multiple database connections and you need to
+   * authenticate against a specific one instead of using the tenant's default directory.
+   *
+   * When set, the SDK sends the `http://auth0.com/oauth/grant-type/password-realm` grant type,
+   * so the application must have that grant type enabled. When omitted (or empty), the plain
+   * `password` grant type is sent and Auth0 authenticates against the tenant's default directory.
    * 
    * @see {@link https://auth0.com/docs/api/authentication/resource-owner-password-flow/get-token Resource Owner Password Flow}
    * @see {@link https://auth0.com/docs/authenticate/database-connections Database Connections}
@@ -419,6 +541,31 @@ export interface TokenByCodeOptions {
    * A mismatch (or a missing claim) throws {@link OrganizationValidationError}.
    */
   organization?: string;
+  /**
+   * The `max_age` (in seconds) that was sent on the authorization request, if any. When provided,
+   * the ID token's `auth_time` claim must be present and no older than `maxAge` seconds, or the
+   * exchange is rejected with {@link TokenByCodeError}. Must be provided whenever `max_age` was sent.
+   *
+   * The check allows the same clock tolerance as the other time claims of the ID token (the configured
+   * `clockTolerance`, default 30 seconds), so that a small difference between this server's clock and the
+   * authorization server's does not reject a login that just happened, `maxAge: 0` included. An
+   * authentication up to `maxAge` + `clockTolerance` seconds old is therefore accepted.
+   *
+   * When this check fails, the error message names `auth_time` and `max_age` (too old, or the claim
+   * is missing). `cause` holds the normalized error: `cause.message` is openid-client's original
+   * message, and `cause.error` and `cause.error_description` are empty because the check runs
+   * locally.
+   */
+  maxAge?: number;
+  /**
+   * The expected `state` value, originally generated and embedded in the authorization URL when
+   * login was started. When provided, it is validated against the `state` returned on the callback
+   * URL (anti-forgery binding). When omitted, `openid-client` expects no `state` on the response —
+   * this is the default and matches flows that send no `state`. If a `state` was sent on the
+   * request, this MUST be provided, or the exchange is rejected. An empty string counts as omitted,
+   * matching {@link BuildAuthorizationUrlOptions.state}, which sends no `state` for it.
+   */
+  expectedState?: string;
 }
 
 /**
@@ -431,7 +578,10 @@ export interface TokenByMagicLinkCodeOptions {
   /**
    * The expected `state` value, originally generated and persisted by the SDK when the
    * magic link was sent. It is validated against the `state` returned on the callback URL
-   * to bind the callback to the start request. When omitted, no state check is performed.
+   * to bind the callback to the start request. Pass the `state` persisted when the magic link was sent, whenever
+   * that request had one, even if the callback arrives without a `state`. When this is omitted the SDK expects
+   * no `state`: a callback that carries one is rejected, and a callback with the `state` stripped is accepted.
+   * Omit it only for a link that was sent without a `state`.
    */
   expectedState?: string;
 }
@@ -512,6 +662,10 @@ export interface ExchangeProfileOptions {
    * - http://okta.com, https://okta.com
    * - urn:ietf, urn:auth0, urn:okta
    *
+   * The SDK throws a {@link TokenExchangeError} before any request, discovery included, when it is
+   * blank or not an absolute URI (a scheme, a colon, no whitespace, and parseable as a URL). This is
+   * a format check only; Auth0 applies its own rules.
+   *
    * @example "urn:acme:legacy-token"
    * @example "http://acme.com/mcp-token"
    */
@@ -574,10 +728,12 @@ export interface ExchangeProfileOptions {
   /**
    * A URI that identifies the type of the actor token (RFC 8693).
    *
-   * Must be a syntactically valid URI. Reserved namespaces are validated by the
-   * Auth0 platform, not the SDK.
+   * When `actorToken` is set, it must be an absolute URI (a scheme, a colon, no whitespace, and
+   * parseable as a URL), or the SDK throws a {@link TokenExchangeError} before any request. This is
+   * a format check only: reserved namespaces are validated by the Auth0 platform, not the SDK.
    *
-   * Must be used together with `actorToken`.
+   * Required when `actorToken` is set. Sent only together with `actorToken`: without an
+   * actor token (or with an empty one) it is not sent, as RFC 8693 section 2.1 requires.
    *
    * @example "urn:acme:actor-token"
    * @example "http://acme.com/service-token"
@@ -718,6 +874,36 @@ export interface BuildLogoutUrlOptions {
    * Used by Enterprise Connect to terminate the enterprise IdP session.
    */
   federated?: boolean;
+  /**
+   * The user's ID token, sent as `id_token_hint`, so Auth0 can skip the logout confirmation prompt.
+   * Only send one that has a `sid` claim. With a hint, Auth0 ends the session without asking the user,
+   * so make sure only the user can trigger the route that redirects to this URL.
+   * Ignored for the `/v2/logout` endpoint.
+   *
+   * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
+   */
+  idTokenHint?: string;
+  /**
+   * The `sid` of the user's Auth0 session, sent as `logout_hint`. Use it instead of `idTokenHint` to
+   * keep the ID token out of the URL. Ignored for the `/v2/logout` endpoint.
+   *
+   * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
+   */
+  logoutHint?: string;
+  /**
+   * Opaque value returned by Auth0 to `returnTo` after logout. It is part of the URL, so don't put
+   * secrets in it. Ignored for the `/v2/logout` endpoint.
+   */
+  state?: string;
+  /**
+   * Which Auth0 logout endpoint to use.
+   * - `'auto'` (default): `end_session_endpoint` when the tenant offers it, else `/v2/logout`
+   * - `'oidc'`: always `end_session_endpoint`; throws `NotSupportedError` when the tenant does not offer it
+   * - `'v2'`: always `/v2/logout`
+   *
+   * Any other value is treated as `'auto'`.
+   */
+  strategy?: 'auto' | 'oidc' | 'v2';
 }
 
 export interface VerifyLogoutTokenOptions {
@@ -730,12 +916,24 @@ export interface VerifyLogoutTokenOptions {
 export interface VerifyLogoutTokenResult {
   /**
    * The sid claim of the logout token.
+   *
+   * A logout token must carry `sid`, `sub` or both. This is declared as `string` for backward
+   * compatibility, but it is `undefined` at runtime when the token has only `sub`, so check it
+   * before use. It will be typed as optional in the next major version.
    */
   sid: string;
   /**
    * The sub claim of the logout token.
+   *
+   * A logout token must carry `sid`, `sub` or both. This is declared as `string` for backward
+   * compatibility, but it is `undefined` at runtime when the token has only `sid`, so check it
+   * before use. It will be typed as optional in the next major version.
    */
   sub: string;
+  /**
+   * The verified iss claim of the logout token.
+   */
+  iss?: string;
 }
 
 export interface AuthorizationDetails {
@@ -800,6 +998,12 @@ export class TokenResponse {
    */
   expiresAt: number;
   /**
+   * The token lifetime in seconds, exactly as the server sent it in `expires_in`.
+   * Undefined when the server did not send it. Prefer it over `expiresAt - now` when
+   * you need the lifetime itself: `expiresAt` is rounded down to the second.
+   */
+  expiresIn?: number;
+  /**
    * The scope of the access token.
    */
   scope?: string;
@@ -813,7 +1017,7 @@ export class TokenResponse {
   authorizationDetails?: AuthorizationDetails[];
 
   /**
-   * The type of the token (typically "Bearer").
+   * The type of the token, lowercased: typically `'bearer'` or `'dpop'`. A session transfer token exchange returns `'n_a'`.
    */
   tokenType?: string;
 
@@ -885,6 +1089,9 @@ export class TokenResponse {
     );
 
     tokenResponse.tokenType = response.token_type;
+    if (response.expires_in !== undefined && Number.isFinite(Number(response.expires_in))) {
+      tokenResponse.expiresIn = Number(response.expires_in);
+    }
     tokenResponse.issuedTokenType = (response as typeof response & { issued_token_type?: string }).issued_token_type;
 
     return tokenResponse;

@@ -1,5 +1,6 @@
 import type {
   AuthorizationDetails,
+  BuildLogoutUrlOptions,
   DiscoveryCacheOptions,
   ExchangeProfileOptions,
   GetTokenByPasskeyOptions,
@@ -84,6 +85,13 @@ export type { TelemetryConfig } from '@auth0/auth0-auth-js';
 
 /** @category Configuration */
 export interface ServerClientOptions<TStoreOptions = unknown> {
+  /**
+   * The Auth0 domain, or a {@link DomainResolver}.
+   *
+   * Either a host, or a URL. The path of a URL is ignored, unless `keepDomainPath` is set. Discovery uses
+   * `https`, except for an `http` URL in static mode with `allowInsecureRequests`; see `allowInsecureRequests`
+   * for the endpoints listed in the discovery document.
+   */
   domain: string | DomainResolver<TStoreOptions>;
   clientId: string;
   clientSecret?: string;
@@ -99,6 +107,22 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
   discoveryCache?: DiscoveryCacheOptions;
   transactionIdentifier?: string;
   stateIdentifier?: string;
+  /**
+   * When `true`, each interactive login and passwordless magic link keeps its transaction under
+   * `${transactionIdentifier}${state}` (the identifier owns its separator), so concurrent logins, for
+   * example in several browser tabs, don't overwrite one another. The link-user and unlink-user flows
+   * carry no `state` and keep using `transactionIdentifier` as is.
+   *
+   * With the flag on, every interactive login sends a random `state`, which replaces any
+   * `authorizationParams.state`, and checks it on the callback. `CookieTransactionStore` keeps the
+   * state-scoped cookies of one `transactionIdentifier` under 3,500 bytes, deleting the oldest first, and
+   * a failed callback deletes its transaction. A transaction started before the flag was turned on still
+   * completes. With the flag off, logins behave as before: no `state` is generated, and a failed callback
+   * leaves its transaction.
+   *
+   * @default false
+   */
+  enableParallelTransactions?: boolean;
   /**
    * Identifier (and cookie name, for cookie-backed stores) used for the anonymous session.
    *
@@ -120,6 +144,68 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * Optional, custom Fetch implementation to use.
    */
   customFetch?: typeof fetch;
+  /**
+   * Seconds before `expiresAt` at which a cached access token counts as expired and is
+   * refreshed. Default `0` (served until it expires). Must be a finite number >= 0.
+   *
+   * Applies to the cached tokens served by `getAccessToken`, `getAccessTokenForConnection` and
+   * `anonymous.getAccessToken`. Use it so a token does not expire between being served and
+   * reaching the API (latency, clock skew). It only moves a renewal earlier, so it applies when the method can renew:
+   * - `getAccessToken`: when the session has a refresh token that this call may use. Otherwise a cached token is
+   *   served until it expires.
+   * - `getAccessTokenForConnection`: when there is a token to exchange. Otherwise a cached connection token is served
+   *   until it expires.
+   * - `anonymous.getAccessToken`: always; it renews with the anonymous session token.
+   */
+  tokenRefreshBuffer?: number;
+  /**
+   * Allows `http` for the authorization server, for local development and tests against a mock server (for
+   * example `domain: 'http://localhost:3000'`). Every request to the authorization server is then allowed over
+   * `http`. This includes `http` endpoints listed in the discovery document, even when `domain` uses `https`.
+   * Static mode only: a value returned by a {@link DomainResolver} always uses `https`. The Enterprise Connect
+   * domain lookup (WebFinger) always uses `https`. Do not enable it in production.
+   *
+   * @default false
+   */
+  allowInsecureRequests?: boolean;
+  /**
+   * Keeps the path of a `domain` URL (static or returned by a {@link DomainResolver}), for an issuer that is
+   * not at the root of its host, such as `https://myorg.okta.com/oauth2/default`. Discovery then uses
+   * `<issuer>/.well-known/openid-configuration`, and the path is part of the session's domain, so two issuers
+   * on one host keep separate sessions.
+   *
+   * When not set, the path is ignored and the host is used, as before.
+   *
+   * @default false
+   */
+  keepDomainPath?: boolean;
+  /**
+   * Optional time limit, in milliseconds, for each HTTP request the client makes to Auth0: discovery, token
+   * endpoint and other API requests, the JWKS fetch used to verify logout tokens, and the Enterprise Connect
+   * domain lookup.
+   *
+   * When not set, this library adds no limit and the underlying libraries keep their own behavior.
+   * The limit applies to every individual request, not to a whole operation, so a retried request (for
+   * example a DPoP nonce retry) gets a new limit. A per-request `customFetch` gets it only on token endpoint and
+   * other openid-client requests, as `init.signal`, so it applies only if that fetch passes the signal on; other
+   * API requests (MFA list/enroll/challenge, passkey register/challenge, passwordless start, database sign-up and
+   * change-password) made with a per-request `customFetch` get no limit. Must be a positive integer.
+   */
+  httpTimeout?: number;
+  /**
+   * Optional offset, in seconds, between this server's clock and Auth0's (positive when this clock is behind).
+   * Passed to the underlying `AuthClient`: it shifts the `iat` of the DPoP proofs this client creates, and is
+   * applied when the `exp`, `nbf` and, when `maxAge` is set, `auth_time` claims of ID tokens in token responses
+   * are checked. Defaults to `0`. Must be a finite number.
+   */
+  clockSkew?: number;
+  /**
+   * Optional tolerance, in seconds, for the `exp`, `nbf` and, when `maxAge` is set, `auth_time` claims of ID
+   * tokens in token responses. Passed to the underlying `AuthClient`. Defaults to 30. `maxAge` is a security
+   * setting: a larger tolerance widens the accepted login age by the same amount. Must be a finite,
+   * non-negative number.
+   */
+  clockTolerance?: number;
   transactionStore: TransactionStore<TStoreOptions>;
   /**
    * The state store for persisting session state. Required for non-Enterprise Connect mode.
@@ -160,6 +246,9 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * }
    * ```
    *
+   * `anonymousSessionLinked` in the result of `completeInteractiveLogin` tells whether that anonymous
+   * session is the one the login was started with.
+   *
    * Has no effect when no `anonymousStore` is configured. `serverClient.logout()` clears the
    * anonymous session regardless of this setting; see {@link ServerClient.logout} for the one
    * resolver-mode exception.
@@ -198,9 +287,12 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
   poppy?: PoppyOptions<TStoreOptions>;
 
   /**
-   * Indicates whether the SDK should use the mTLS endpoints if they are available.
+   * Indicates whether the SDK should use the mTLS endpoints.
    *
-   * When set to `true`, using a `customFetch` is required.
+   * When set to `true`, using a `customFetch` is required, and the discovery document must advertise
+   * `mtls_endpoint_aliases.token_endpoint`. Otherwise the underlying `AuthClient` throws a `NotSupportedError`
+   * with the code `mtls_endpoint_aliases_missing` and sends nothing to the token endpoint; for example,
+   * `completeInteractiveLogin()` rejects with that error and saves no session.
    */
   useMtls?: boolean;
 
@@ -217,6 +309,10 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * IdP and hands back an ID token, but holds no session and issues no refresh
    * tokens. Any method that depends on an Auth0-managed session or refresh token
    * throws a clear error instead of returning null silently.
+   *
+   * Works with a static `domain` or a `DomainResolver`. With a resolver, the domain is
+   * resolved per request (WebFinger discovery, `/authorize`, logout); the `authClient`
+   * getter remains static-domain only.
    */
   enterpriseConnect?: true;
 }
@@ -247,6 +343,10 @@ export interface UserClaims {
 
 export interface AuthorizationParameters {
   scope?: string;
+  /**
+   * The API audience of the access token. A call that passes the `audience` key as `undefined` requests no audience,
+   * and the audience set on the client is not used.
+   */
   audience?: string;
   redirect_uri?: string;
   /**
@@ -284,8 +384,30 @@ export interface AuthorizationParameters {
 export interface TokenSet {
   audience: string;
   accessToken: string;
+  /**
+   * The scope Auth0 granted. It can lack a scope that was asked for: Auth0 narrows a grant without
+   * an error, so check it before using the token.
+   */
   scope: string | undefined;
   expiresAt: number;
+  /**
+   * @internal Cache key only, on token sets held in the session. The scope that was asked for when the
+   * token was saved, present when it differs from the granted `scope`. Never set on the token set that
+   * `getAccessToken()` returns, but `getSession()` returns the token sets as they are stored, so it shows this field
+   * there; it is not part of the typed API. `scope` is authoritative for what the token actually carries.
+   */
+  requestedScope?: string;
+
+  /**
+   * The token type returned by the authorization server, lowercased by the underlying OAuth
+   * client: `"bearer"` or `"dpop"`. Use it to choose the `Authorization` scheme; compare it
+   * case-insensitively. With DPoP the server can still decline to bind and return a Bearer token.
+   *
+   * `undefined` for tokens stored before this field existed, until their next refresh.
+   * Never set on tokens returned by `anonymous.createSession()` or `anonymous.getAccessToken()`;
+   * anonymous tokens are always Bearer.
+   */
+  tokenType?: string;
 }
 
 export interface ConnectionTokenSet {
@@ -351,10 +473,10 @@ export interface AnonymousSessionData {
    * Unix timestamp (seconds) at which the anonymous session itself expires (30 days by
    * default, tenant-configurable).
    *
-   * Currently always `undefined`: Auth0 returns the remaining session lifetime as
-   * `session_expires_in` on every anonymous token response, but `@auth0/auth0-auth-js`
-   * does not surface it yet. Until it does, the store falls back to a configured
-   * lifetime measured from {@link AnonymousSessionData.createdAt}.
+   * When Auth0 sends `session_expires_in` on the anonymous token response, this is the absolute
+   * expiry computed from it, and the store caps the session lifetime at it. When the response
+   * omits it, this is `undefined` and the store uses its configured lifetime, measured from
+   * {@link AnonymousSessionData.createdAt}.
    */
   sessionTokenExpiresAt?: number;
   /**
@@ -384,6 +506,17 @@ export interface AnonymousStateData extends AnonymousSessionData {
 export interface InternalStateData {
   sid: string;
   createdAt: number;
+  /**
+   * The audience label of the session's refresh token: the audience the login that issued it was stored under. Auth0
+   * issues a refresh that sends no audience for this audience, and rotation does not change it. Set only when it is
+   * known, so it is absent on sessions from before it existed and after a write that could not tell.
+   */
+  refreshTokenAudience?: string;
+  /**
+   * A fingerprint of the refresh token `refreshTokenAudience` describes. When it no longer matches `refreshToken`,
+   * something replaced the token without updating the audience, and the audience is ignored.
+   */
+  refreshTokenFingerprint?: string;
 }
 
 export interface StateData extends SessionData {
@@ -424,12 +557,41 @@ export interface TransactionData {
    */
   organization?: string;
   /**
+   * The scope sent in the authorize request (interactive login and magic link). Saved with the token at the
+   * callback as the scope that was asked for, so the token is found again when Auth0 granted fewer scopes.
+   * Absent on transactions started before this field existed; the token is then matched on its granted scope.
+   */
+  scope?: string;
+  /**
+   * OAuth `state` for this transaction, sent in the authorize request and checked as the `expectedState` of
+   * the token exchange. A passwordless magic link always has one. An interactive login has one only with
+   * `enableParallelTransactions`, which also scopes the identifier with it (`${transactionIdentifier}${state}`).
+   * Absent on link-user and unlink-user transactions.
+   */
+  state?: string;
+  /**
    * Unix timestamp (seconds) after which the entry can no longer be used. Set on passkey
    * transactions, which live only as long as the Auth0 auth session. `CookieTransactionStore`
    * lets the cookie expire at this time (never later than its usual hour), and a custom store
-   * should not keep the entry longer either. Absent on redirect-login transactions.
+   * should not keep the entry longer either. With `enableParallelTransactions`, also set on login and
+   * magic-link transactions (an hour after they start), so a custom store can drop abandoned ones.
+   * Otherwise absent on redirect-login transactions.
    */
   expiresAt?: number;
+  /**
+   * SHA-256 digest, hex encoded, of the anonymous session token that `startInteractiveLogin` sent a
+   * transfer ticket for. Present only when a ticket was sent; the token itself is never stored. Checked
+   * at callback to report `anonymousSessionLinked`.
+   */
+  anonymousSessionRef?: string;
+  /**
+   * The effective `max_age` (in seconds) sent on the authorization request, if any. Carried across
+   * the redirect so the ID token's `auth_time` can be checked against it (plus the clock tolerance: 30
+   * seconds unless `clockTolerance` is set) at callback. Set only for a usable `max_age`: a non-negative whole number, or a string
+   * of digits. Any other value (blank, fractional, negative, non-numeric) is still sent but not enforced
+   * at callback.
+   */
+  maxAge?: number;
   /**
    * Whether the login was started with `prompt=none`. Only the `poppy` option sets it: the same agent guest that comes
    * back from a silent login is a refresh of its token, and the same guest that comes back from any other login is
@@ -453,8 +615,13 @@ export interface AbstractDataStore<TData, TStoreOptions = unknown> {
 /**
  * Claims used to identify sessions for Backchannel Logout.
  *
- * `iss` is optional for backward compatibility, but is included by resolver-mode
- * implementations to disambiguate sessions across multiple issuers/domains.
+ * `iss` is the verified issuer of the logout token, passed in both static and resolver mode
+ * so a store can delete only the sessions of the issuer that sent the logout. It is the full
+ * issuer URL, `https://<domain>/` (the same form as `user.iss`), not the bare host kept in a
+ * session's `domain`: a store that compares `iss` with `domain` must normalise one of them,
+ * otherwise nothing matches and no session is deleted. It is optional for backward
+ * compatibility: static mode only gets it from an `@auth0/auth0-auth-js` whose
+ * `verifyLogoutToken` returns it.
  */
 export type LogoutTokenClaims = { sub?: string; sid?: string; iss?: string };
 
@@ -527,8 +694,11 @@ export interface StartInteractiveLoginOptions<TAppState = unknown> {
   organization?: string;
   /**
    * The organization invitation ticket, when handling an invitation-acceptance flow.
-   * Requires `organization` to be set (per-login, client-level default, or via
-   * `authorizationParams`); providing `invitation` without an organization throws.
+   * Forward it together with `organization`, as the invitation link carries both. When only
+   * `invitation` is given, it is sent as is. An organization that resolves from another source
+   * (the per-login `authorizationParams.organization`, or the client-wide `organization` or
+   * `authorizationParams.organization`) is still sent and validated in `completeInteractiveLogin`;
+   * when none resolves, no organization claim is validated.
    */
   invitation?: string;
 }
@@ -543,6 +713,84 @@ export interface LoginBackchannelOptions {
 
 export interface LoginBackchannelResult {
   authorizationDetails?: AuthorizationDetails[];
+}
+
+/**
+ * Context passed to {@link CompleteInteractiveLoginOptions.beforeSessionSaved}.
+ */
+export interface BeforeSessionSavedContext<TAppState = unknown> {
+  appState?: TAppState;
+  idTokenClaims?: Record<string, unknown>;
+  authorizationDetails?: AuthorizationDetails[];
+  /**
+   * Set by `completeInteractiveLogin` when an `anonymousStore` is configured: `true` when
+   * `startInteractiveLogin` sent a transfer ticket for the anonymous session and the anonymous session at
+   * the callback is still that one; `false` when no ticket was sent, or when the anonymous session is
+   * missing, unreadable or a different one. It means the ticket was sent, not that Auth0 linked the
+   * session: Auth0 can discard an expired or replayed ticket. Not set by the other logins.
+   */
+  anonymousSessionLinked?: boolean;
+  /**
+   * The session as it was stored before this update, read just before the tokens were merged into it.
+   * Set only when an existing session is updated by a refresh (`getAccessToken()` and
+   * `requestSessionTransferToken()`) or continued by an MFA step-up (`mfa.verify()` with `origin: 'refresh'` for
+   * the same session); `undefined` on every login, which builds a new session.
+   *
+   * A copy: changing it changes nothing. Use it to compare with the new state, or to carry over values
+   * the new state should keep.
+   */
+  previousStateData?: StateData;
+}
+
+/**
+ * Options for `ServerClient.completeInteractiveLogin`.
+ */
+export interface CompleteInteractiveLoginOptions<TAppState = unknown> {
+  /**
+   * Called once the session has been built, before it is saved.
+   *
+   * Runs after the code exchange, the ID token and organization checks, the transaction delete and
+   * the `session_expiry` stamp; and before the session is written and the anonymous session is
+   * cleared. The returned state is saved exactly as returned.
+   *
+   * If the hook throws, the error reaches the caller unchanged and nothing is saved: no session is
+   * written and the anonymous session is kept. The transaction has already been deleted at that
+   * point (its code verifier is spent), so the user has to start a new login.
+   *
+   * Not called in Enterprise Connect mode (no session is saved), or when the login is rejected
+   * with `SessionExpiredError` for a born-expired session.
+   */
+  beforeSessionSaved?: (
+    stateData: StateData,
+    context: BeforeSessionSavedContext<TAppState>
+  ) => StateData | Promise<StateData>;
+}
+
+/**
+ * Options for the logins that save a session without a redirect callback: `completePasswordless`,
+ * `completePasswordlessMagicLink`, `completePasswordlessDbConnection`, `loginBackchannel`, `loginWithCustomTokenExchange`, `passkey.getToken`,
+ * `passkey.complete` and `mfa.verify`. `completeLinkUser` and `completeUnlinkUser` take
+ * {@link CompleteInteractiveLoginOptions}, as `completeInteractiveLogin` does.
+ */
+export interface CompleteLoginOptions {
+  /**
+   * Called once the session has been built, before it is saved. The same hook as
+   * {@link CompleteInteractiveLoginOptions.beforeSessionSaved}, without `appState`: the context carries
+   * `idTokenClaims` and `authorizationDetails`.
+   *
+   * Runs after the token request and the `session_expiry` stamp (where the method stamps it), and before
+   * the session is written and the anonymous session is cleared. The returned state is saved exactly as
+   * returned.
+   *
+   * If the hook throws, the error reaches the caller unchanged and nothing is saved: no session is
+   * written and the anonymous session is kept. The credential (code, OTP, passkey assertion, MFA
+   * token, backchannel request or subject token) has already been spent at that point, so the user has to
+   * start a new login.
+   *
+   * Not called when the login is rejected before the session is built, for example with
+   * `SessionExpiredError` for a born-expired session.
+   */
+  beforeSessionSaved?: (stateData: StateData, context: BeforeSessionSavedContext) => StateData | Promise<StateData>;
 }
 
 /**
@@ -573,6 +821,10 @@ export type PasskeyVerificationCodes = NonNullable<GetTokenByPasskeyOptions['ver
  * Result of `passkey.startSignup()`: what the browser needs for `navigator.credentials.create()`.
  * The `authSession` stays in the transaction store.
  *
+ * The binary fields of `authnParamsPublicKey` (`challenge` and `user.id`) are base64url strings. Decode them to
+ * `ArrayBuffer`s before `navigator.credentials.create()`, or use `PublicKeyCredential.parseCreationOptionsFromJSON()`
+ * where the browser supports it.
+ *
  * @interface
  */
 export type PasskeyStartSignupResult = Omit<PasskeySignupChallengeResponse, 'authSession'>;
@@ -580,6 +832,10 @@ export type PasskeyStartSignupResult = Omit<PasskeySignupChallengeResponse, 'aut
 /**
  * Result of `passkey.startLogin()`: what the browser needs for `navigator.credentials.get()`.
  * The `authSession` stays in the transaction store.
+ *
+ * The `challenge` in `authnParamsPublicKey` is a base64url string. Decode it to an `ArrayBuffer` before
+ * `navigator.credentials.get()`, or use `PublicKeyCredential.parseRequestOptionsFromJSON()` where the browser
+ * supports it.
  *
  * @interface
  */
@@ -596,7 +852,7 @@ export type PasskeyCompleteOptions = Pick<GetTokenByPasskeyOptions, 'credential'
 /**
  * Options for starting an email passwordless flow by sending a one-time code (OTP).
  *
- * Complete it with {@link ServerClient#loginWithPasswordless}.
+ * Complete it with {@link ServerClient#completePasswordless}.
  */
 export interface StartPasswordlessEmailCodeOptions {
   /** Discriminator: email connection. */
@@ -640,7 +896,8 @@ export interface StartPasswordlessEmailLinkOptions {
    */
   scope?: string;
   /**
-   * Audience for the resulting access token.
+   * Audience for the resulting access token. Defaults to `authorizationParams.audience` on the `ServerClient`.
+   * Passing the `audience` key as `undefined` requests no audience instead.
    */
   audience?: string;
   /**
@@ -652,7 +909,7 @@ export interface StartPasswordlessEmailLinkOptions {
 /**
  * Options for starting an SMS passwordless flow (one-time code only; SMS has no magic link).
  *
- * Complete it with {@link ServerClient#loginWithPasswordless}.
+ * Complete it with {@link ServerClient#completePasswordless}.
  */
 export interface StartPasswordlessSmsOptions {
   /** Discriminator: sms connection. */
@@ -723,6 +980,14 @@ export interface CompletePasswordlessResult {
 export interface AccessTokenForConnectionOptions {
   connection: string;
   loginHint?: string;
+  /**
+   * The session token exchanged for the connection's access token:
+   * - `urn:ietf:params:oauth:token-type:refresh_token` (default): the session refresh token.
+   * - `urn:ietf:params:oauth:token-type:access_token`: a valid session access token for the configured
+   *   audience. No refresh token is needed. Auth0 accepts it only when the configured client is the one
+   *   linked to that token's API; otherwise it answers with `invalid_request`.
+   */
+  subjectTokenType?: 'urn:ietf:params:oauth:token-type:refresh_token' | 'urn:ietf:params:oauth:token-type:access_token';
 }
 
 /**
@@ -731,19 +996,71 @@ export interface AccessTokenForConnectionOptions {
  */
 export interface GetAccessTokenOptions {
   /**
-   * Optional audience for the requested access token.
-   * If not provided, falls back to configuration audience or 'default'.
+   * Optional audience for the requested access token. It is sent to Auth0 when a refresh is needed.
+   *
+   * If not provided, the token is looked up under the audience of the latest login, and it must still cover the asked
+   * (or configured) scope: a token that does not is refreshed, as one that has expired is. That refresh requests no
+   * audience, so Auth0 issues the token for the audience of the session's refresh token. When that is known to belong
+   * to an earlier login (the latest login returned no refresh token), the latest login's token cannot be refreshed, and
+   * a `TokenByRefreshTokenError` is thrown without sending a refresh.
    * @example 'https://api.example.com'
    */
   audience?: string;
 
   /**
    * Optional scope for the requested access token.
-   * If not provided, falls back to configuration scope.
+   * Merged with the configured scope (`authorizationParams.scope`), without duplicates, unless
+   * `mergeScopes` is `false`. If not provided, the cached token is looked up by the configured scope, and a
+   * refresh sends no scope, so Auth0 answers with the scope of the grant.
    * Space-separated scope string.
    * @example 'read:data write:data'
    */
   scope?: string;
+
+  /**
+   * Set to `false` to ask for `scope` alone, without the configured scope. Defaults to `true`.
+   * Has no effect when `scope` is not provided.
+   */
+  mergeScopes?: boolean;
+
+  /**
+   * When `true`, skip the cached token and exchange the refresh token, even if the
+   * cached token is still valid. Default `false`.
+   *
+   * Use it after an API rejects a token (revoked, permissions changed), or to pick up new claims.
+   */
+  refresh?: boolean;
+}
+
+/**
+ * Hooks for `ServerClient.getAccessToken`.
+ */
+export interface GetAccessTokenHooks {
+  /**
+   * Called only when a refresh happened, after the new tokens are merged into the state and
+   * before it is saved. The returned state is saved exactly as returned. Not called when a cached
+   * token is served.
+   *
+   * The context carries `idTokenClaims`: the claims of the new ID token, or `undefined` when the
+   * refresh returned no ID token; and `previousStateData`: the session as it was stored before the
+   * refresh. When the hook runs, the state already has the claims of the
+   * new ID token written to `user`, and the claims it does not carry kept as they were; change it
+   * here if you want something else, for example to repeat what a login hook did to `user`.
+   *
+   * If the hook throws, the error reaches the caller unchanged and nothing is saved. With refresh
+   * token rotation, Auth0 has already issued a new refresh token at that point, and it is lost;
+   * the next refresh uses the old one, which Auth0 can reject, so the user may have to log in again.
+   *
+   * If the session changes while the hook runs (a logout, a login, or another refresh that rotated
+   * the refresh token), the state the hook returned is not saved, so it cannot undo the logout or
+   * replace the newer session. The refreshed token is still returned.
+   *
+   * This holds for a state store that reads the current session, such as `StatefulStateStore`. With
+   * `StatelessStateStore` the check reads the cookies of the request that started the refresh, so it
+   * cannot see a logout, login or refresh that another response applied meanwhile, and the refreshed
+   * state is saved after it.
+   */
+  beforeSessionSaved?: (stateData: StateData, context: BeforeSessionSavedContext) => StateData | Promise<StateData>;
 }
 
 export interface RevokeRefreshTokenOptions {
@@ -754,13 +1071,45 @@ export interface RevokeRefreshTokenOptions {
   token?: string;
 }
 
-export interface LogoutOptions {
-  returnTo: string;
+/**
+ * Options for `ServerClient.logout()`: `returnTo`, plus the optional `federated`, `hint`, `state` and `strategy`.
+ * `state` and `strategy` work as in `BuildLogoutUrlOptions` from `@auth0/auth0-auth-js`. The SDK takes the hint from
+ * the session, so `idTokenHint` and `logoutHint` can't be passed; choose which one it sends with `hint`.
+ */
+export interface LogoutOptions extends Pick<BuildLogoutUrlOptions, 'returnTo' | 'state' | 'strategy'> {
   /**
    * When true, terminates the upstream identity provider session via federated logout.
    * Required for Enterprise Connect to end the enterprise IdP session.
    */
   federated?: boolean;
+  /**
+   * The hint that the SDK takes from the session and adds to the logout URL, so Auth0 can skip the logout
+   * confirmation prompt.
+   *
+   * - `'none'` (default): sends no hint, so Auth0 asks the user to confirm the logout. Any other value does the same.
+   * - `'id_token_hint'`: sends the session's ID token as `id_token_hint` when it was issued to this application,
+   *   also when it has no `sid` claim. Otherwise the SDK sends the session's `sid` as `logout_hint`, when it knows it.
+   * - `'logout_hint'`: sends the session's `sid` as `logout_hint`. Use it to keep the ID token, which carries the
+   *   user's profile claims, out of the URL. It also keeps the URL short.
+   *
+   * The SDK sends one hint at most, because Auth0 refuses an `id_token_hint` and a `logout_hint` that do not match.
+   * It sends none when there is no session, or when the session belongs to another Auth0 domain. With
+   * `'logout_hint'`, it also sends none when it knows no `sid`: a passkey or passwordless login gives an ID token
+   * without one, so use `'id_token_hint'` for those.
+   *
+   * Only pass a hint when your own route has checked that the user triggered the logout. Code that can't check, like a
+   * logout route built into a framework, should keep the default.
+   *
+   * Hints are only used by the RP-Initiated Logout endpoint (`/oidc/logout`), not by `/v2/logout`. Enterprise
+   * Connect keeps no session in the SDK, so it sends no hint either.
+   *
+   * With a hint, Auth0 ends its session without asking the user, so make sure only the user can trigger the route
+   * that redirects to the logout URL.
+   *
+   * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-server-js/EXAMPLES.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
+   * @default 'none'
+   */
+  hint?: 'id_token_hint' | 'logout_hint' | 'none';
 }
 
 export interface StartEnterpriseLoginOptions {
@@ -773,6 +1122,14 @@ export interface StartEnterpriseLoginOptions {
    * The URL to redirect to after login completes.
    */
   returnTo?: string;
+  /**
+   * Authorization parameters for this login, as in `startInteractiveLogin`. In resolver mode, pass the
+   * `redirect_uri` of the current host here, so the callback reaches the host that holds the transaction.
+   *
+   * `login_hint` is always set to `email`. Avoid `connection`, `organization`, `show_organization_prompt`,
+   * `prompt: 'login'` and `invitation`: they skip or change the routing of the email to its enterprise connection.
+   */
+  authorizationParams?: AuthorizationParameters;
 }
 
 export interface StartLinkUserOptions<TAppState = unknown> {
@@ -796,7 +1153,7 @@ export interface SessionConfiguration {
    * When enabled, the session will continue to be extended as long as it is used within the inactivity duration.
    * Once the upper bound, set via the `absoluteDuration`, has been reached, the session will no longer be extended.
    *
-   * Default: `true`.
+   * Default: `true`, when `rolling` is `undefined`. A `null` turns rolling sessions off.
    */
   rolling?: boolean;
   /**
@@ -828,6 +1185,33 @@ export interface SessionStore<TStoreOptions> {
   set(identifier: string, stateData: StateData): Promise<void>;
   get(identifier: string): Promise<StateData | undefined>;
   deleteByLogoutToken(claims: LogoutTokenClaims, options?: TStoreOptions | undefined): Promise<void>;
+  /**
+   * Atomic check-and-update: write `stateData` only when a row for `identifier` already exists.
+   * Resolves `true` when the row was updated, `false` when no matching row was found.
+   *
+   * The SDK calls any `update` method it finds on the store, and treats a falsy result (`false`,
+   * `undefined`, `0`) as "no row": it then skips the cookie write, so the session cookie is not extended.
+   * A store that already has an `update` method with another meaning must rename that method.
+   *
+   * It must not create the row. That is what lets the SDK skip a rolling-session write when a
+   * logout (or a back-channel logout) has already deleted the session, instead of bringing it back.
+   * Implement it as one conditional write, for example `UPDATE ... WHERE id = ?` and a check of the
+   * matched row count, or Redis `SET key value XX EX <seconds>`. A `get()` followed by a `set()` inside
+   * `update()` leaves the gap described below.
+   *
+   * Like `set()`, it must renew the session's expiry, or an active session expires in the store while
+   * its cookie is still extended. Plain Redis `SET key value XX` removes the key's TTL, so pass the new
+   * one with `EX`. Resolve `true` for a matched row even when its data did not change:
+   * with MongoDB, check `matchedCount`, not `modifiedCount`, which is `0` for an unchanged document.
+   *
+   * The SDK calls it only when it saves an existing session, such as after a token refresh. A new
+   * login always uses `set()`.
+   *
+   * When omitted, the SDK reads the row with `get()` and writes it with `set()` only if it is still
+   * there. That skips the write when the logout came before the read. The two calls are not atomic,
+   * so a logout that lands between them can still be undone.
+   */
+  update?(identifier: string, stateData: StateData): Promise<boolean>;
 }
 
 /**
@@ -935,10 +1319,40 @@ export interface RequestSessionTransferTokenOptions {
    */
   organization?: string;
   /**
+   * Why the session transfer is requested, sent as `reason` and readable by your Action at
+   * `event.request.body.reason`. To have it appear as `act.reason` on the target session's
+   * tokens, your Action must include it in `setActor(...)`. When set, it wins over a `reason`
+   * passed in `extra`.
+   *
+   * Keep it short: at most 64 characters if your Action puts it in `setActor(...)`. Auth0
+   * allows at most 64 characters for each custom property value there, so a longer `reason`
+   * makes the exchange fail with `invalid_request`.
+   */
+  reason?: string;
+  /**
    * Additional custom parameters forwarded to the token endpoint (and thus to your
    * Action via `event.request.body`). Cannot override reserved OAuth parameters.
    */
   extra?: Record<string, string | string[]>;
+  /**
+   * Called only when the agent session's ID token had expired and was refreshed to be used as
+   * the actor, after the new tokens are merged into the session and before it is saved. The same
+   * hook as {@link GetAccessTokenHooks.beforeSessionSaved}: the returned state is saved exactly as
+   * returned, and the context carries the new ID token's `idTokenClaims`. The state already has
+   * the claims of the new ID token written to `user` when the hook runs; change it here if you
+   * want something else. Not called when no refresh happens.
+   *
+   * If the hook throws, the error reaches the caller unchanged, nothing is saved, and no session
+   * transfer token is requested. With refresh token rotation, Auth0 has already issued a new refresh
+   * token at that point, and it is lost; the next refresh uses the old one, which Auth0 can reject, so
+   * the agent may have to log in again.
+   *
+   * If the session changes while the hook runs (a logout, a login, or another refresh that rotated
+   * the refresh token), the state the hook returned is not saved, as for
+   * {@link GetAccessTokenHooks.beforeSessionSaved}, including its limit for `StatelessStateStore`, which cannot see
+   * a change that another response applied meanwhile. The refreshed ID token is still used as the actor.
+   */
+  beforeSessionSaved?: GetAccessTokenHooks['beforeSessionSaved'];
 }
 
 /**
@@ -968,13 +1382,14 @@ export interface SessionTransferTokenResult {
    */
   sessionTransferToken: string;
   /**
-   * The issued token type URI — the session-transfer URN
-   * (`urn:auth0:params:oauth:token-type:session_transfer_token`). Branch on this,
-   * never on {@link SessionTransferTokenResult.tokenType}.
+   * The issued token type URI: always the session-transfer URN
+   * (`urn:auth0:params:oauth:token-type:session_transfer_token`). Any other response throws a
+   * `TokenExchangeError` with code `unexpected_issued_token_type` instead of being returned.
    */
   issuedTokenType: string;
   /**
-   * The token lifetime in seconds (typically ~60).
+   * The token lifetime in seconds (typically ~60), as the server sent it in `expires_in`;
+   * 0 when the server did not send it.
    */
   expiresIn: number;
   /**

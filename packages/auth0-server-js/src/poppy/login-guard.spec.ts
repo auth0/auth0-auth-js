@@ -624,7 +624,7 @@ describe.each(NON_CALLBACK_PATHS)('$name | a signed-in agent', (path) => {
     expect(state?.refreshToken).toBeUndefined();
     expect(state).not.toHaveProperty('connectionTokenSets');
     expect(state?.tokenSets).toStrictEqual([
-      { audience: 'default', accessToken: 'at_login', scope: JOIN_SCOPE, expiresAt: at + 3600 },
+      { audience: 'default', accessToken: 'at_login', scope: JOIN_SCOPE, expiresAt: at + 3600, tokenType: 'bearer' },
     ]);
     expect(state?.sessionExpiresAt).toBe(at + 3600);
     expect(state?.domain).toBe(POPPY_DOMAIN);

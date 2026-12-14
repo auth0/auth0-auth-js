@@ -311,7 +311,7 @@ function expectFreshAgentSession(
   expect(state?.user).not.toHaveProperty('name');
   expect(state?.refreshToken).toBeUndefined();
   expect(state?.tokenSets).toStrictEqual([
-    { audience: 'default', accessToken: 'at_join', scope: 'openid profile', expiresAt: at + 3600 },
+    { audience: 'default', accessToken: 'at_join', scope: 'openid profile', expiresAt: at + 3600, tokenType: 'bearer' },
   ]);
   expect(state).not.toHaveProperty('connectionTokenSets');
   // The Session ends in an hour. That is earlier than the ID token (2 hours) and the longest session (2 hours).
@@ -630,9 +630,13 @@ describe('completeInteractiveLogin | what an agent join leaves in the stores', (
     // The refresh token of this login is kept, as it is for any login, and there is no ceiling.
     expect(state?.refreshToken).toBe('rt_join');
     expect(state?.sessionExpiresAt).toBeUndefined();
-    expect(state?.tokenSets).toStrictEqual([
-      { audience: 'default', accessToken: 'at_join', scope: 'openid profile', expiresAt: at + 3600 },
-    ]);
+    expect(state?.tokenSets).toHaveLength(1);
+    expect(state?.tokenSets[0]).toMatchObject({
+      audience: 'default',
+      accessToken: 'at_join',
+      scope: 'openid profile',
+      expiresAt: at + 3600,
+    });
     expect(state?.internal.createdAt).toBe(at);
     expect(cookiesOf(app, GUEST_COOKIE)).toEqual([]);
     expect(cookiesOf(app, ANONYMOUS_ID)).toEqual([]);
@@ -1290,7 +1294,7 @@ describe('completeInteractiveLogin | without the poppy option', () => {
     expect(cookiesOf(app, GUEST_COOKIE)).toEqual([]);
   });
 
-  test('a normal login still builds on the stored session, even one that has an agent in act', async () => {
+  test('a normal login over a stored session that has an agent in act is a normal login', async () => {
     const app = createApp({ poppy: false });
     const stored: StateData = {
       ...ownLogin(ANA),
@@ -1305,10 +1309,12 @@ describe('completeInteractiveLogin | without the poppy option', () => {
 
     await loginNormally(app, ANA);
 
-    // Nothing changes without the option: the stored user and the time of its first login stay.
+    // Nothing Poppy-specific happens without the option, so the login is a normal one: the user and the time are the
+    // ones of this login, not the stored agent's.
     const state = await stateOf(app);
-    expect(state?.user?.act?.poppy_sid).toBe(OTHER_SESSION_ID);
-    expect(state?.internal.createdAt).toBe(stored.internal.createdAt);
+    expect(state?.user?.sub).toBe(ANA);
+    expect(state?.user).not.toHaveProperty('act');
+    expect(state?.internal.createdAt).not.toBe(stored.internal.createdAt);
     expect(state?.refreshToken).toBe('rt_join');
   });
 

@@ -27,7 +27,7 @@ runs:
   using: composite
 
   steps:
-    - uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844
+    - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60
       with:
         body: ${{ inputs.body }}
         name: ${{ inputs.name }}
