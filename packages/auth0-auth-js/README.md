@@ -397,7 +397,7 @@ Phone OTP is also supported via `challengeWithPhoneNumber`. See the [Passwordles
 
 ### 11. Connected Accounts
 
-The SDK can connect an account of an external identity provider to the user, and delete it again, using the [My Account API](https://auth0.com/docs/manage-users/my-account-api). Connecting is a redirect-based flow: `connect()` returns the URL to send the user to, and `complete()` finishes it on your callback. Both take an access token for `authClient.connectedAccounts.audience` with the `create:me:connected_accounts` scope.
+The SDK can connect an account of an external identity provider to the user, list the connected accounts and delete one, using the [My Account API](https://auth0.com/docs/manage-users/my-account-api). Connecting is a redirect-based flow: `connect()` returns the URL to send the user to, and `complete()` finishes it on your callback. Both take an access token for `authClient.connectedAccounts.audience` with the `create:me:connected_accounts` scope.
 
 ```ts
 const { connectUrl, authSession, codeVerifier, state } = await authClient.connectedAccounts.connect({
@@ -416,7 +416,10 @@ const account = await authClient.connectedAccounts.complete({
   codeVerifier,
 });
 
-// Delete it again (needs the `delete:me:connected_accounts` scope).
+// List the connected accounts (needs the `read:me:connected_accounts` scope).
+const accounts = await authClient.connectedAccounts.list({ accessToken });
+
+// Delete one (needs the `delete:me:connected_accounts` scope).
 await authClient.connectedAccounts.delete({ accessToken, id: account.id });
 ```
 

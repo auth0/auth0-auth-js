@@ -122,6 +122,8 @@ export interface CompleteConnectAccountOptions {
 /**
  * A connected account.
  *
+ * Only `id` and `connection` are always present: the My Account API does not guarantee the other fields.
+ *
  * @category Connected Accounts
  */
 export interface ConnectedAccount {
@@ -136,19 +138,35 @@ export interface ConnectedAccount {
   /**
    * The access type. Always `'offline'` for an account that was just connected.
    */
-  accessType: string;
+  accessType?: string;
   /**
    * The scopes granted.
    */
-  scopes: string[];
+  scopes?: string[];
   /**
    * When the account was connected, as an ISO date string.
    */
-  createdAt: string;
+  createdAt?: string;
   /**
    * When the refresh token expires, as an ISO date string, if it does.
    */
   expiresAt?: string;
+  /**
+   * The organization the account is bound to, for an account that is.
+   */
+  orgId?: string;
+}
+
+/**
+ * Options to list the connected accounts of the user.
+ *
+ * @category Connected Accounts
+ */
+export interface ListConnectedAccountsOptions {
+  /**
+   * An access token for the My Account API: audience `${issuer}me/` with the `read:me:connected_accounts` scope.
+   */
+  accessToken: string;
 }
 
 /**
@@ -179,8 +197,15 @@ export interface ConnectAccountApiResponse {
 export interface ConnectedAccountApiResponse {
   id: string;
   connection: string;
-  access_type: string;
-  scopes: string[];
-  created_at: string;
+  access_type?: string;
+  scopes?: string[];
+  created_at?: string;
   expires_at?: string;
+  org_id?: string;
+}
+
+/** @internal */
+export interface ListConnectedAccountsApiResponse {
+  accounts?: ConnectedAccountApiResponse[];
+  next?: string;
 }

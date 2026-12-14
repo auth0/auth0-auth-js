@@ -6,4 +6,5 @@ export type {
   CompleteConnectAccountOptions,
   ConnectedAccount,
   DeleteConnectedAccountOptions,
+  ListConnectedAccountsOptions,
 } from './types.js';

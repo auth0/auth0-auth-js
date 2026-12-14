@@ -118,3 +118,15 @@ export class ConnectedAccountsDeleteError extends ConnectedAccountsError {
     this.name = 'ConnectedAccountsDeleteError';
   }
 }
+
+/**
+ * Error thrown when listing the connected accounts fails.
+ *
+ * @category Errors
+ */
+export class ConnectedAccountsListError extends ConnectedAccountsError {
+  constructor(message: string, cause?: ConnectedAccountsApiErrorResponse, originalError?: unknown) {
+    super('connected_accounts_list_error', message, cause, originalError);
+    this.name = 'ConnectedAccountsListError';
+  }
+}

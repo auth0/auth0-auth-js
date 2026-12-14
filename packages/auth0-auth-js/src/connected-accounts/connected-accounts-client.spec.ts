@@ -8,12 +8,14 @@ import {
   ConnectedAccountsCompleteError,
   ConnectedAccountsConnectError,
   ConnectedAccountsDeleteError,
+  ConnectedAccountsListError,
 } from './errors.js';
 
 const domain = 'auth0.local';
 const accessToken = 'test-access-token';
 const connectUrl = `https://${domain}/me/v1/connected-accounts/connect`;
 const completeUrl = `https://${domain}/me/v1/connected-accounts/complete`;
+const accountsUrl = `https://${domain}/me/v1/connected-accounts/accounts`;
 const accountUrl = (id: string) => `https://${domain}/me/v1/connected-accounts/accounts/${id}`;
 const NONCE = 'server-nonce-1';
 
@@ -580,6 +582,147 @@ describe('ConnectedAccountsClient', () => {
 
       expect(captured.request!.headers.get('authorization')).toBe(`DPoP ${accessToken}`);
       expect(proofClaims(captured.request!.headers.get('dpop')!).htm).toBe('DELETE');
+    });
+  });
+
+  describe('list', () => {
+    const apiAccount = (id: string) => ({
+      id,
+      connection: 'google-oauth2',
+      access_type: 'offline',
+      scopes: ['calendar'],
+      created_at: '2026-01-01T00:00:00.000Z',
+      expires_at: '2026-02-01T00:00:00.000Z',
+      org_id: 'org_1',
+    });
+
+    test('sends a GET and maps the accounts', async () => {
+      const captured: { request?: Request } = {};
+      server.use(
+        http.get(accountsUrl, ({ request }) => {
+          captured.request = request.clone();
+          return HttpResponse.json({ accounts: [apiAccount('cac_1'), { id: 'cac_2', connection: 'github' }] });
+        })
+      );
+
+      const accounts = await createClient().list({ accessToken });
+
+      expect(captured.request!.method).toBe('GET');
+      expect(captured.request!.headers.get('authorization')).toBe(`Bearer ${accessToken}`);
+      expect(accounts).toEqual([
+        {
+          id: 'cac_1',
+          connection: 'google-oauth2',
+          accessType: 'offline',
+          scopes: ['calendar'],
+          createdAt: '2026-01-01T00:00:00.000Z',
+          expiresAt: '2026-02-01T00:00:00.000Z',
+          orgId: 'org_1',
+        },
+        { id: 'cac_2', connection: 'github' },
+      ]);
+    });
+
+    test('resolves to an empty list when the response has no accounts', async () => {
+      server.use(http.get(accountsUrl, () => HttpResponse.json({})));
+
+      await expect(createClient().list({ accessToken })).resolves.toEqual([]);
+    });
+
+    test('follows the next token until the last page', async () => {
+      const seenNext: (string | null)[] = [];
+      server.use(
+        http.get(accountsUrl, ({ request }) => {
+          const next = new URL(request.url).searchParams.get('next');
+          seenNext.push(next);
+          if (next === null) return HttpResponse.json({ accounts: [apiAccount('cac_1')], next: 'page 2' });
+          if (next === 'page 2') return HttpResponse.json({ accounts: [apiAccount('cac_2')], next: 'page3' });
+          return HttpResponse.json({ accounts: [apiAccount('cac_3')] });
+        })
+      );
+
+      const accounts = await createClient().list({ accessToken });
+
+      expect(accounts.map((a) => a.id)).toEqual(['cac_1', 'cac_2', 'cac_3']);
+      expect(seenNext).toEqual([null, 'page 2', 'page3']);
+    });
+
+    test('throws when the server repeats a next token', async () => {
+      let calls = 0;
+      server.use(
+        http.get(accountsUrl, () => {
+          calls++;
+          return HttpResponse.json({ accounts: [apiAccount(`cac_${calls}`)], next: 'same' });
+        })
+      );
+
+      const error = (await createClient()
+        .list({ accessToken })
+        .catch((e: unknown) => e)) as ConnectedAccountsListError;
+
+      expect(error).toBeInstanceOf(ConnectedAccountsListError);
+      expect(error.message).toBe('The pagination of the connected accounts did not end.');
+      // The first page, then the page of `same`, which is asked for again.
+      expect(calls).toBe(2);
+    });
+
+    test('throws when the server never ends the pagination', async () => {
+      let calls = 0;
+      server.use(
+        http.get(accountsUrl, () => {
+          calls++;
+          return HttpResponse.json({ accounts: [], next: `page-${calls}` });
+        })
+      );
+
+      await expect(createClient().list({ accessToken })).rejects.toBeInstanceOf(ConnectedAccountsListError);
+      expect(calls).toBe(100);
+    });
+
+    test('throws ConnectedAccountsListError with the problem details of an error response', async () => {
+      server.use(http.get(accountsUrl, () => HttpResponse.json({ ...problem, status: 403 }, { status: 403 })));
+
+      const error = (await createClient()
+        .list({ accessToken })
+        .catch((e: unknown) => e)) as ConnectedAccountsListError;
+
+      expect(error).toBeInstanceOf(ConnectedAccountsListError);
+      expect(error.name).toBe('ConnectedAccountsListError');
+      expect(error.code).toBe('connected_accounts_list_error');
+      expect(error.statusCode).toBe(403);
+      expect(error.cause?.title).toBe(problem.title);
+    });
+
+    test('fails the whole call when a later page fails', async () => {
+      server.use(
+        http.get(accountsUrl, ({ request }) =>
+          new URL(request.url).searchParams.has('next')
+            ? HttpResponse.json(problem, { status: 500 })
+            : HttpResponse.json({ accounts: [apiAccount('cac_1')], next: 'p2' })
+        )
+      );
+
+      await expect(createClient().list({ accessToken })).rejects.toBeInstanceOf(ConnectedAccountsListError);
+    });
+
+    test('sends a DPoP proof for every page when a key pair is given', async () => {
+      const proofs: string[] = [];
+      server.use(
+        http.get(accountsUrl, ({ request }) => {
+          proofs.push(request.headers.get('dpop')!);
+          return new URL(request.url).searchParams.has('next')
+            ? HttpResponse.json({ accounts: [apiAccount('cac_2')] })
+            : HttpResponse.json({ accounts: [apiAccount('cac_1')], next: 'p2' });
+        })
+      );
+      const dpopKeyPair = await oidcClient.randomDPoPKeyPair();
+
+      await createClient().list({ accessToken }, { dpopKeyPair });
+
+      expect(proofs).toHaveLength(2);
+      expect(proofClaims(proofs[0]!).htm).toBe('GET');
+      expect(proofClaims(proofs[0]!).htu).toBe(accountsUrl);
+      expect(proofClaims(proofs[1]!).htu).toBe(accountsUrl);
     });
   });
 

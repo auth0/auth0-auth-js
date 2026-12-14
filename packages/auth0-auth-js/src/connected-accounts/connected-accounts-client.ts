@@ -8,11 +8,14 @@ import type {
   ConnectedAccount,
   ConnectedAccountApiResponse,
   DeleteConnectedAccountOptions,
+  ListConnectedAccountsOptions,
+  ListConnectedAccountsApiResponse,
 } from './types.js';
 import {
   ConnectedAccountsCompleteError,
   ConnectedAccountsConnectError,
   ConnectedAccountsDeleteError,
+  ConnectedAccountsListError,
   type ConnectedAccountsApiErrorResponse,
 } from './errors.js';
 import { filterSensitiveHeaders } from '../utils.js';
@@ -21,6 +24,22 @@ import type { RequestOptions } from '../types.js';
 type ErrorClass = new (message: string, cause?: ConnectedAccountsApiErrorResponse, originalError?: unknown) => Error;
 
 const MY_ACCOUNT_PATH = '/me/v1/connected-accounts';
+
+// The most pages `list()` follows. `next` is controlled by the server: a server that never ends the pagination would
+// otherwise keep the request, and the list it builds, growing.
+const MAX_LIST_PAGES = 100;
+
+function toConnectedAccount(account: ConnectedAccountApiResponse): ConnectedAccount {
+  return {
+    id: account.id,
+    connection: account.connection,
+    accessType: account.access_type,
+    scopes: account.scopes,
+    createdAt: account.created_at,
+    expiresAt: account.expires_at,
+    orgId: account.org_id,
+  };
+}
 
 /**
  * Reads the problem details (RFC 9457) and the HTTP metadata of an error response.
@@ -130,7 +149,7 @@ export class ConnectedAccountsClient {
    * request that could not be made, is thrown as `ErrorClass`.
    */
   async #send(
-    method: 'POST' | 'DELETE',
+    method: 'GET' | 'POST' | 'DELETE',
     path: string,
     accessToken: string,
     body: string | undefined,
@@ -241,10 +260,54 @@ export class ConnectedAccountsClient {
       'Failed to complete connecting the account.'
     );
 
-    const { id, connection, access_type, scopes, created_at, expires_at } =
-      (await response.json()) as ConnectedAccountApiResponse;
+    return toConnectedAccount((await response.json()) as ConnectedAccountApiResponse);
+  }
 
-    return { id, connection, accessType: access_type, scopes, createdAt: created_at, expiresAt: expires_at };
+  /**
+   * Lists the connected accounts of the user. Follows the pagination of the My Account API, so every account is
+   * returned.
+   *
+   * @param options Options to list the connected accounts.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). With `dpopKeyPair`, every request carries a DPoP proof.
+   *
+   * @throws {ConnectedAccountsListError} When a request fails or Auth0 rejects it, or when the server does not end the
+   * pagination (it repeats a `next` token, or returns more than 100 pages).
+   *
+   * @returns A promise resolving to the connected accounts of every page.
+   */
+  async list(options: ListConnectedAccountsOptions, requestOptions?: RequestOptions): Promise<ConnectedAccount[]> {
+    const accounts: ConnectedAccount[] = [];
+    const seenNext = new Set<string>();
+    let next: string | undefined;
+    let pages = 0;
+
+    do {
+      // A partial list returned as a success would be wrong for a caller that acts on what is missing from it.
+      if (++pages > MAX_LIST_PAGES || (next !== undefined && seenNext.has(next))) {
+        throw new ConnectedAccountsListError('The pagination of the connected accounts did not end.');
+      }
+      if (next !== undefined) {
+        seenNext.add(next);
+      }
+
+      const response = await this.#send(
+        'GET',
+        next === undefined ? '/accounts' : `/accounts?next=${encodeURIComponent(next)}`,
+        options.accessToken,
+        undefined,
+        requestOptions,
+        ConnectedAccountsListError,
+        'Failed to list the connected accounts.'
+      );
+
+      const body = (await response.json()) as ListConnectedAccountsApiResponse;
+      for (const account of body.accounts ?? []) {
+        accounts.push(toConnectedAccount(account));
+      }
+      next = body.next;
+    } while (next);
+
+    return accounts;
   }
 
   /**

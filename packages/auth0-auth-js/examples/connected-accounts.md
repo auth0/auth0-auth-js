@@ -6,13 +6,14 @@
     - [Getting an Access Token for the My Account API](#getting-an-access-token-for-the-my-account-api)
     - [Connecting an Account](#connecting-an-account)
     - [Completing the Connection](#completing-the-connection)
+    - [Listing Connected Accounts](#listing-connected-accounts)
     - [Deleting a Connected Account](#deleting-a-connected-account)
     - [Using DPoP](#using-dpop)
     - [Error Handling](#error-handling)
 
 ## Using Connected Accounts
 
-The SDK provides a Connected Accounts client to let a user connect an account of an external identity provider (for example Google) to their Auth0 user, using the [My Account API](https://auth0.com/docs/manage-users/my-account-api). The client is accessible via the `connectedAccounts` property on the `AuthClient` instance.
+The SDK provides a Connected Accounts client to let a user connect an account of an external identity provider (for example Google) to their Auth0 user, list the connected accounts and delete one, using the [My Account API](https://auth0.com/docs/manage-users/my-account-api). The client is accessible via the `connectedAccounts` property on the `AuthClient` instance.
 
 Connecting an account is a two-step, redirect-based flow: `connect()` returns a URL to redirect the user to, and `complete()` finishes the connection once the user is back on your `redirectUri`.
 
@@ -23,6 +24,7 @@ Every call takes an access token for the My Account API. Its audience is availab
 | Call | Scope |
 |------|-------|
 | `connect()`, `complete()` | `create:me:connected_accounts` |
+| `list()` | `read:me:connected_accounts` |
 | `delete()` | `delete:me:connected_accounts` |
 
 Request the token for that audience and scope, for example with `getTokenByRefreshToken()`:
@@ -74,8 +76,20 @@ const account = await authClient.connectedAccounts.complete({
   codeVerifier,
 });
 
-// account: { id, connection, accessType, scopes, createdAt, expiresAt? }
+// account: { id, connection, accessType?, scopes?, createdAt?, expiresAt?, orgId? }
 ```
+
+### Listing Connected Accounts
+
+`list()` returns the connected accounts of the user. It follows the pagination of the My Account API, so every account is returned:
+
+```ts
+const accounts = await authClient.connectedAccounts.list({
+  accessToken: readTokens.accessToken, // with the `read:me:connected_accounts` scope
+});
+```
+
+Only `id` and `connection` are always present on an account: the My Account API does not guarantee the other fields. `list()` throws `ConnectedAccountsListError` when the server does not end the pagination (it repeats a `next` token, or returns more than 100 pages), instead of returning a partial list.
 
 ### Deleting a Connected Account
 
@@ -107,6 +121,7 @@ When a request fails or Auth0 rejects it, each call throws its own error class, 
 |------|-------|--------|
 | `connect()` | `ConnectedAccountsConnectError` | `connected_accounts_connect_error` |
 | `complete()` | `ConnectedAccountsCompleteError` | `connected_accounts_complete_error` |
+| `list()` | `ConnectedAccountsListError` | `connected_accounts_list_error` |
 | `delete()` | `ConnectedAccountsDeleteError` | `connected_accounts_delete_error` |
 
 ```ts
