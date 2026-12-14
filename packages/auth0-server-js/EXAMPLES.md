@@ -15,6 +15,7 @@
   - [Configuring a `customFetch` implementation](#configuring-a-customfetch-implementation)
   - [Configuring an issuer URL and local development over http](#configuring-an-issuer-url-and-local-development-over-http)
   - [Configuring a request time limit](#configuring-a-request-time-limit)
+  - [Configuring the clock options](#configuring-the-clock-options)
   - [Configuring discovery cache](#configuring-discovery-cache)
 - [Multiple Custom Domains (MCD)](#multiple-custom-domains-mcd)
   - [Dynamic Domain Resolver](#dynamic-domain-resolver)
@@ -666,6 +667,27 @@ const limitedFetch = config.httpTimeout === undefined ? fetch : createTimeoutFet
 ```
 
 `createTimeoutFetch` throws a `TypeError` if the limit is not valid.
+
+### Configuring the clock options
+
+The SDK checks the `exp` and `nbf` claims of the ID tokens it receives and, when `maxAge` is set, their `auth_time`. If your server's clock differs from Auth0's, those checks can refuse a valid token. Two options adjust them, both in seconds, and both passed to the underlying `AuthClient`:
+
+- `clockSkew`: the offset between your server's clock and Auth0's, positive when your clock is behind. It is also applied to the `iat` of the DPoP proofs the SDK creates. Defaults to `0`; must be a finite number.
+- `clockTolerance`: how far past `exp` (or before `nbf`) a token is still accepted. Defaults to 30; must be a finite number of 0 or more.
+
+```ts
+const serverClient = new ServerClient({
+  domain: '<AUTH0_DOMAIN>',
+  clientId: '<AUTH0_CLIENT_ID>',
+  clientSecret: '<AUTH0_CLIENT_SECRET>',
+  clockSkew: 5, // this server's clock is 5 seconds behind
+  clockTolerance: 60,
+  transactionStore,
+  stateStore,
+});
+```
+
+Any other value makes the constructor throw `InvalidConfigurationError`. `maxAge` is a security setting: a larger `clockTolerance` widens the accepted login age by the same amount. Fix the server clock (NTP) rather than raising the tolerance where you can.
 
 ### Configuring discovery cache
 

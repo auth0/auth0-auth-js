@@ -192,6 +192,20 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * change-password) made with a per-request `customFetch` get no limit. Must be a positive integer.
    */
   httpTimeout?: number;
+  /**
+   * Optional offset, in seconds, between this server's clock and Auth0's (positive when this clock is behind).
+   * Passed to the underlying `AuthClient`: it shifts the `iat` of the DPoP proofs this client creates, and is
+   * applied when the `exp`, `nbf` and, when `maxAge` is set, `auth_time` claims of ID tokens in token responses
+   * are checked. Defaults to `0`. Must be a finite number.
+   */
+  clockSkew?: number;
+  /**
+   * Optional tolerance, in seconds, for the `exp`, `nbf` and, when `maxAge` is set, `auth_time` claims of ID
+   * tokens in token responses. Passed to the underlying `AuthClient`. Defaults to 30. `maxAge` is a security
+   * setting: a larger tolerance widens the accepted login age by the same amount. Must be a finite,
+   * non-negative number.
+   */
+  clockTolerance?: number;
   transactionStore: TransactionStore<TStoreOptions>;
   /**
    * The state store for persisting session state. Required for non-Enterprise Connect mode.
