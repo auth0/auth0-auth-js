@@ -2388,12 +2388,12 @@ const serverClient = new ServerClient({
 });
 ```
 
-The user's claims (`session.user`), the `tokenSets` and the refresh token are kept as before, and `beforeSessionSaved` still receives the ID token; only what it saves is stripped of it. A session saved with an ID token before the option was turned on loses it on its next write. The option defaults to `true` and must be a boolean; any other value makes the constructor throw `InvalidConfigurationError`.
+The user's claims (`session.user`), the `tokenSets` and the refresh token are kept as before, and `beforeSessionSaved` still receives the ID token of the token response; only what is saved is stripped of it. On a refresh that returns no new ID token there is none to receive. A session saved with an ID token before the option was turned on loses it on its next write. The option defaults to `true` and must be a boolean; any other value makes the constructor throw `InvalidConfigurationError`.
 
 What needs the stored ID token:
 
 - `requestSessionTransferToken()` without an `actor` throws a `TokenExchangeError` with `code === 'actor_unavailable'`. Pass an explicit `actor` instead.
-- `logout()` with `hint: 'id_token_hint'` sends the session's `sid` as `logout_hint`, as it does whenever it can't use the ID token.
+- `logout()` with `hint: 'id_token_hint'` throws an `InvalidConfigurationError` before the session is cleared. Use `hint: 'logout_hint'` or `'none'`.
 
 ### Passing `StoreOptions`
 

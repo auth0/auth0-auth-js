@@ -6,7 +6,7 @@ import type { LogoutTokenClaims, StateData, StateStore } from '../types.js';
  * turned on keeps it until its next write.
  *
  * Used by `ServerClient` when `persistIdToken` is `false`. Wrapping the store, instead of leaving the token out where
- * each flow builds its state, covers every write, including those of the MFA, passkey and anonymous-session clients.
+ * each flow builds its state, covers every write, including those of the MFA and passkey clients, which are given this store.
  */
 export class IdTokenOmittingStateStore<TStoreOptions = unknown> implements StateStore<TStoreOptions> {
   readonly #store: StateStore<TStoreOptions>;

@@ -210,16 +210,39 @@ describe('persistIdToken', () => {
   });
 
   describe('logout', () => {
-    test("sends the session id as logout_hint for the 'id_token_hint' hint, since there is no ID token", async () => {
+    test("throws for the 'id_token_hint' hint, before reading or clearing the session", async () => {
+      const stateStore = createStateStore(sessionWith({ refreshToken: '<refresh_token>' }));
+      const buildLogoutUrlSpy = vi.spyOn(AuthClient.prototype, 'buildLogoutUrl');
+      const serverClient = createServerClient(stateStore, false);
+
+      await expect(serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' })).rejects.toThrowError(
+        InvalidConfigurationError
+      );
+      expect(stateStore.get).not.toHaveBeenCalled();
+      expect(stateStore.delete).not.toHaveBeenCalled();
+      expect(buildLogoutUrlSpy).not.toHaveBeenCalled();
+    });
+
+    test.each(['logout_hint', 'none'] as const)("still logs out with the '%s' hint", async (hint) => {
       const buildLogoutUrlSpy = vi
         .spyOn(AuthClient.prototype, 'buildLogoutUrl')
         .mockResolvedValue(new URL(`https://${domain}/logout`));
       const serverClient = createServerClient(createStateStore(sessionWith()), false);
 
+      await serverClient.logout({ returnTo: '/after-logout', hint });
+
+      expect(buildLogoutUrlSpy).toHaveBeenCalledTimes(1);
+    });
+
+    test("still accepts the 'id_token_hint' hint when persistIdToken is true", async () => {
+      const buildLogoutUrlSpy = vi
+        .spyOn(AuthClient.prototype, 'buildLogoutUrl')
+        .mockResolvedValue(new URL(`https://${domain}/logout`));
+      const serverClient = createServerClient(createStateStore(sessionWith()), true);
+
       await serverClient.logout({ returnTo: '/after-logout', hint: 'id_token_hint' });
 
-      expect(buildLogoutUrlSpy).toHaveBeenCalledWith(expect.objectContaining({ logoutHint: '<sid>' }));
-      expect(buildLogoutUrlSpy.mock.calls[0]![0]).not.toHaveProperty('idTokenHint');
+      expect(buildLogoutUrlSpy).toHaveBeenCalledTimes(1);
     });
   });
 });

@@ -163,14 +163,15 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * Set it to `false` to keep the ID token out of the state store, for example to keep a cookie session small: with a
    * `StatelessStateStore` the session is a cookie, and the ID token is a large part of it. The user's claims, the
    * tokens of `tokenSets` and the refresh token are kept as before, and `beforeSessionSaved` still receives the ID
-   * token; only what it saves is stripped of it. A session that was saved with an ID token before the option was turned
+   * token of the token response (it is built before anything is saved); only what is saved is stripped of it. On a refresh
+   * that returns no new ID token there is none to receive. A session that was saved with an ID token before the option was turned
    * on loses it on its next write.
    *
    * What needs the stored ID token:
    * - `requestSessionTransferToken()` without an `actor` throws a `TokenExchangeError` with code `actor_unavailable`.
    *   Pass an explicit `actor`.
-   * - `logout()` with the `'id_token_hint'` hint sends the `sid` of the session as `logout_hint`, as it does whenever it
-   *   can't use the token.
+   * - `logout()` with the `'id_token_hint'` hint throws an `InvalidConfigurationError`, before the session is cleared.
+   *   Use the `'logout_hint'` or `'none'` hint.
    */
   persistIdToken?: boolean;
   /**

@@ -2329,6 +2329,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {NotSupportedError} With `strategy: 'oidc'` when the tenant offers no `end_session_endpoint`
    *   (code `rp_initiated_logout_not_supported_error`). It is thrown after the local session is cleared, so the user
    *   is logged out of your app but not of Auth0.
+   * @throws {InvalidConfigurationError} When `hint` is `'id_token_hint'` and `persistIdToken` is `false`. Nothing is cleared.
    * @returns {URL}
    *
    * @category Login & Logout
@@ -2350,6 +2351,12 @@ export class ServerClient<TStoreOptions = unknown> {
       );
     }
 
+    // Without a stored ID token there is none to send, so fail before anything is read or cleared.
+    if (options.hint === 'id_token_hint' && !this.#persistIdToken) {
+      throw new InvalidConfigurationError(
+        "logout() was called with hint 'id_token_hint', but `persistIdToken` is false, so the session has no ID token to send. Use hint 'logout_hint' or 'none'."
+      );
+    }
 
     if (!this.#isResolverMode()) {
       // The hint comes from the session, so read it before the session is cleared. When that read works, the refresh
