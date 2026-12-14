@@ -64,6 +64,51 @@ async function readErrorResponse(response: Response): Promise<ConnectedAccountsA
 }
 
 /**
+ * Reads a page of `list()`. What the caller relies on is checked: every account has an `id` and a `connection`, so a
+ * response of another shape is an error, not a list of accounts that are `undefined` inside.
+ */
+async function readListResponse(response: Response): Promise<ListConnectedAccountsApiResponse> {
+  const unexpected = (originalError?: unknown) =>
+    new ConnectedAccountsListError(
+      'Auth0 returned an unexpected response when listing the connected accounts.',
+      undefined,
+      originalError
+    );
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch (e) {
+    throw unexpected(e);
+  }
+
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw unexpected();
+  }
+
+  const { accounts, next } = body as { accounts?: unknown; next?: unknown };
+  if (accounts !== undefined && !Array.isArray(accounts)) {
+    throw unexpected();
+  }
+  for (const account of accounts ?? []) {
+    if (
+      typeof account !== 'object' ||
+      account === null ||
+      typeof (account as { id?: unknown }).id !== 'string' ||
+      typeof (account as { connection?: unknown }).connection !== 'string'
+    ) {
+      throw unexpected();
+    }
+  }
+  // An empty or null `next` ends the pagination, as an absent one does.
+  if (next !== undefined && next !== null && typeof next !== 'string') {
+    throw unexpected();
+  }
+
+  return body as ListConnectedAccountsApiResponse;
+}
+
+/**
  * Builds the error of a request that failed before an error response of the API could be read.
  *
  * - A response with a `WWW-Authenticate` challenge (an invalid or expired token, a missing scope, a DPoP nonce) is
@@ -300,11 +345,11 @@ export class ConnectedAccountsClient {
         'Failed to list the connected accounts.'
       );
 
-      const body = (await response.json()) as ListConnectedAccountsApiResponse;
+      const body = await readListResponse(response);
       for (const account of body.accounts ?? []) {
         accounts.push(toConnectedAccount(account));
       }
-      next = body.next;
+      next = body.next || undefined;
     } while (next);
 
     return accounts;

@@ -37,6 +37,22 @@ const tokens = await authClient.getTokenByRefreshToken({
 });
 ```
 
+Ask for the scope of the call you are about to make, for example `read:me:connected_accounts` for `list()` (`readTokens`) and `delete:me:connected_accounts` for `delete()` (`deleteTokens`):
+
+```ts
+const readTokens = await authClient.getTokenByRefreshToken({
+  refreshToken,
+  audience: authClient.connectedAccounts.audience,
+  scope: 'read:me:connected_accounts',
+});
+
+const deleteTokens = await authClient.getTokenByRefreshToken({
+  refreshToken,
+  audience: authClient.connectedAccounts.audience,
+  scope: 'delete:me:connected_accounts',
+});
+```
+
 > [!NOTE]
 > Getting a token for another audience from a refresh token needs Multi-Resource Refresh Token (MRRT) to be configured for your application in Auth0.
 
@@ -89,7 +105,10 @@ const accounts = await authClient.connectedAccounts.list({
 });
 ```
 
-Only `id` and `connection` are always present on an account: the My Account API does not guarantee the other fields. `list()` throws `ConnectedAccountsListError` when the server does not end the pagination (it repeats a `next` token, or returns more than 100 pages), instead of returning a partial list.
+Only `id` and `connection` are always present on an account: the My Account API does not guarantee the other fields. `list()` throws `ConnectedAccountsListError`:
+
+- when the server does not end the pagination (it repeats a `next` token, or returns more than 100 pages), instead of returning a partial list;
+- when a response is not what `list()` relies on: a body that is not JSON or not an object, `accounts` that is not an array, or an account without a string `id` and `connection`.
 
 ### Deleting a Connected Account
 
@@ -115,7 +134,7 @@ A Bearer token sent with the `DPoP` scheme is rejected, so check the `tokenType`
 
 ### Error Handling
 
-When a request fails or Auth0 rejects it, each call throws its own error class, with the problem details of the My Account API on `cause`. As in the other clients, an error of the OIDC discovery that runs before the first request, and a success response whose body cannot be read, are not wrapped: they propagate as they are.
+When a request fails or Auth0 rejects it, each call throws its own error class, with the problem details of the My Account API on `cause`. As in the other clients, an error of the OIDC discovery that runs before the first request, and a success response of `connect()` or `complete()` whose body cannot be read, are not wrapped: they propagate as they are. `list()` checks what it relies on in its responses, and throws `ConnectedAccountsListError` for any other.
 
 | Call | Error | `code` |
 |------|-------|--------|

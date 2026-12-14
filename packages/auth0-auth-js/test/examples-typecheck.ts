@@ -14,6 +14,7 @@ import type { ApiResponse, TokenResponse } from '../src/types.js';
 import type { GrantRequestFn } from '../src/passwordless/types.js';
 import type { SignUpResult } from '../src/database/types.js';
 import type { PasskeyCredentialResponse } from '../src/passkey/types.js';
+import type { ConnectedAccount } from '../src/connected-accounts/types.js';
 
 // Dummy client instance (type-level only)
 declare const client: AuthClient;
@@ -172,3 +173,39 @@ const _grantRequestFnCheck: GrantRequestFn = null!;
 void typeCheckFullResponseOverloads;
 void typeCheckBackchannelAuthenticationGrantNoFullResponse;
 void _grantRequestFnCheck;
+
+// ----------------------------------------------------------------------------
+// Connected accounts: the shapes the examples rely on
+// ----------------------------------------------------------------------------
+
+async function typeCheckConnectedAccounts() {
+  const connected = await client.connectedAccounts.connect(
+    { accessToken: 'at', connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' },
+    { signal: new AbortController().signal }
+  );
+  const connectUrl: URL = connected.connectUrl;
+  const authSession: string = connected.authSession;
+  const codeVerifier: string = connected.codeVerifier;
+  const state: string = connected.state;
+
+  const account: ConnectedAccount = await client.connectedAccounts.complete({
+    accessToken: 'at',
+    authSession,
+    connectCode: 'code',
+    redirectUri: 'https://app.example.com/callback',
+    codeVerifier,
+  });
+  const optionalFields: [string | undefined, string[] | undefined, string | undefined] = [
+    account.accessType,
+    account.scopes,
+    account.orgId,
+  ];
+
+  const accounts: ConnectedAccount[] = await client.connectedAccounts.list({ accessToken: 'at' });
+  const audience: string = client.connectedAccounts.audience;
+  const deleted: void = await client.connectedAccounts.delete({ accessToken: 'at', id: accounts[0]!.id });
+
+  return { connectUrl, state, optionalFields, audience, deleted };
+}
+
+void typeCheckConnectedAccounts;

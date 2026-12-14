@@ -693,6 +693,75 @@ describe('ConnectedAccountsClient', () => {
       expect(error.cause?.title).toBe(problem.title);
     });
 
+    test('asks for a next token exactly as the server wrote it', async () => {
+      const seenNext: (string | null)[] = [];
+      const token = 'a b&c=d/e+f%g';
+      server.use(
+        http.get(accountsUrl, ({ request }) => {
+          const next = new URL(request.url).searchParams.get('next');
+          seenNext.push(next);
+          return next === null
+            ? HttpResponse.json({ accounts: [apiAccount('cac_1')], next: token })
+            : HttpResponse.json({ accounts: [apiAccount('cac_2')] });
+        })
+      );
+
+      const accounts = await createClient().list({ accessToken });
+
+      expect(accounts).toHaveLength(2);
+      expect(seenNext).toEqual([null, token]);
+    });
+
+    test.each([
+      ['an empty next', { accounts: [], next: '' }],
+      ['a null next', { accounts: [], next: null }],
+    ])('ends the pagination for %s', async (_, body) => {
+      let calls = 0;
+      server.use(
+        http.get(accountsUrl, () => {
+          calls++;
+          return HttpResponse.json(body);
+        })
+      );
+
+      await expect(createClient().list({ accessToken })).resolves.toEqual([]);
+      expect(calls).toBe(1);
+    });
+
+    describe('a response with an unexpected shape', () => {
+      test.each([
+        ['null', null],
+        ['an array', []],
+        ['a string', 'accounts'],
+        ['accounts that is not an array', { accounts: {} }],
+        ['an account that is null', { accounts: [null] }],
+        ['an account without an id', { accounts: [{ connection: 'google-oauth2' }] }],
+        ['an account without a connection', { accounts: [{ id: 'cac_1' }] }],
+        ['an account with an id that is not a string', { accounts: [{ id: 1, connection: 'google-oauth2' }] }],
+        ['a next that is not a string', { accounts: [], next: 2 }],
+      ])('throws ConnectedAccountsListError for %s', async (_, body) => {
+        server.use(http.get(accountsUrl, () => HttpResponse.json(body as never)));
+
+        const error = (await createClient()
+          .list({ accessToken })
+          .catch((e: unknown) => e)) as ConnectedAccountsListError;
+
+        expect(error).toBeInstanceOf(ConnectedAccountsListError);
+        expect(error.message).toBe('Auth0 returned an unexpected response when listing the connected accounts.');
+      });
+
+      test('throws ConnectedAccountsListError for a body that is not JSON, and keeps the original error', async () => {
+        server.use(http.get(accountsUrl, () => new HttpResponse('<html>', { status: 200 })));
+
+        const error = (await createClient()
+          .list({ accessToken })
+          .catch((e: unknown) => e)) as ConnectedAccountsListError;
+
+        expect(error).toBeInstanceOf(ConnectedAccountsListError);
+        expect(error.originalError).toBeInstanceOf(SyntaxError);
+      });
+    });
+
     test('fails the whole call when a later page fails', async () => {
       server.use(
         http.get(accountsUrl, ({ request }) =>
