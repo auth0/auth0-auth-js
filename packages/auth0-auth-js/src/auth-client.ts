@@ -2587,7 +2587,8 @@ export class AuthClient {
    *   does not use `https` and `allowInsecureRequests` is not set.
    *
    * @returns An object containing the `sid` and `sub` claims from the logout token, and `iss`, the verified issuer of the logout token.
-   *   A logout token needs at least one of `sid` and `sub`, so either can be `undefined`; check which one is present.
+   *   A logout token needs at least one of `sid` and `sub`, so the other is `undefined` at runtime even though
+   *   both are typed as `string`; check which one is present.
    *
    * @category Backchannel Logout
    */
@@ -2653,8 +2654,8 @@ export class AuthClient {
     }
 
     return {
-      sid: payload.sid as string | undefined,
-      sub: payload.sub as string | undefined,
+      sid: payload.sid as string,
+      sub: payload.sub as string,
       iss: payload.iss as string,
     };
   }

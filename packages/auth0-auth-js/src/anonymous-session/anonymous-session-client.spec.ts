@@ -221,6 +221,23 @@ describe('createSession', () => {
     expect(error.code).toBe('server_error');
   });
 
+  test.each(['null', '"text"', '42', '[]'])(
+    'throws AnonymousSessionError with code server_error when the error body is the JSON value %s',
+    async (body) => {
+      server.use(
+        http.post(`https://${domain}/anonymous/token`, () =>
+          new HttpResponse(body, { status: 500, headers: { 'Content-Type': 'application/json' } })
+        )
+      );
+
+      const error = await makeClient().createSession().catch((e) => e);
+
+      expect(error).toBeInstanceOf(AnonymousSessionError);
+      expect(error.code).toBe('server_error');
+      expect(error.message).toBe('Request failed with status 500');
+    }
+  );
+
   test('throws AnonymousSessionError when session_token is missing from response', async () => {
     server.use(
       http.post(`https://${domain}/anonymous/token`, () =>
@@ -485,6 +502,19 @@ describe('logout', () => {
       name: 'AnonymousSessionError',
       code: 'invalid_session_token',
     });
+  });
+
+  test('throws AnonymousSessionError when the logout error body is the JSON value null', async () => {
+    server.use(
+      http.post(`https://${domain}/anonymous/logout`, () =>
+        new HttpResponse('null', { status: 503, headers: { 'Content-Type': 'application/json' } })
+      )
+    );
+
+    const error = await makeClient().logout().catch((e) => e);
+
+    expect(error).toBeInstanceOf(AnonymousSessionError);
+    expect(error.code).toBe('server_error');
   });
 
   test('throws AnonymousSessionError when server returns non-JSON error on logout', async () => {

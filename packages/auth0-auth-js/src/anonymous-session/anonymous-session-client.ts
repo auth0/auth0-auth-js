@@ -47,13 +47,16 @@ function parseTokenResponse(apiResponse: AnonymousTokenApiResponse): AnonymousTo
 
 /**
  * Reads and parses an error response body, falling back to a generic error shape
- * if the body cannot be parsed as JSON.
+ * if the body cannot be parsed as JSON or is not a JSON object (for example `null`).
  */
 async function parseErrorResponse(response: Response): Promise<AnonymousSessionApiErrorResponse> {
   const fallback = `Request failed with status ${response.status}`;
   let parsed: Record<string, unknown> = {};
   try {
-    parsed = (await response.json()) as Record<string, unknown>;
+    const body: unknown = await response.json();
+    if (typeof body === 'object' && body !== null) {
+      parsed = body as Record<string, unknown>;
+    }
   } catch {
     // ignore
   }
@@ -201,8 +204,9 @@ export class AnonymousSessionClient {
    *
    * Behaviour:
    * 1. No `sessionToken` — requests a new anonymous session. The request sends
-   *    `credentials: 'include'`, so in a browser an existing `auth0_anon` cookie makes
-   *    Auth0 treat it as a renewal of that session instead of creating a fresh one.
+   *    `credentials: 'include'`. In a browser, Auth0 treats the request as a renewal of an
+   *    existing session only when the browser sends the `auth0_anon` cookie. A browser that
+   *    blocks third-party cookies does not send it, so Auth0 creates a fresh session.
    * 2. `sessionToken` provided — re-mints the access token for the existing session.
    * 3. If the session token has expired (`session_expired` or `invalid_session_token`)
    *    — throws an {@link AnonymousSessionError} so the calling SDK can recover using

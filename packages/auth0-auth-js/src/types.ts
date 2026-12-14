@@ -912,15 +912,21 @@ export interface VerifyLogoutTokenOptions {
 
 export interface VerifyLogoutTokenResult {
   /**
-   * The sid claim of the logout token. A logout token must carry `sid`, `sub` or both, so this is
-   * `undefined` when the token has only `sub`.
+   * The sid claim of the logout token.
+   *
+   * A logout token must carry `sid`, `sub` or both. This is declared as `string` for backward
+   * compatibility, but it is `undefined` at runtime when the token has only `sub`, so check it
+   * before use. It will be typed as optional in the next major version.
    */
-  sid?: string;
+  sid: string;
   /**
-   * The sub claim of the logout token. A logout token must carry `sid`, `sub` or both, so this is
-   * `undefined` when the token has only `sid`.
+   * The sub claim of the logout token.
+   *
+   * A logout token must carry `sid`, `sub` or both. This is declared as `string` for backward
+   * compatibility, but it is `undefined` at runtime when the token has only `sid`, so check it
+   * before use. It will be typed as optional in the next major version.
    */
-  sub?: string;
+  sub: string;
   /**
    * The verified iss claim of the logout token.
    */
