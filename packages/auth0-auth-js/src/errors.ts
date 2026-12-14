@@ -728,11 +728,16 @@ export class MissingCapturedResponseError extends Error {
 
 /**
  * Error thrown when the `scope` option of `getTokenByClientCredentials` is
- * present but blank (empty or whitespace only) or is not a string.
+ * present but blank (empty or whitespace only) or is a non-string value other
+ * than `null`.
  *
  * Auth0 treats an empty `scope` like an omitted one and returns the client's
  * full grant for the audience, so a blank value is rejected up front instead of
  * silently widening the request. Omit the option to get the default grant.
+ *
+ * `null` and `undefined` are not errors: both are treated as omitted, so the token
+ * request proceeds without a `scope` parameter and gets the default grant. This
+ * error cannot be relied on to reject `null`.
  */
 export class InvalidScopeError extends Error {
   public code: string = 'invalid_scope_error';

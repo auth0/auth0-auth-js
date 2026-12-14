@@ -63,7 +63,9 @@ export interface AuthClientOptions {
    * The limit applies to every individual request, not to a whole operation, so a retried request (for
    * example a DPoP nonce retry) gets a new limit. A per-request `customFetch` gets it only on token endpoint and
    * other openid-client requests, as `init.signal`, so it applies only if that fetch passes the signal on; other
-   * API requests made with a per-request `customFetch` get no limit. Must be a positive integer.
+   * API requests made with a per-request `customFetch` get no limit. For the openid-client requests on that
+   * path the limit is rounded up to whole seconds, so `500` becomes 1000 ms there, while the client's default fetch
+   * applies the exact value. Must be a positive integer.
    *
    * On runtimes without `AbortSignal.any` (Node before 18.17 or 20.3), the limit covers the time until the
    * response headers arrive, not reading the body.
@@ -116,9 +118,12 @@ export interface AuthClientOptions {
 }
 
 /**
- * Per-request options accepted as an optional trailing argument by every
- * network-performing method on {@link AuthClient} and its sub-clients
- * (`mfa`, `passkey`, `passwordless`, `database`).
+ * Per-request options accepted as an optional trailing argument by the
+ * network-performing methods on {@link AuthClient} and its sub-clients
+ * (`mfa`, `passkey`, `passwordless`, `database`) whose signatures declare it.
+ *
+ * Methods that do not accept `RequestOptions`: `getServerMetadata`, `verifyLogoutToken`, and every method of
+ * the `anonymous` sub-client (`AnonymousSessionClient`), which takes its own `customFetch` at construction.
  *
  * These apply to a single call only and never mutate the client's shared
  * configuration, so they are safe to use across concurrent requests.
@@ -169,10 +174,16 @@ export interface RequestOptions {
    */
   customFetch?: typeof fetch;
   /**
-   * A DPoP key pair (RFC 9449). When supplied, this call requests a
+   * A DPoP key pair (RFC 9449). When supplied to a method that uses it, this call requests a
    * sender-constrained token: the SDK builds a DPoP handle against the
    * configuration used for the request, attaches the proof, and retries once
    * when the server answers `use_dpop_nonce`. Omit for bearer tokens.
+   *
+   * Only the methods that send a token-endpoint grant (for example `getTokenByCode`,
+   * `getTokenByMagicLinkCode`, `getTokenByRefreshToken`, `getTokenByPassword`,
+   * `getTokenByPasswordlessEmail`, `getTokenByPasswordlessSms`, `getTokenByClientCredentials`,
+   * `exchangeToken`, `backchannelAuthentication`, and `mfa.verify`) and `getUserInfo` use it.
+   * Other methods that accept `RequestOptions`, such as `revokeToken`, ignore it and send no DPoP proof.
    *
    * Reuse the same key pair for the code exchange and every later refresh or
    * token exchange, so the tokens stay bound to one key. One key pair for the
@@ -228,6 +239,11 @@ export interface DiscoveryCacheOptions {
 /**
  * Parameters sent with the authorization request. A parameter set to `undefined` or `null` is not sent.
  * Set in the parameters of a call, it also removes the value set in the client's `authorizationParams`.
+ *
+ * The named properties below are declared as `string`, so in TypeScript use `undefined` to clear a value
+ * (for example `{ audience: undefined }`). `null` is handled the same way at runtime, which matters for
+ * JavaScript callers, but it does not type-check under `strictNullChecks` for `scope`, `audience`,
+ * `redirect_uri` and `anon_transfer_token`.
  *
  * The exception is `scope`. Without one, the SDK sends its default, `openid profile email offline_access`, which
  * includes `offline_access`. Setting `scope` to `undefined` or `null` therefore does not leave it out, and in a call
@@ -378,10 +394,11 @@ export interface TokenByClientCredentialsOptions {
    * `TokenResponse.scope` for what was actually granted.
    *
    * Omit the property to send no `scope` parameter. `null` is treated as
-   * omitted. The value is split on whitespace and rejoined with single
+   * omitted: it does not throw, and the request proceeds without a `scope`
+   * parameter. The value is split on whitespace and rejoined with single
    * spaces before sending. A blank (empty or whitespace only) or non-string
-   * value throws an `InvalidScopeError`, because Auth0 treats an empty
-   * `scope` as omitted and would silently return the full grant.
+   * value other than `null` throws an `InvalidScopeError`, because Auth0 treats
+   * an empty `scope` as omitted and would silently return the full grant.
    *
    * @example "read:data write:data"
    */
@@ -560,7 +577,8 @@ export interface TokenByMagicLinkCodeOptions {
   /**
    * The expected `state` value, originally generated and persisted by the SDK when the
    * magic link was sent. It is validated against the `state` returned on the callback URL
-   * to bind the callback to the start request. When omitted, no state check is performed.
+   * to bind the callback to the start request. Pass the persisted value whenever the callback carries
+   * `state`; the SDK rejects such a callback when this is omitted. Omit it only when the callback has no `state`.
    */
   expectedState?: string;
 }
@@ -895,10 +913,18 @@ export interface VerifyLogoutTokenOptions {
 export interface VerifyLogoutTokenResult {
   /**
    * The sid claim of the logout token.
+   *
+   * A logout token must carry `sid`, `sub` or both. This is declared as `string` for backward
+   * compatibility, but it is `undefined` at runtime when the token has only `sub`, so check it
+   * before use. It will be typed as optional in the next major version.
    */
   sid: string;
   /**
    * The sub claim of the logout token.
+   *
+   * A logout token must carry `sid`, `sub` or both. This is declared as `string` for backward
+   * compatibility, but it is `undefined` at runtime when the token has only `sid`, so check it
+   * before use. It will be typed as optional in the next major version.
    */
   sub: string;
   /**

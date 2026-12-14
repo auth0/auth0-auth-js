@@ -47,13 +47,16 @@ function parseTokenResponse(apiResponse: AnonymousTokenApiResponse): AnonymousTo
 
 /**
  * Reads and parses an error response body, falling back to a generic error shape
- * if the body cannot be parsed as JSON.
+ * if the body cannot be parsed as JSON or is not a JSON object (for example `null`).
  */
 async function parseErrorResponse(response: Response): Promise<AnonymousSessionApiErrorResponse> {
   const fallback = `Request failed with status ${response.status}`;
   let parsed: Record<string, unknown> = {};
   try {
-    parsed = (await response.json()) as Record<string, unknown>;
+    const body: unknown = await response.json();
+    if (typeof body === 'object' && body !== null) {
+      parsed = body as Record<string, unknown>;
+    }
   } catch {
     // ignore
   }
@@ -151,7 +154,8 @@ export class AnonymousSessionClient {
    * @param options.scope - Space-separated list of scopes to request
    * @param options.metadata - Up to 1 KB of key-value metadata (set-once)
    * @returns The newly created anonymous session
-   * @throws {AnonymousSessionError} When the request fails
+   * @throws {AnonymousSessionError} When the token endpoint returns an error response
+   * @throws The rejection of the configured `fetch`, unchanged, when the request fails before a response is received
    *
    * @example
    * ```typescript
@@ -199,20 +203,27 @@ export class AnonymousSessionClient {
    * token expiry and deciding when to call this method.
    *
    * Behaviour:
-   * 1. No `sessionToken` — creates a fresh anonymous session.
+   * 1. No `sessionToken` — requests a new anonymous session. The request sends
+   *    `credentials: 'include'`. In a browser, Auth0 treats the request as a renewal of an
+   *    existing session only when the browser sends the `auth0_anon` cookie. A browser that
+   *    blocks third-party cookies does not send it, so Auth0 creates a fresh session.
    * 2. `sessionToken` provided — re-mints the access token for the existing session.
    * 3. If the session token has expired (`session_expired` or `invalid_session_token`)
    *    — throws an {@link AnonymousSessionError} so the calling SDK can recover using
    *    its own stored state (e.g. re-create with the original metadata).
-   * 4. For all other errors — throws an {@link AnonymousSessionError}.
+   * 4. For all other error responses from the token endpoint — throws an
+   *    {@link AnonymousSessionError}.
+   * 5. A request that fails before a response is received (for example a network error)
+   *    is not wrapped: the rejection from the configured `fetch` propagates unchanged.
    *
    * @param options - Options for the token request
    * @param options.sessionToken - The session token from an existing anonymous session.
-   *   Omit to create a new session.
+   *   Omit to request a new session (or, in a browser with an `auth0_anon` cookie, to renew it).
    * @param options.audience - The API audience to scope the access token to
    * @param options.scope - Space-separated list of scopes to request
    * @returns A valid anonymous session (newly created or renewed).
-   * @throws {AnonymousSessionError} On any error, including session expiry
+   * @throws {AnonymousSessionError} When the token endpoint returns an error response, including session expiry
+   * @throws The rejection of the configured `fetch`, unchanged, when the request fails before a response is received
    *
    * @example
    * ```typescript
@@ -280,7 +291,8 @@ export class AnonymousSessionClient {
    * Issued access tokens are not revoked and remain valid until natural expiry.
    *
    * @returns Promise that resolves when the logout request succeeds
-   * @throws {AnonymousSessionError} When the request fails
+   * @throws {AnonymousSessionError} When the logout endpoint returns an error response
+   * @throws The rejection of the configured `fetch`, unchanged, when the request fails before a response is received
    *
    * @example
    * ```typescript
