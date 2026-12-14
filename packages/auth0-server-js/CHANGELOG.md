@@ -1,5 +1,38 @@
 # Change Log
 
+## [auth0-server-js-v1.18.0](https://github.com/auth0/auth0-auth-js/tree/auth0-server-js-v1.18.0) (2026-12-14)
+[Full Changelog](https://github.com/auth0/auth0-auth-js/compare/auth0-server-js-v1.17.0...auth0-server-js-v1.18.0)
+
+**Added**
+- feat(auth0-server-js): pass previousStateData to beforeSessionSaved on refresh and MFA step-up [\#414](https://github.com/auth0/auth0-auth-js/pull/414) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-server-js): add clockSkew and clockTolerance, passed to the AuthClient [\#413](https://github.com/auth0/auth0-auth-js/pull/413) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-server-js): harden requestSessionTransferToken [\#336](https://github.com/auth0/auth0-auth-js/pull/336) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-server-js): check max_age at the callback of the interactive login [\#333](https://github.com/auth0/auth0-auth-js/pull/333) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-server-js): add allowInsecureRequests and keepDomainPath [\#345](https://github.com/auth0/auth0-auth-js/pull/345) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-server-js): add challengePasswordlessDbConnection and complete PasswordlessDbConnection [\#280](https://github.com/auth0/auth0-auth-js/pull/280) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-server-js): enable MFA in resolver (multi-tenant) mode [\#279](https://github.com/auth0/auth0-auth-js/pull/279) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-server-js): add an optional httpTimeout client option [\#328](https://github.com/auth0/auth0-auth-js/pull/328) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-server-js): add getAuthClient(storeOptions) for the current request's domain [\#355](https://github.com/auth0/auth0-auth-js/pull/355) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-server-js): support Enterprise Connect with a domain resolver [\#337](https://github.com/auth0/auth0-auth-js/pull/337) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-server-js): add enableParallelTransactions option to ServerClient [\#275](https://github.com/auth0/auth0-auth-js/pull/275) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-server-js): add optional update() to SessionStore for atomic rolling-session writes [\#281](https://github.com/auth0/auth0-auth-js/pull/281) ([Piyush-85](https://github.com/Piyush-85))
+
+**Changed**
+- chore(auth0-server-js): require @auth0/auth0-auth-js ^1.19.0 [\#419](https://github.com/auth0/auth0-auth-js/pull/419) ([Piyush-85](https://github.com/Piyush-85))
+
+**Fixed**
+- fix(auth0-server-js): keep a configured anonymous session lifetime shorter than the one Auth0 reports [\#415](https://github.com/auth0/auth0-auth-js/pull/415) ([Piyush-85](https://github.com/Piyush-85))
+- fix(auth0-server-js): send the ID token as id_token_hint also when it has no sid [\#412](https://github.com/auth0/auth0-auth-js/pull/412) ([Piyush-85](https://github.com/Piyush-85))
+- fix(auth0-server-js): store each token under the audience it was issued for and serve the latest login first [\#381](https://github.com/auth0/auth0-auth-js/pull/381) ([Piyush-85](https://github.com/Piyush-85))
+- fix(auth0-server-js): take the issuer for deleteByLogoutToken from the verified logout token [\#364](https://github.com/auth0/auth0-auth-js/pull/364) ([Piyush-85](https://github.com/Piyush-85))
+- fix(auth0-server-js): expect NotSupportedError under useMtls when discovery has no mTLS alias [\#358](https://github.com/auth0/auth0-auth-js/pull/358) ([Piyush-85](https://github.com/Piyush-85))
+- fix(auth0-server-js): key cached connection tokens by connection and loginHint [\#278](https://github.com/auth0/auth0-auth-js/pull/278) ([Piyush-85](https://github.com/Piyush-85))
+- fix(auth0-server-js): allow an invitation without an organization in startInteractiveLogin [\#361](https://github.com/auth0/auth0-auth-js/pull/361) ([Piyush-85](https://github.com/Piyush-85))
+- fix(auth0-server-js): match stateless cookie chunks strictly as <identifier>.<index> [\#329](https://github.com/auth0/auth0-auth-js/pull/329) ([Piyush-85](https://github.com/Piyush-85))
+- fix(auth0-server-js): take the session domain from the ID token iss in resolver mode [\#362](https://github.com/auth0/auth0-auth-js/pull/362) ([Piyush-85](https://github.com/Piyush-85))
+- fix(auth0-server-js): store the audience that the authorize request carries [\#338](https://github.com/auth0/auth0-auth-js/pull/338) ([Piyush-85](https://github.com/Piyush-85))
+- fix(auth0-server-js): default the session option rolling only when it is undefined [\#326](https://github.com/auth0/auth0-auth-js/pull/326) ([Piyush-85](https://github.com/Piyush-85))
+
 ## [v1.17.0](https://github.com/auth0/auth0-auth-js/tree/auth0-server-js-v1.17.0) (2026-10-23)
 [Full Changelog](https://github.com/auth0/auth0-auth-js/compare/auth0-server-js-v1.16.1...auth0-server-js-v1.17.0)
 
