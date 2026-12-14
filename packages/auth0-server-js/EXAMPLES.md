@@ -461,7 +461,7 @@ const serverClient = new ServerClient({
 });
 ```
 
-A passkey flow started with `passkey.startSignup()` or `passkey.startLogin()` is kept in the Transaction Store under its own identifier, `__a0_passkey_tx`, which `passkeyTransactionIdentifier` changes. The connect flow of the connected accounts has a slot of its own too, `__a0_connect_tx`, which `connectedAccountsTransactionIdentifier` changes (see [The connect flow and the Transaction Store](#the-connect-flow-and-the-transaction-store)). No identifier may be the start of another one, so that the cookies of the stores can never share a name. The passkey methods throw an `InvalidConfigurationError` when `passkeyTransactionIdentifier` starts with, or is the start of, `transactionIdentifier`, `stateIdentifier` or, when an `anonymousStore` is configured, `anonymousSessionIdentifier`. If you use your own transaction store, see [Using a custom Transaction Store](#using-a-custom-transaction-store).
+A passkey flow started with `passkey.startSignup()` or `passkey.startLogin()` is kept in the Transaction Store under its own identifier, `__a0_passkey_tx`, which `passkeyTransactionIdentifier` changes. The connect flow of the connected accounts has a slot of its own too, `__a0_connect_tx`, which `connectedAccountsTransactionIdentifier` changes (see [The connect flow and the Transaction Store](#the-connect-flow-and-the-transaction-store)). No identifier may be the start of another one, so that the cookies of the stores can never share a name. The passkey methods throw an `InvalidConfigurationError` when `passkeyTransactionIdentifier` starts with, or is the start of, `transactionIdentifier`, `stateIdentifier`, `connectedAccountsTransactionIdentifier` (`__a0_connect_tx` by default, also for an application that does not use connected accounts) or, when an `anonymousStore` is configured, `anonymousSessionIdentifier`. The connected accounts methods check the same set, with `passkeyTransactionIdentifier` instead. If you use your own transaction store, see [Using a custom Transaction Store](#using-a-custom-transaction-store).
 
 ### Running parallel logins
 
@@ -1972,7 +1972,7 @@ Read more above in [Configuring the Store](#configuring-the-store)
 
 ### Using a custom Transaction Store
 
-The passkey methods keep their flow in the same `transactionStore` as the redirect-login flows, under their own identifier (`__a0_passkey_tx` by default). `CookieTransactionStore` already does everything below. If you use your own store, for example one backed by Redis:
+The passkey methods, and `connectedAccounts.start()`, keep their flow in the same `transactionStore` as the redirect-login flows, under their own identifier (`__a0_passkey_tx` and `__a0_connect_tx` by default). `CookieTransactionStore` already does everything below. If you use your own store, for example one backed by Redis:
 
 - Keep entries on the server, or encrypt and authenticate them, as `CookieTransactionStore` does through `AbstractTransactionStore`. They hold secrets such as the `authSession`, and the domain that the SDK sends your client credentials to when it completes the flow.
 - Key entries by the `identifier` the SDK passes, for example as `<browser id>:<identifier>`, and keep every property of the `TransactionData` you receive. A store that ignores the identifier keeps one entry for both flows, so one flow replaces or reads the other's entry. Before the passkey methods, the SDK used only one identifier with this store, so check an existing store before you use them.
@@ -2188,20 +2188,35 @@ const url = await serverClient.connectedAccounts.start(
 
 `redirectUri` defaults to the `authorizationParams.redirect_uri` of the client. Pass `redirectUri` to use another route. When there is none, `start()` throws `MissingRequiredArgumentError`.
 
-Auth0 redirects the user back to that URI with a `state` and a `connect_code`. When the same route also receives login callbacks, tell them apart by the `connect_code` parameter, then complete the connection:
+Auth0 redirects the user back to that URI with a `state` and a `connect_code` (or, when the connection failed or the user denied access, an `error`). Complete the connection on the route of that URI:
+
+```ts
+const { connectedAccount, appState } = await serverClient.connectedAccounts.complete(new URL(request.url), storeOptions);
+// connectedAccount: { id, connection, accessType?, scopes?, createdAt?, expiresAt?, orgId? }
+```
+
+The simplest set-up is a `redirectUri` of its own for connecting accounts, as above (`start({ redirectUri })`), so that route only ever receives connect callbacks. If the same route also receives login callbacks, tell them apart by the `connect_code` parameter:
 
 ```ts
 const callbackUrl = new URL(request.url);
 
-if (callbackUrl.searchParams.has('connect_code') || callbackUrl.searchParams.has('error')) {
-  const { connectedAccount, appState } = await serverClient.connectedAccounts.complete(callbackUrl, storeOptions);
-  // connectedAccount: { id, connection, accessType?, scopes?, createdAt?, expiresAt?, orgId? }
+if (callbackUrl.searchParams.has('connect_code')) {
+  await serverClient.connectedAccounts.complete(callbackUrl, storeOptions);
+} else if (callbackUrl.searchParams.has('error')) {
+  // An error callback has no `connect_code`, and a login's error callback looks the same. The `state` tells them
+  // apart: `complete()` throws `MissingTransactionError` for a callback that is not the connect flow's.
+  try {
+    await serverClient.connectedAccounts.complete(callbackUrl, storeOptions);
+  } catch (e) {
+    if (!(e instanceof MissingTransactionError)) throw e;
+    await serverClient.completeInteractiveLogin(callbackUrl, storeOptions);
+  }
 } else {
   await serverClient.completeInteractiveLogin(callbackUrl, storeOptions);
 }
 ```
 
-`complete()` checks the `state` of the callback against the one `start()` kept, and that the session is still the one of the user that started the flow, on the same domain. If the user denied access, or the identity provider failed, the callback carries an `error`: `complete()` then throws `ConnectedAccountsCompleteError` with that `error` and `error_description` on its `cause`.
+`complete()` checks the `state` of the callback against the one `start()` kept. It also checks that the session is still the one that started the flow: the same user (the `sub` of the session's user) or, for a session without user claims, the same session, and the same domain; otherwise it throws `MissingSessionError`. If the user denied access, or the identity provider failed, the callback carries an `error`: `complete()` then throws `ConnectedAccountsCompleteError` with that `error` and `error_description` on its `cause`.
 
 The connect flow does not create a session or change the user. The only change to the session is the one `getAccessToken()` makes: it saves the token it got for the My Account API with the other token sets.
 
@@ -2221,7 +2236,7 @@ All four methods take `requestOptions` after `storeOptions`: `(…, storeOptions
 
 `start()` keeps the connect session and the PKCE code verifier in the Transaction Store, under its own identifier, `__a0_connect_tx`, which `connectedAccountsTransactionIdentifier` changes. It is a slot of its own, so a connect flow never replaces, or is replaced by, a pending login or passkey flow. No identifier may be the start of another one, so that the cookies of the stores can never share a name: `transactionIdentifier`, `stateIdentifier`, `passkeyTransactionIdentifier` and (when an `anonymousStore` is configured) `anonymousSessionIdentifier` are checked, and the connected accounts methods throw `InvalidConfigurationError` when they collide.
 
-Only one connect flow is kept. Starting another one, for example in a second browser tab, replaces the first, and the first tab's callback then fails with `MissingTransactionError`. A flow is kept for as long as Auth0 keeps the connect session, and an hour at most. It is single-use: it is spent as soon as its own callback is read, also when completing fails, so a `connect_code` cannot be tried again. A callback with another `state` than the flow's does not spend it.
+Only one connect flow is kept. Starting another one, for example in a second browser tab, replaces the first, and the first tab's callback then fails with `MissingTransactionError`. `CookieTransactionStore` keeps the flow in one cookie, which browsers drop above about 4096 bytes. The flow itself takes under 1 KB, so keep the `appState` you pass to `start()` small (an identifier or a path, not a document): when the cookie is dropped, `complete()` fails with `MissingTransactionError`. A flow is kept for as long as Auth0 keeps the connect session, and an hour at most. It is single-use: it is spent as soon as its own callback is read, also when completing fails, so the SDK does not send the same `connect_code` twice for it. A callback with another `state` than the flow's does not spend it. This is not atomic: a transaction store has no compare-and-delete, so two requests that carry the same callback at the same moment can both read the flow, and it is Auth0 that rejects the second `connect_code` (not verified against a live tenant).
 
 ### Connected Accounts errors
 
@@ -3604,13 +3619,13 @@ The `database`, `passkey` and `mfa` sub-clients accept `requestOptions` too, but
 | `passkey.startSignup` | `(options, storeOptions?, requestOptions?)` |
 | `passkey.startLogin` | `(options?, storeOptions?, requestOptions?)` |
 | `passkey.complete` | `(options, storeOptions?, requestOptions?)` |
+| `passkey.register` | `(options, storeOptions?, requestOptions?)` |
+| `passkey.challenge` | `(options?, storeOptions?, requestOptions?)` |
+| `passkey.getToken` | `(options, storeOptions?, requestOptions?)` |
 | `connectedAccounts.start` | `(options, storeOptions?, requestOptions?)` |
 | `connectedAccounts.complete` | `(url, storeOptions?, requestOptions?)` |
 | `connectedAccounts.list` | `(storeOptions?, requestOptions?)` |
 | `connectedAccounts.delete` | `(options, storeOptions?, requestOptions?)` |
-| `passkey.register` | `(options, storeOptions?, requestOptions?)` |
-| `passkey.challenge` | `(options?, storeOptions?, requestOptions?)` |
-| `passkey.getToken` | `(options, storeOptions?, requestOptions?)` |
 | `database.signUp` | `(options, storeOptions?, requestOptions?)` |
 | `database.changePassword` | `(options, storeOptions?, requestOptions?)` |
 

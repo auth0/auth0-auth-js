@@ -42,9 +42,9 @@ export interface TransactionSlotOptions<TEntry extends TransactionSlotEntry, TSt
 
 /**
  * @internal
- * A named slot in the transaction store. It keeps the server-side state of a short-lived flow (the
- * passkey `authSession` today) from the request that starts the flow until the request that
- * completes it.
+ * A named slot in the transaction store. It keeps the server-side state of a short-lived flow (the passkey
+ * `authSession`, the connect session of connected accounts) from the request that starts the flow until the request
+ * that completes it.
  *
  * Every read and write uses exactly one identifier, and a read only returns a well-formed entry that
  * has not expired.

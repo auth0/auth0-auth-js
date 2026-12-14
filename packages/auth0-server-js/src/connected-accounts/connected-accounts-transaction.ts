@@ -1,4 +1,4 @@
-import type { TransactionData } from '../types.js';
+import type { StateData, TransactionData } from '../types.js';
 import type { TransactionSlotEntry } from '../store/transaction-slot.js';
 
 /**
@@ -33,9 +33,10 @@ export interface ConnectedAccountsTransactionData extends TransactionSlotEntry {
    */
   redirectUri: string;
   /**
-   * The `sub` of the user that started the flow, so another user's session cannot complete it.
+   * Who started the flow, so another user's session cannot complete it: the `sub` of the user, or, for a session that
+   * has none, the identity of the session itself (see `getConnectedAccountsSubject`).
    */
-  sub?: string;
+  subject: string;
   /**
    * The `appState` given to `start()`, returned by `complete()`.
    */
@@ -53,6 +54,17 @@ export const isConnectedAccountsTransactionData = (data: TransactionData): data 
   isNonEmptyString(data.state) &&
   isNonEmptyString(data.domain) &&
   isNonEmptyString(data.redirectUri) &&
-  (data.sub === undefined || typeof data.sub === 'string') &&
+  isNonEmptyString(data.subject) &&
   typeof data.expiresAt === 'number' &&
   Number.isFinite(data.expiresAt);
+
+/**
+ * @internal
+ * Who a session belongs to, for a connect flow: the `sub` of its user. A session can have no user (a login without the
+ * `openid` scope has no claims), and the flow must still not be completable by another session, so it is then the
+ * identity of the session itself: the `sid` and the start time of the session, which every login sets.
+ */
+export const getConnectedAccountsSubject = (stateData: StateData): string =>
+  stateData.user?.sub !== undefined
+    ? `sub:${stateData.user.sub}`
+    : `session:${stateData.internal.sid}:${stateData.internal.createdAt}`;

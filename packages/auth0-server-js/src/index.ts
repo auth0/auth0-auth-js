@@ -13,8 +13,6 @@ export type {
   PasswordlessChallenge,
   TokenByPasswordlessDbConnectionOptions,
   ConnectedAccount,
-  ListConnectedAccountsOptions,
-  DeleteConnectedAccountOptions,
 } from '@auth0/auth0-auth-js';
 export {
   TokenExchangeError,

@@ -7,6 +7,8 @@ import {
   ConnectedAccountsListError,
 } from '@auth0/auth0-auth-js';
 import { ServerClient } from '../server-client.js';
+import { CookieTransactionStore } from '../store/cookie-transaction-store.js';
+import type { CookieHandler, CookieSerializeOptions } from '../store/cookie-handler.js';
 import {
   EnterpriseConnectNotSupportedError,
   InvalidConfigurationError,
@@ -103,7 +105,7 @@ const pendingTransaction = (overrides: Partial<TransactionData> = {}): Transacti
   state: 'state-1',
   domain,
   redirectUri,
-  sub: 'user_123',
+  subject: 'sub:user_123',
   expiresAt: now() + 300,
   ...overrides,
 });
@@ -148,7 +150,7 @@ describe('connectedAccounts.start', () => {
       state: 'state-1',
       domain,
       redirectUri,
-      sub: 'user_123',
+      subject: 'sub:user_123',
       appState: { returnTo: '/profile' },
       expiresAt: expect.any(Number),
     });
@@ -455,6 +457,208 @@ describe('connectedAccounts.complete', () => {
 
     expect(transactions.has('__a0_txlogin-state')).toBe(true);
     expect(transactions.has('__a0_connect_tx')).toBe(false);
+  });
+});
+
+describe('who a connect flow belongs to', () => {
+  const noUser = (overrides: Partial<StateData> = {}) => session({ user: undefined, ...overrides });
+
+  test('a session without a user starts a flow bound to the session itself', async () => {
+    spyToken();
+    spyConnect();
+    const stored = noUser({ internal: { sid: '<sid_1>', createdAt: 1_700_000_000 } });
+    const { serverClient, transactions } = setup({ stored });
+
+    await serverClient.connectedAccounts.start({ connection: 'google-oauth2' });
+
+    expect(transactions.get('__a0_connect_tx')!.subject).toBe('session:<sid_1>:1700000000');
+  });
+
+  test('the same session without a user can complete it', async () => {
+    spyToken();
+    const completeSpy = spyComplete();
+    const { serverClient } = setup({
+      stored: noUser({ internal: { sid: '<sid_1>', createdAt: 1_700_000_000 } }),
+      transactions: new Map([['__a0_connect_tx', pendingTransaction({ subject: 'session:<sid_1>:1700000000' })]]),
+    });
+
+    await serverClient.connectedAccounts.complete(callbackUrl());
+
+    expect(completeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ['another session without a user', noUser({ internal: { sid: '<sid_2>', createdAt: 1_700_000_500 } })],
+    ['a new login without a user in the same Auth0 session', noUser({ internal: { sid: '<sid_1>', createdAt: 1_700_000_500 } })],
+    ['a session with a user', session({ internal: { sid: '<sid_1>', createdAt: 1_700_000_000 } })],
+  ])('%s cannot complete a flow that a session without a user started', async (_, stored) => {
+    const completeSpy = spyComplete();
+    const { serverClient } = setup({
+      stored,
+      transactions: new Map([['__a0_connect_tx', pendingTransaction({ subject: 'session:<sid_1>:1700000000' })]]),
+    });
+
+    await expect(serverClient.connectedAccounts.complete(callbackUrl())).rejects.toBeInstanceOf(MissingSessionError);
+    expect(completeSpy).not.toHaveBeenCalled();
+  });
+
+  test('a session without a user cannot complete a flow that a user started', async () => {
+    const completeSpy = spyComplete();
+    const { serverClient } = setup({
+      stored: noUser(),
+      transactions: new Map([['__a0_connect_tx', pendingTransaction()]]),
+    });
+
+    await expect(serverClient.connectedAccounts.complete(callbackUrl())).rejects.toBeInstanceOf(MissingSessionError);
+    expect(completeSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('the flow that is kept', () => {
+  test.each([
+    ['an entry that is not a connect flow', { codeVerifier: '<login_verifier>' }],
+    ['an entry without a subject', { ...pendingTransaction(), subject: undefined }],
+    ['an entry with an expiresAt that is not a number', { ...pendingTransaction(), expiresAt: '1' }],
+  ])('%s is not used, and is dropped', async (_, entry) => {
+    const completeSpy = spyComplete();
+    const { serverClient, transactions } = setup({
+      transactions: new Map([['__a0_connect_tx', entry as TransactionData]]),
+    });
+
+    await expect(serverClient.connectedAccounts.complete(callbackUrl())).rejects.toBeInstanceOf(MissingTransactionError);
+    expect(transactions.size).toBe(0);
+    expect(completeSpy).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['0', 0],
+    ['an empty string', ''],
+    ['null', null],
+    ['false', false],
+  ])('an appState of %s is kept and returned', async (_, appState) => {
+    spyToken();
+    spyConnect();
+    spyComplete();
+    const { serverClient } = setup();
+
+    await serverClient.connectedAccounts.start({ connection: 'google-oauth2', appState });
+    const result = await serverClient.connectedAccounts.complete(callbackUrl());
+
+    expect(result.appState).toBe(appState);
+  });
+
+  test('without an appState, none is returned', async () => {
+    spyToken();
+    spyConnect();
+    spyComplete();
+    const { serverClient } = setup();
+
+    await serverClient.connectedAccounts.start({ connection: 'google-oauth2' });
+    const result = await serverClient.connectedAccounts.complete(callbackUrl());
+
+    expect(result).not.toHaveProperty('appState');
+  });
+});
+
+describe('connectedAccounts in resolver mode', () => {
+  test('completes a flow of the domain the request resolves to', async () => {
+    spyToken();
+    const completeSpy = spyComplete();
+    const { serverClient } = setup({
+      client: { domain: () => Promise.resolve(domain) },
+      transactions: new Map([['__a0_connect_tx', pendingTransaction()]]),
+    });
+
+    await serverClient.connectedAccounts.complete(callbackUrl());
+
+    expect(completeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test('refuses a session of another domain than the one the request resolves to', async () => {
+    const completeSpy = spyComplete();
+    const { serverClient } = setup({
+      stored: session({ domain: 'other.auth0.local' }),
+      client: { domain: () => Promise.resolve(domain) },
+      transactions: new Map([['__a0_connect_tx', pendingTransaction()]]),
+    });
+
+    await expect(serverClient.connectedAccounts.complete(callbackUrl())).rejects.toBeInstanceOf(MissingSessionError);
+    expect(completeSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('connectedAccounts with the cookie transaction store', () => {
+  // A cookie jar: what the browser sends back is what was last set, and a deleted cookie is gone.
+  const createJar = () => {
+    const cookies = new Map<string, { value: string; options?: CookieSerializeOptions }>();
+    const handler: CookieHandler<unknown> = {
+      setCookie: (name, value, options) => {
+        cookies.set(name, { value, options });
+      },
+      getCookie: (name) => cookies.get(name)?.value,
+      getCookies: () => Object.fromEntries([...cookies].map(([name, { value }]) => [name, value])),
+      deleteCookie: (name) => {
+        cookies.delete(name);
+      },
+    };
+    return { cookies, handler };
+  };
+
+  const setupWithCookies = () => {
+    const { cookies, handler } = createJar();
+    const state = setup({ client: { transactionStore: new CookieTransactionStore({ secret: '<secret>' }, handler) } });
+    return { ...state, cookies };
+  };
+
+  test('start keeps the flow in an encrypted cookie of its own, and complete uses and removes it', async () => {
+    spyToken();
+    spyConnect();
+    const completeSpy = spyComplete();
+    const { serverClient, cookies } = setupWithCookies();
+
+    await serverClient.connectedAccounts.start({ connection: 'google-oauth2', appState: { returnTo: '/profile' } });
+
+    expect([...cookies.keys()]).toEqual(['__a0_connect_tx']);
+    const cookie = cookies.get('__a0_connect_tx')!;
+    expect(cookie.options).toEqual(expect.objectContaining({ httpOnly: true, sameSite: 'lax' }));
+    // The verifier and the connect session are not readable in the cookie.
+    expect(cookie.value).not.toContain('verifier-1');
+    expect(cookie.value).not.toContain('auth-session-1');
+
+    const result = await serverClient.connectedAccounts.complete(callbackUrl());
+
+    expect(result.appState).toEqual({ returnTo: '/profile' });
+    expect(completeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ authSession: 'auth-session-1', codeVerifier: 'verifier-1' }),
+      undefined
+    );
+    expect(cookies.size).toBe(0);
+  });
+
+  test('a second complete with the same callback finds no flow', async () => {
+    spyToken();
+    spyConnect();
+    const completeSpy = spyComplete();
+    const { serverClient, cookies } = setupWithCookies();
+    await serverClient.connectedAccounts.start({ connection: 'google-oauth2' });
+    expect(cookies.size).toBe(1);
+
+    await serverClient.connectedAccounts.complete(callbackUrl());
+    await expect(serverClient.connectedAccounts.complete(callbackUrl())).rejects.toBeInstanceOf(MissingTransactionError);
+
+    expect(completeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test('it leaves the cookies of a pending login alone', async () => {
+    spyToken();
+    spyConnect();
+    const { serverClient, cookies } = setupWithCookies();
+    cookies.set('__a0_tx', { value: '<login_cookie>' });
+
+    await serverClient.connectedAccounts.start({ connection: 'google-oauth2' });
+
+    expect(cookies.get('__a0_tx')!.value).toBe('<login_cookie>');
+    expect(cookies.has('__a0_connect_tx')).toBe(true);
   });
 });
 

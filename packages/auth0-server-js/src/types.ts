@@ -136,9 +136,11 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * `passkey.startSignup()` and `passkey.startLogin()` keep in the `transactionStore` until
    * `passkey.complete()`.
    *
-   * Default: `__a0_passkey_tx`. It must not be a prefix of `transactionIdentifier`, `stateIdentifier` or
-   * (when an `anonymousStore` is configured) `anonymousSessionIdentifier`, and none of them may be a prefix
-   * of it; the passkey methods that use it throw `InvalidConfigurationError` otherwise.
+   * Default: `__a0_passkey_tx`. It must not be a prefix of `transactionIdentifier`, `stateIdentifier`,
+   * `connectedAccountsTransactionIdentifier` or (when an `anonymousStore` is configured) `anonymousSessionIdentifier`,
+   * and none of them may be a prefix of it; the passkey methods that use it throw `InvalidConfigurationError`
+   * otherwise. That includes the default `__a0_connect_tx` of the connected accounts, also for an application that
+   * does not use them.
    */
   passkeyTransactionIdentifier?: string;
   /**
@@ -1129,6 +1131,18 @@ export interface StartConnectAccountOptions<TAppState = unknown> {
    * State to get back from `complete()`.
    */
   appState?: TAppState;
+}
+
+/**
+ * Options to delete a connected account.
+ *
+ * @category Connected Accounts
+ */
+export interface DeleteConnectedAccountOptions {
+  /**
+   * The identifier of the connected account, as returned by `connectedAccounts.list()` or `complete()`.
+   */
+  id: string;
 }
 
 /**

@@ -1,8 +1,14 @@
 import { ConnectedAccountsCompleteError } from '@auth0/auth0-auth-js';
 import type { ConnectedAccount, RequestOptions } from '@auth0/auth0-auth-js';
 import { MissingRequiredArgumentError, MissingSessionError, MissingTransactionError } from '../errors.js';
-import type { CompleteConnectAccountResult, StartConnectAccountOptions, TokenSet } from '../types.js';
+import type {
+  CompleteConnectAccountResult,
+  DeleteConnectedAccountOptions,
+  StartConnectAccountOptions,
+  TokenSet,
+} from '../types.js';
 import {
+  getConnectedAccountsSubject,
   MAX_CONNECTED_ACCOUNTS_TRANSACTION_LIFETIME,
   type ConnectedAccountsTransactionData,
 } from './connected-accounts-transaction.js';
@@ -122,7 +128,7 @@ export class ServerConnectedAccountsClient<TStoreOptions = unknown> {
         state: result.state,
         domain,
         redirectUri,
-        ...(stateData.user?.sub !== undefined && { sub: stateData.user.sub }),
+        subject: getConnectedAccountsSubject(stateData),
         ...(options.appState !== undefined && { appState: options.appState }),
         expiresAt: Math.floor(Date.now() / 1000) + lifetime,
       },
@@ -136,13 +142,16 @@ export class ServerConnectedAccountsClient<TStoreOptions = unknown> {
    * Completes connecting an account, from the URL Auth0 redirected the user to.
    *
    * The flow is single-use: it is spent as soon as the callback is recognised as its own, also when completing fails,
-   * so a `connect_code` cannot be tried again. A callback with another `state` than the flow's is not its own, and
-   * does not spend it.
+   * so the SDK does not send the same `connect_code` twice for it. That is not atomic: the transaction store has no
+   * compare-and-delete, so two requests that carry the same callback at the same moment can both read the flow, and
+   * Auth0 is what rejects the second `connect_code`. A callback with another `state` than the flow's is not its own,
+   * and does not spend it.
    *
    * @param url The URL the user was redirected to. It carries the `state` and the `connect_code`, or an `error`.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair), as for {@link ServerConnectedAccountsClient.start}.
    *
+   * @throws {InvalidConfigurationError} When `connectedAccountsTransactionIdentifier` collides with another identifier.
    * @throws {MissingTransactionError} When there is no flow, it has expired, or the callback's `state` is not the flow's.
    * @throws {ConnectedAccountsCompleteError} When the callback carries an `error` or no `connect_code`, or Auth0 rejects the request.
    * @throws {MissingSessionError} When there is no logged in user, or the session belongs to another user or domain than the one that started the flow.
@@ -184,7 +193,7 @@ export class ServerConnectedAccountsClient<TStoreOptions = unknown> {
     if (domain !== transaction.domain) {
       throw new MissingSessionError('The session belongs to another domain than the one that started connecting the account.');
     }
-    if (transaction.sub !== undefined && stateData.user?.sub !== transaction.sub) {
+    if (getConnectedAccountsSubject(stateData) !== transaction.subject) {
       throw new MissingSessionError('The session belongs to another user than the one that started connecting the account.');
     }
 
@@ -247,7 +256,7 @@ export class ServerConnectedAccountsClient<TStoreOptions = unknown> {
    * @throws {TokenByRefreshTokenError} When no token for the My Account API can be got.
    * @throws {ConnectedAccountsDeleteError} When the id is blank, or Auth0 rejects the request.
    */
-  async delete(options: { id: string }, storeOptions?: TStoreOptions, requestOptions?: RequestOptions): Promise<void> {
+  async delete(options: DeleteConnectedAccountOptions, storeOptions?: TStoreOptions, requestOptions?: RequestOptions): Promise<void> {
     const { domain } = await this.#options.requireSession(storeOptions);
     const { accessToken, apiRequestOptions } = await this.#getMyAccountToken(
       domain,
