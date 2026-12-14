@@ -98,6 +98,7 @@ import { ServerMfaClient } from './mfa/server-mfa-client.js';
 import { ServerPasskeyClient } from './passkey/server-passkey-client.js';
 import { isPasskeyTransactionData } from './passkey/passkey-transaction.js';
 import { TransactionSlot } from './store/transaction-slot.js';
+import { IdTokenOmittingStateStore } from './store/id-token-omitting-state-store.js';
 import type { StoreIdentifier } from './store/transaction-slot.js';
 import { ServerDatabaseClient } from './database/server-database-client.js';
 import { NullStateStore, applyEnterpriseConnectRestrictions } from './enterprise-connect.js';
@@ -213,6 +214,7 @@ export class ServerClient<TStoreOptions = unknown> {
   readonly #transactionStore: TransactionStore<TStoreOptions>;
   readonly #transactionStoreIdentifier: string;
   readonly #tokenRefreshBuffer: number;
+  readonly #persistIdToken: boolean;
   readonly #enableParallelTransactions: boolean;
   readonly #stateStore: StateStore<TStoreOptions>;
   readonly #stateStoreIdentifier: string;
@@ -386,9 +388,17 @@ export class ServerClient<TStoreOptions = unknown> {
       throw new MissingRequiredArgumentError('stateStore');
     }
 
+    const persistIdToken = this.#options.persistIdToken === undefined ? true : this.#options.persistIdToken;
+    if (typeof persistIdToken !== 'boolean') {
+      throw new InvalidConfigurationError('persistIdToken must be a boolean');
+    }
+    this.#persistIdToken = persistIdToken;
+
     this.#stateStore = this.#enterpriseConnect
       ? new NullStateStore<TStoreOptions>()
-      : this.#options.stateStore!;
+      : this.#persistIdToken
+        ? this.#options.stateStore!
+        : new IdTokenOmittingStateStore<TStoreOptions>(this.#options.stateStore!);
 
     if (!this.#options.transactionStore) {
       throw new MissingRequiredArgumentError('transactionStore');
@@ -2833,9 +2843,17 @@ export class ServerClient<TStoreOptions = unknown> {
     }
 
     const stateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
-    if (!stateData || !stateData.idToken) {
+    if (!stateData) {
       throw actorUnavailableError(
         'Unable to resolve an actor for the session transfer token: no actor was provided and there is no logged-in agent session. Pass an explicit actor or ensure the agent is logged in.'
+      );
+    }
+
+    if (!stateData.idToken) {
+      throw actorUnavailableError(
+        this.#persistIdToken
+          ? 'Unable to resolve an actor for the session transfer token: no actor was provided and the agent session has no ID token. Pass an explicit actor or ensure the agent is logged in.'
+          : 'Unable to resolve an actor for the session transfer token: no actor was provided and the agent session has no ID token, because `persistIdToken` is false. Pass an explicit actor.'
       );
     }
 

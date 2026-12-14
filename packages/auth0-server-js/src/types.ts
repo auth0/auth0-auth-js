@@ -158,6 +158,22 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    */
   tokenRefreshBuffer?: number;
   /**
+   * Whether the raw ID token is kept in the session. Defaults to `true`.
+   *
+   * Set it to `false` to keep the ID token out of the state store, for example to keep a cookie session small: with a
+   * `StatelessStateStore` the session is a cookie, and the ID token is a large part of it. The user's claims, the
+   * tokens of `tokenSets` and the refresh token are kept as before, and `beforeSessionSaved` still receives the ID
+   * token; only what it saves is stripped of it. A session that was saved with an ID token before the option was turned
+   * on loses it on its next write.
+   *
+   * What needs the stored ID token:
+   * - `requestSessionTransferToken()` without an `actor` throws a `TokenExchangeError` with code `actor_unavailable`.
+   *   Pass an explicit `actor`.
+   * - `logout()` with the `'id_token_hint'` hint sends the `sid` of the session as `logout_hint`, as it does whenever it
+   *   can't use the token.
+   */
+  persistIdToken?: boolean;
+  /**
    * Allows `http` for the authorization server, for local development and tests against a mock server (for
    * example `domain: 'http://localhost:3000'`). Every request to the authorization server is then allowed over
    * `http`. This includes `http` endpoints listed in the discovery document, even when `domain` uses `https`.

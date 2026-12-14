@@ -76,6 +76,7 @@
   - [Keeping the user up to date](#keeping-the-user-up-to-date)
   - [Passing `StoreOptions`](#passing-storeoptions-6)
 - [Retrieving the Session Data](#retrieving-the-session-data)
+  - [Keeping the ID token out of the session](#keeping-the-id-token-out-of-the-session)
   - [Passing `StoreOptions`](#passing-storeoptions-7)
 - [Retrieving an Access Token](#retrieving-an-access-token)
   - [Using Multi-Resource Refresh Tokens (MRRT)](#using-multi-resource-refresh-tokens-mrrt)
@@ -2371,6 +2372,28 @@ The SDK's `getSession()` can be used to retrieve the current session data:
 ```ts
 const session = await serverClient.getSession();
 ```
+
+### Keeping the ID token out of the session
+
+By default the raw ID token is stored in the session. Set `persistIdToken` to `false` to leave it out, for example to keep a cookie session small with a `StatelessStateStore`:
+
+```ts
+const serverClient = new ServerClient({
+  domain: '<AUTH0_DOMAIN>',
+  clientId: '<AUTH0_CLIENT_ID>',
+  clientSecret: '<AUTH0_CLIENT_SECRET>',
+  persistIdToken: false,
+  transactionStore,
+  stateStore,
+});
+```
+
+The user's claims (`session.user`), the `tokenSets` and the refresh token are kept as before, and `beforeSessionSaved` still receives the ID token; only what it saves is stripped of it. A session saved with an ID token before the option was turned on loses it on its next write. The option defaults to `true` and must be a boolean; any other value makes the constructor throw `InvalidConfigurationError`.
+
+What needs the stored ID token:
+
+- `requestSessionTransferToken()` without an `actor` throws a `TokenExchangeError` with `code === 'actor_unavailable'`. Pass an explicit `actor` instead.
+- `logout()` with `hint: 'id_token_hint'` sends the session's `sid` as `logout_hint`, as it does whenever it can't use the ID token.
 
 ### Passing `StoreOptions`
 
