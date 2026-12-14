@@ -45,6 +45,8 @@ const serverClient = new ServerClient({
 });
 ```
 
+If your server's clock differs from Auth0's, set `clockSkew` or `clockTolerance` (in seconds) on the `ServerClient`, so that the ID token returned by `mfa.verify()` is not refused when it is close to expiry. Neither is set by default. See [Configuring the clock options](./EXAMPLES.md#configuring-the-clock-options).
+
 ## Resolver Mode (Multi-Tenant)
 
 When `domain` is a resolver function, each MFA method resolves the tenant per call, the same way `passkey` and `database` do. Pass your per-request `storeOptions` so the resolver can choose the tenant. `verify` also uses it to read and write the session of that tenant, and stamps the resolved domain on it.
