@@ -1,0 +1,498 @@
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
+import { setupServer } from 'msw/node';
+import { http, HttpResponse } from 'msw';
+import { createHash } from 'node:crypto';
+import * as oidcClient from 'openid-client';
+import { ConnectedAccountsClient } from './connected-accounts-client.js';
+import {
+  ConnectedAccountsCompleteError,
+  ConnectedAccountsConnectError,
+  ConnectedAccountsDeleteError,
+} from './errors.js';
+
+const domain = 'auth0.local';
+const accessToken = 'test-access-token';
+const connectUrl = `https://${domain}/me/v1/connected-accounts/connect`;
+const completeUrl = `https://${domain}/me/v1/connected-accounts/complete`;
+const accountUrl = (id: string) => `https://${domain}/me/v1/connected-accounts/accounts/${id}`;
+const NONCE = 'server-nonce-1';
+
+const configuration = new oidcClient.Configuration(
+  {
+    issuer: `https://${domain}/`,
+    token_endpoint: `https://${domain}/oauth/token`,
+    dpop_signing_alg_values_supported: ['ES256'],
+  },
+  'test-client-id'
+);
+
+const createClient = () => new ConnectedAccountsClient({ domain, getConfiguration: () => Promise.resolve(configuration) });
+
+const proofClaims = (proof: string) => JSON.parse(Buffer.from(proof.split('.')[1]!, 'base64url').toString());
+const s256 = (verifier: string) => createHash('sha256').update(verifier).digest('base64url');
+
+const problem = {
+  type: 'https://auth0.com/api-errors/A0E-400-0001',
+  title: 'Invalid Request',
+  detail: 'The connection is not enabled for connected accounts.',
+  status: 400,
+  validation_errors: [{ detail: 'must be a known connection', field: 'connection', pointer: '/connection' }],
+};
+
+const server = setupServer();
+
+beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
+
+describe('ConnectedAccountsClient', () => {
+  describe('connect', () => {
+    const answerConnect = (captured: { request?: Request; body?: Record<string, unknown> } = {}) =>
+      server.use(
+        http.post(connectUrl, async ({ request }) => {
+          captured.request = request.clone();
+          captured.body = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json(
+            {
+              auth_session: 'auth-session-1',
+              connect_uri: `https://${domain}/connect`,
+              connect_params: { ticket: 'ticket 1' },
+              expires_in: 300,
+            },
+            { status: 201 }
+          );
+        })
+      );
+
+    test('sends a Bearer request and maps the response, generating PKCE and state', async () => {
+      const captured: { request?: Request; body?: Record<string, unknown> } = {};
+      answerConnect(captured);
+
+      const result = await createClient().connect({
+        accessToken,
+        connection: 'google-oauth2',
+        redirectUri: 'https://app.example.com/callback',
+        scopes: ['https://www.googleapis.com/auth/calendar'],
+        authorizationParams: { access_type: 'offline' },
+      });
+
+      expect(captured.request!.headers.get('authorization')).toBe(`Bearer ${accessToken}`);
+      expect(captured.request!.headers.get('content-type')).toContain('application/json');
+      expect(captured.body).toEqual({
+        connection: 'google-oauth2',
+        redirect_uri: 'https://app.example.com/callback',
+        state: result.state,
+        code_challenge: s256(result.codeVerifier),
+        code_challenge_method: 'S256',
+        scopes: ['https://www.googleapis.com/auth/calendar'],
+        authorization_params: { access_type: 'offline' },
+      });
+      expect(result.state.length).toBeGreaterThan(0);
+      expect(result.codeVerifier.length).toBeGreaterThanOrEqual(43);
+      expect(result.authSession).toBe('auth-session-1');
+      expect(result.expiresIn).toBe(300);
+      expect(result.connectUrl).toBeInstanceOf(URL);
+      expect(result.connectUrl.origin + result.connectUrl.pathname).toBe(`https://${domain}/connect`);
+      expect(result.connectUrl.searchParams.get('ticket')).toBe('ticket 1');
+    });
+
+    test('generates a different state and code verifier on every call', async () => {
+      answerConnect();
+      const options = { accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' };
+
+      const first = await createClient().connect(options);
+      const second = await createClient().connect(options);
+
+      expect(first.state).not.toBe(second.state);
+      expect(first.codeVerifier).not.toBe(second.codeVerifier);
+    });
+
+    test('uses a supplied state and code verifier, and derives the challenge from the verifier', async () => {
+      const captured: { request?: Request; body?: Record<string, unknown> } = {};
+      answerConnect(captured);
+      const codeVerifier = oidcClient.randomPKCECodeVerifier();
+
+      const result = await createClient().connect({
+        accessToken,
+        connection: 'google-oauth2',
+        redirectUri: 'https://app.example.com/callback',
+        state: 'my-state',
+        codeVerifier,
+      });
+
+      expect(captured.body!.state).toBe('my-state');
+      expect(captured.body!.code_challenge).toBe(s256(codeVerifier));
+      expect(result.state).toBe('my-state');
+      expect(result.codeVerifier).toBe(codeVerifier);
+    });
+
+    test('leaves scopes and authorization_params out when not given', async () => {
+      const captured: { request?: Request; body?: Record<string, unknown> } = {};
+      answerConnect(captured);
+
+      await createClient().connect({
+        accessToken,
+        connection: 'google-oauth2',
+        redirectUri: 'https://app.example.com/callback',
+      });
+
+      expect(captured.body).not.toHaveProperty('scopes');
+      expect(captured.body).not.toHaveProperty('authorization_params');
+    });
+
+    test('throws ConnectedAccountsConnectError with the problem details of an error response', async () => {
+      server.use(http.post(connectUrl, () => HttpResponse.json(problem, { status: 400 })));
+
+      const error = await createClient()
+        .connect({ accessToken, connection: 'nope', redirectUri: 'https://app.example.com/callback' })
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ConnectedAccountsConnectError);
+      const e = error as ConnectedAccountsConnectError;
+      expect(e.name).toBe('ConnectedAccountsConnectError');
+      expect(e.code).toBe('connected_accounts_connect_error');
+      expect(e.message).toBe(problem.detail);
+      expect(e.statusCode).toBe(400);
+      expect(e.cause).toEqual(
+        expect.objectContaining({
+          type: problem.type,
+          title: problem.title,
+          detail: problem.detail,
+          status: 400,
+          validation_errors: problem.validation_errors,
+        })
+      );
+      expect(e.body).toContain('Invalid Request');
+    });
+
+    test('throws ConnectedAccountsConnectError for an error response that is not JSON', async () => {
+      server.use(http.post(connectUrl, () => new HttpResponse('Bad gateway', { status: 502 })));
+
+      const error = (await createClient()
+        .connect({ accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' })
+        .catch((e: unknown) => e)) as ConnectedAccountsConnectError;
+
+      expect(error).toBeInstanceOf(ConnectedAccountsConnectError);
+      expect(error.statusCode).toBe(502);
+      expect(error.body).toBe('Bad gateway');
+      expect(error.message).toBe('Failed to start connecting the account.');
+    });
+
+    test('does not leak sensitive response headers into the error', async () => {
+      server.use(
+        http.post(connectUrl, () =>
+          HttpResponse.json(problem, { status: 400, headers: { 'set-cookie': 'a=b', 'x-request-id': 'req-1' } })
+        )
+      );
+
+      const error = (await createClient()
+        .connect({ accessToken, connection: 'nope', redirectUri: 'https://app.example.com/callback' })
+        .catch((e: unknown) => e)) as ConnectedAccountsConnectError;
+
+      expect(error.headers?.get('x-request-id')).toBe('req-1');
+      expect(error.headers?.has('set-cookie')).toBe(false);
+    });
+
+    test('wraps a transport failure in ConnectedAccountsConnectError', async () => {
+      server.use(http.post(connectUrl, () => HttpResponse.error()));
+
+      await expect(
+        createClient().connect({
+          accessToken,
+          connection: 'google-oauth2',
+          redirectUri: 'https://app.example.com/callback',
+        })
+      ).rejects.toBeInstanceOf(ConnectedAccountsConnectError);
+    });
+
+    test('sends a DPoP proof bound to the access token when a key pair is given', async () => {
+      const captured: { request?: Request; body?: Record<string, unknown> } = {};
+      answerConnect(captured);
+      const dpopKeyPair = await oidcClient.randomDPoPKeyPair();
+
+      await createClient().connect(
+        { accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' },
+        { dpopKeyPair }
+      );
+
+      expect(captured.request!.headers.get('authorization')).toBe(`DPoP ${accessToken}`);
+      const claims = proofClaims(captured.request!.headers.get('dpop')!);
+      expect(claims.htm).toBe('POST');
+      expect(claims.htu).toBe(connectUrl);
+      expect(claims.ath).toBe(s256(accessToken));
+    });
+
+    test('retries once with the DPoP nonce the server asks for', async () => {
+      const proofs: (string | null)[] = [];
+      server.use(
+        http.post(connectUrl, ({ request }) => {
+          const proof = request.headers.get('dpop');
+          proofs.push(proof);
+          if (!proof || proofClaims(proof).nonce !== NONCE) {
+            return HttpResponse.json(
+              { error: 'use_dpop_nonce', error_description: 'nonce required' },
+              { status: 401, headers: { 'DPoP-Nonce': NONCE, 'WWW-Authenticate': 'DPoP error="use_dpop_nonce"' } }
+            );
+          }
+          return HttpResponse.json(
+            { auth_session: 'a', connect_uri: `https://${domain}/connect`, connect_params: { ticket: 't' }, expires_in: 1 },
+            { status: 201 }
+          );
+        })
+      );
+      const dpopKeyPair = await oidcClient.randomDPoPKeyPair();
+
+      const result = await createClient().connect(
+        { accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' },
+        { dpopKeyPair }
+      );
+
+      expect(result.authSession).toBe('a');
+      expect(proofs).toHaveLength(2);
+      expect(proofClaims(proofs[0]!).nonce).toBeUndefined();
+      expect(proofClaims(proofs[1]!).nonce).toBe(NONCE);
+    });
+
+    test('gives up after one nonce retry', async () => {
+      let calls = 0;
+      server.use(
+        http.post(connectUrl, () => {
+          calls++;
+          return HttpResponse.json(
+            { error: 'use_dpop_nonce', error_description: 'nonce required' },
+            { status: 401, headers: { 'DPoP-Nonce': NONCE, 'WWW-Authenticate': 'DPoP error="use_dpop_nonce"' } }
+          );
+        })
+      );
+      const dpopKeyPair = await oidcClient.randomDPoPKeyPair();
+
+      await expect(
+        createClient().connect(
+          { accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' },
+          { dpopKeyPair }
+        )
+      ).rejects.toBeInstanceOf(ConnectedAccountsConnectError);
+      expect(calls).toBe(2);
+    });
+
+    test('applies the per-request headers and signal through the configuration it is given', async () => {
+      const captured: { request?: Request; body?: Record<string, unknown> } = {};
+      answerConnect(captured);
+      const seen: RequestOptionsSeen = {};
+      const client = new ConnectedAccountsClient({
+        domain,
+        getConfiguration: (requestOptions) => {
+          seen.requestOptions = requestOptions;
+          return Promise.resolve(configuration);
+        },
+      });
+      const signal = new AbortController().signal;
+
+      await client.connect(
+        { accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' },
+        { signal, headers: { 'x-trace': '1' } }
+      );
+
+      expect(seen.requestOptions?.signal).toBe(signal);
+      expect(seen.requestOptions?.headers).toEqual({ 'x-trace': '1' });
+    });
+  });
+
+  describe('complete', () => {
+    test('sends the connect code and auth session, and maps the connected account', async () => {
+      const captured: { request?: Request; body?: Record<string, unknown> } = {};
+      server.use(
+        http.post(completeUrl, async ({ request }) => {
+          captured.request = request.clone();
+          captured.body = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json(
+            {
+              id: 'cac_123',
+              connection: 'google-oauth2',
+              access_type: 'offline',
+              scopes: ['calendar'],
+              created_at: '2026-01-01T00:00:00.000Z',
+              expires_at: '2026-02-01T00:00:00.000Z',
+            },
+            { status: 201 }
+          );
+        })
+      );
+
+      const result = await createClient().complete({
+        accessToken,
+        authSession: 'auth-session-1',
+        connectCode: 'connect-code-1',
+        redirectUri: 'https://app.example.com/callback',
+        codeVerifier: 'verifier-1',
+      });
+
+      expect(captured.request!.headers.get('authorization')).toBe(`Bearer ${accessToken}`);
+      expect(captured.body).toEqual({
+        auth_session: 'auth-session-1',
+        connect_code: 'connect-code-1',
+        redirect_uri: 'https://app.example.com/callback',
+        code_verifier: 'verifier-1',
+      });
+      expect(result).toEqual({
+        id: 'cac_123',
+        connection: 'google-oauth2',
+        accessType: 'offline',
+        scopes: ['calendar'],
+        createdAt: '2026-01-01T00:00:00.000Z',
+        expiresAt: '2026-02-01T00:00:00.000Z',
+      });
+    });
+
+    test('leaves expiresAt undefined when the response has none', async () => {
+      server.use(
+        http.post(completeUrl, () =>
+          HttpResponse.json(
+            { id: 'cac_1', connection: 'c', access_type: 'offline', scopes: [], created_at: '2026-01-01T00:00:00.000Z' },
+            { status: 201 }
+          )
+        )
+      );
+
+      const result = await createClient().complete({
+        accessToken,
+        authSession: 'a',
+        connectCode: 'c',
+        redirectUri: 'https://app.example.com/callback',
+        codeVerifier: 'v',
+      });
+
+      expect(result.expiresAt).toBeUndefined();
+    });
+
+    test('throws ConnectedAccountsCompleteError with the problem details of an error response', async () => {
+      server.use(http.post(completeUrl, () => HttpResponse.json({ ...problem, status: 403 }, { status: 403 })));
+
+      const error = (await createClient()
+        .complete({
+          accessToken,
+          authSession: 'a',
+          connectCode: 'c',
+          redirectUri: 'https://app.example.com/callback',
+          codeVerifier: 'v',
+        })
+        .catch((e: unknown) => e)) as ConnectedAccountsCompleteError;
+
+      expect(error).toBeInstanceOf(ConnectedAccountsCompleteError);
+      expect(error.name).toBe('ConnectedAccountsCompleteError');
+      expect(error.code).toBe('connected_accounts_complete_error');
+      expect(error.statusCode).toBe(403);
+      expect(error.cause?.title).toBe(problem.title);
+    });
+
+    test('sends a DPoP proof when a key pair is given', async () => {
+      const captured: { request?: Request } = {};
+      server.use(
+        http.post(completeUrl, ({ request }) => {
+          captured.request = request.clone();
+          return HttpResponse.json(
+            { id: 'cac_1', connection: 'c', access_type: 'offline', scopes: [], created_at: 'x' },
+            { status: 201 }
+          );
+        })
+      );
+      const dpopKeyPair = await oidcClient.randomDPoPKeyPair();
+
+      await createClient().complete(
+        { accessToken, authSession: 'a', connectCode: 'c', redirectUri: 'https://app.example.com/callback', codeVerifier: 'v' },
+        { dpopKeyPair }
+      );
+
+      expect(captured.request!.headers.get('authorization')).toBe(`DPoP ${accessToken}`);
+      expect(proofClaims(captured.request!.headers.get('dpop')!).htu).toBe(completeUrl);
+    });
+  });
+
+  describe('delete', () => {
+    test('sends a DELETE for the account and resolves with nothing', async () => {
+      const captured: { request?: Request } = {};
+      server.use(
+        http.delete(accountUrl('cac_123'), ({ request }) => {
+          captured.request = request.clone();
+          return new HttpResponse(null, { status: 204 });
+        })
+      );
+
+      await expect(createClient().delete({ accessToken, id: 'cac_123' })).resolves.toBeUndefined();
+
+      expect(captured.request!.method).toBe('DELETE');
+      expect(captured.request!.headers.get('authorization')).toBe(`Bearer ${accessToken}`);
+    });
+
+    test('encodes the id in the path', async () => {
+      let seenUrl: string | undefined;
+      server.use(
+        http.delete(`https://${domain}/me/v1/connected-accounts/accounts/:id`, ({ request }) => {
+          seenUrl = request.url;
+          return new HttpResponse(null, { status: 204 });
+        })
+      );
+
+      await createClient().delete({ accessToken, id: 'a/b c' });
+
+      expect(seenUrl).toBe(accountUrl('a%2Fb%20c'));
+    });
+
+    test('throws ConnectedAccountsDeleteError with the problem details of an error response', async () => {
+      server.use(
+        http.delete(accountUrl('missing'), () =>
+          HttpResponse.json({ ...problem, title: 'Not Found', detail: 'No such account.', status: 404 }, { status: 404 })
+        )
+      );
+
+      const error = (await createClient()
+        .delete({ accessToken, id: 'missing' })
+        .catch((e: unknown) => e)) as ConnectedAccountsDeleteError;
+
+      expect(error).toBeInstanceOf(ConnectedAccountsDeleteError);
+      expect(error.name).toBe('ConnectedAccountsDeleteError');
+      expect(error.code).toBe('connected_accounts_delete_error');
+      expect(error.statusCode).toBe(404);
+      expect(error.message).toBe('No such account.');
+    });
+
+    test.each(['', '   '])('rejects a blank id %j before sending anything', async (id) => {
+      // `onUnhandledRequest: 'error'` fails the test if a request is sent, for example a DELETE on the collection.
+      await expect(createClient().delete({ accessToken, id })).rejects.toBeInstanceOf(ConnectedAccountsDeleteError);
+    });
+
+    test('sends a DPoP proof when a key pair is given', async () => {
+      const captured: { request?: Request } = {};
+      server.use(
+        http.delete(accountUrl('cac_123'), ({ request }) => {
+          captured.request = request.clone();
+          return new HttpResponse(null, { status: 204 });
+        })
+      );
+      const dpopKeyPair = await oidcClient.randomDPoPKeyPair();
+
+      await createClient().delete({ accessToken, id: 'cac_123' }, { dpopKeyPair });
+
+      expect(captured.request!.headers.get('authorization')).toBe(`DPoP ${accessToken}`);
+      expect(proofClaims(captured.request!.headers.get('dpop')!).htm).toBe('DELETE');
+    });
+  });
+
+  describe('audience', () => {
+    test('is the My Account API of the tenant', () => {
+      expect(createClient().audience).toBe(`https://${domain}/me/`);
+    });
+
+    test('follows the base URL of the authorization server', () => {
+      const client = new ConnectedAccountsClient({
+        domain,
+        baseUrl: 'https://login.example.com',
+        getConfiguration: () => Promise.resolve(configuration),
+      });
+
+      expect(client.audience).toBe('https://login.example.com/me/');
+    });
+  });
+});
+
+type RequestOptionsSeen = { requestOptions?: { signal?: AbortSignal; headers?: Record<string, string> } };

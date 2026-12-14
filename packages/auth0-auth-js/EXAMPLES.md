@@ -75,6 +75,15 @@ Examples are split by feature. Each file below is self-contained.
 - [Verifying an Authenticator](./examples/mfa.md#verifying-an-authenticator)
 - [Deleting an Authenticator](./examples/mfa.md#deleting-an-authenticator)
 
+## [Connected Accounts](./examples/connected-accounts.md)
+
+- [Getting an Access Token for the My Account API](./examples/connected-accounts.md#getting-an-access-token-for-the-my-account-api)
+- [Connecting an Account](./examples/connected-accounts.md#connecting-an-account)
+- [Completing the Connection](./examples/connected-accounts.md#completing-the-connection)
+- [Deleting a Connected Account](./examples/connected-accounts.md#deleting-a-connected-account)
+- [Using DPoP](./examples/connected-accounts.md#using-dpop)
+- [Error Handling](./examples/connected-accounts.md#error-handling)
+
 ## [Passkeys](./examples/passkeys.md)
 
 - [Requesting a Signup Challenge](./examples/passkeys.md#requesting-a-signup-challenge)

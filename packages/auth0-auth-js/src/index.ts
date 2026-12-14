@@ -2,6 +2,7 @@ export { AuthClient } from './auth-client.js';
 export * from './errors.js';
 export * from './types.js';
 export * from './mfa/index.js';
+export * from './connected-accounts/index.js';
 export * from './passkey/index.js';
 export { PasswordlessClient } from './passwordless/passwordless-client.js';
 export { PasswordlessStartError, PasswordlessVerifyError, PasswordlessChallengeError, PasswordlessDbGetTokenError } from './passwordless/errors.js';

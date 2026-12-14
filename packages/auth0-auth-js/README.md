@@ -395,7 +395,34 @@ const tokens = await authClient.passwordless.getTokenByPasswordlessDbConnection(
 
 Phone OTP is also supported via `challengeWithPhoneNumber`. See the [Passwordless OTP on Database Connections](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/passwordless.md#passwordless-otp-on-database-connections) examples for detailed error handling, MFA integration, and tenant prerequisites.
 
-### 11. More Examples
+### 11. Connected Accounts
+
+The SDK can connect an account of an external identity provider to the user, and delete it again, using the [My Account API](https://auth0.com/docs/manage-users/my-account-api). Connecting is a redirect-based flow: `connect()` returns the URL to send the user to, and `complete()` finishes it on your callback. Both take an access token for `authClient.connectedAccounts.audience` with the `create:me:connected_accounts` scope.
+
+```ts
+const { connectUrl, authSession, codeVerifier, state } = await authClient.connectedAccounts.connect({
+  accessToken,
+  connection: 'google-oauth2',
+  redirectUri: 'https://app.example.com/callback',
+});
+// Keep authSession, codeVerifier and state, then redirect the user to connectUrl.
+
+// On the callback:
+const account = await authClient.connectedAccounts.complete({
+  accessToken,
+  authSession,
+  connectCode: '<connect_code from the callback URL>',
+  redirectUri: 'https://app.example.com/callback',
+  codeVerifier,
+});
+
+// Delete it again (needs the `delete:me:connected_accounts` scope).
+await authClient.connectedAccounts.delete({ accessToken, id: account.id });
+```
+
+For DPoP-bound tokens, scopes and error handling, see the [Connected Accounts examples](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/connected-accounts.md).
+
+### 12. More Examples
 
 A full overview of examples can be found in [EXAMPLES.md](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/EXAMPLES.md).
 

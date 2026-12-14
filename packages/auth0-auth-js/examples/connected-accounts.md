@@ -1,0 +1,126 @@
+# Connected Accounts
+
+[← All examples](../EXAMPLES.md)
+
+- [Using Connected Accounts](#using-connected-accounts)
+    - [Getting an Access Token for the My Account API](#getting-an-access-token-for-the-my-account-api)
+    - [Connecting an Account](#connecting-an-account)
+    - [Completing the Connection](#completing-the-connection)
+    - [Deleting a Connected Account](#deleting-a-connected-account)
+    - [Using DPoP](#using-dpop)
+    - [Error Handling](#error-handling)
+
+## Using Connected Accounts
+
+The SDK provides a Connected Accounts client to let a user connect an account of an external identity provider (for example Google) to their Auth0 user, using the [My Account API](https://auth0.com/docs/manage-users/my-account-api). The client is accessible via the `connectedAccounts` property on the `AuthClient` instance.
+
+Connecting an account is a two-step, redirect-based flow: `connect()` returns a URL to redirect the user to, and `complete()` finishes the connection once the user is back on your `redirectUri`.
+
+### Getting an Access Token for the My Account API
+
+Every call takes an access token for the My Account API. Its audience is available as `authClient.connectedAccounts.audience` (`https://<your domain>/me/`), and the scope depends on the call:
+
+| Call | Scope |
+|------|-------|
+| `connect()`, `complete()` | `create:me:connected_accounts` |
+| `delete()` | `delete:me:connected_accounts` |
+
+Request the token for that audience and scope, for example with `getTokenByRefreshToken()`:
+
+```ts
+const tokens = await authClient.getTokenByRefreshToken({
+  refreshToken,
+  audience: authClient.connectedAccounts.audience,
+  scope: 'create:me:connected_accounts',
+});
+```
+
+> [!NOTE]
+> Getting a token for another audience from a refresh token needs Multi-Resource Refresh Token (MRRT) to be configured for your application in Auth0.
+
+### Connecting an Account
+
+```ts
+const { connectUrl, authSession, codeVerifier, state } = await authClient.connectedAccounts.connect({
+  accessToken: tokens.accessToken,
+  connection: 'google-oauth2',
+  redirectUri: 'https://app.example.com/callback',
+  // Optional: scopes to request from the identity provider.
+  scopes: ['https://www.googleapis.com/auth/calendar.readonly'],
+});
+
+// Keep `authSession`, `codeVerifier` and `state` (for example in the user's session or a transaction store),
+// then redirect the user to `connectUrl`.
+```
+
+The SDK generates the PKCE code verifier (always `S256`) and the `state`. Pass your own `codeVerifier` or `state` to use values you already hold.
+
+### Completing the Connection
+
+Auth0 redirects the user to your `redirectUri` with a `connect_code` and the `state`. Check that the `state` is the one you kept, then complete the connection:
+
+```ts
+const url = new URL(request.url);
+
+if (url.searchParams.get('state') !== state) {
+  throw new Error('Unexpected state');
+}
+
+const account = await authClient.connectedAccounts.complete({
+  accessToken: tokens.accessToken,
+  authSession,
+  connectCode: url.searchParams.get('connect_code')!,
+  redirectUri: 'https://app.example.com/callback',
+  codeVerifier,
+});
+
+// account: { id, connection, accessType, scopes, createdAt, expiresAt? }
+```
+
+### Deleting a Connected Account
+
+```ts
+await authClient.connectedAccounts.delete({
+  accessToken: deleteTokens.accessToken, // with the `delete:me:connected_accounts` scope
+  id: account.id,
+});
+```
+
+### Using DPoP
+
+When the My Account API access token is DPoP-bound, pass the same key pair that bound it as `dpopKeyPair` in the request options. The request then carries a DPoP proof and the `DPoP` authorization scheme, and a `use_dpop_nonce` response is retried once with the nonce, as for the other requests:
+
+```ts
+await authClient.connectedAccounts.connect(
+  { accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' },
+  { dpopKeyPair }
+);
+```
+
+A Bearer token sent with the `DPoP` scheme is rejected, so check the `tokenType` of the token response and pass `dpopKeyPair` only when it is `'dpop'`.
+
+### Error Handling
+
+Each call throws its own error class, with the problem details of the My Account API on `cause`:
+
+| Call | Error | `code` |
+|------|-------|--------|
+| `connect()` | `ConnectedAccountsConnectError` | `connected_accounts_connect_error` |
+| `complete()` | `ConnectedAccountsCompleteError` | `connected_accounts_complete_error` |
+| `delete()` | `ConnectedAccountsDeleteError` | `connected_accounts_delete_error` |
+
+```ts
+import { ConnectedAccountsConnectError } from '@auth0/auth0-auth-js';
+
+try {
+  await authClient.connectedAccounts.connect(options);
+} catch (e) {
+  if (e instanceof ConnectedAccountsConnectError) {
+    console.log(e.statusCode); // HTTP status
+    console.log(e.cause?.title, e.cause?.detail); // problem details
+    console.log(e.cause?.validation_errors); // field-level errors, when any
+  }
+}
+```
+
+`statusCode`, `headers` (without sensitive ones such as `Set-Cookie`) and the raw `body` are also available on the error.

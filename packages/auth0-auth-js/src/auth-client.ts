@@ -26,6 +26,7 @@ import {
 } from './errors.js';
 import { stripNullishProperties, assertValidOrganization, validateOrganizationClaim, filterSensitiveHeaders, attachHttpMetadata } from './utils.js';
 import { MfaClient } from './mfa/mfa-client.js';
+import { ConnectedAccountsClient } from './connected-accounts/connected-accounts-client.js';
 import { PasskeyClient, PASSKEY_GRANT_TYPE } from './passkey/passkey-client.js';
 import type { GrantRequestFn } from './passkey/types.js';
 import { PasswordlessClient } from './passwordless/passwordless-client.js';
@@ -415,6 +416,13 @@ export class AuthClient {
    */
   public mfa: MfaClient;
   /**
+   * Sub-client for the connected accounts of the Auth0 My Account API: connect an account, complete the connection
+   * and delete a connected account.
+   *
+   * @category Connected Accounts
+   */
+  public connectedAccounts: ConnectedAccountsClient;
+  /**
    * Sub-client for passkey sign-up and login.
    *
    * @category Passkeys
@@ -497,6 +505,15 @@ export class AuthClient {
         const { serverMetadata } = await this.#discover();
         return this.#createConfiguration(serverMetadata, capturingFetch);
       },
+    });
+
+    // The My Account API is bearer (or DPoP) protected: the access token is the only credential, so a public client
+    // can use it too, like `getUserInfo`.
+    this.connectedAccounts = new ConnectedAccountsClient({
+      domain: this.#options.domain,
+      baseUrl: this.#server.baseUrl,
+      getConfiguration: async (requestOptions?: RequestOptions) =>
+        (await this.#discoverForRequest(requestOptions, true)).configuration,
     });
 
     // `/passkey/register` and `/passkey/challenge` require body-level client
