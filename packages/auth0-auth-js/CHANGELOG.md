@@ -11,8 +11,6 @@
 - feat(auth0-auth-js): surface mfa_token on chained MFA and the channel of an authenticator [\#276](https://github.com/auth0/auth0-auth-js/pull/276) ([Piyush-85](https://github.com/Piyush-85))
 - feat(auth0-auth-js): add optional state and expectedState to authorization-code flow [\#274](https://github.com/auth0/auth0-auth-js/pull/274) ([Piyush-85](https://github.com/Piyush-85))
 - feat(auth0-auth-js): add idTokenHint, logoutHint, state and strategy to buildLogoutUrl [\#323](https://github.com/auth0/auth0-auth-js/pull/323) ([Piyush-85](https://github.com/Piyush-85))
-- feat(auth0-api-js): OBO token-store seam and cache-aside path [\#290](https://github.com/auth0/auth0-auth-js/pull/290) ([tusharpandey13](https://github.com/tusharpandey13))
-- feat(auth0-api-js): organizationPolicy enforcement [\#291](https://github.com/auth0/auth0-auth-js/pull/291) ([tusharpandey13](https://github.com/tusharpandey13))
 
 **Fixed**
 - fix(auth0-auth-js): keep the reason of a failed token request in the error [\#390](https://github.com/auth0/auth0-auth-js/pull/390) ([Piyush-85](https://github.com/Piyush-85))
