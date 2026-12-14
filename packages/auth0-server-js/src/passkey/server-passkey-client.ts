@@ -46,6 +46,11 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
    * pass `authnParamsPublicKey` to `navigator.credentials.create()`, and then
    * call `getToken()` with the resulting credential to complete signup.
    *
+   * The binary fields of `authnParamsPublicKey` (`challenge` and `user.id`) are base64url strings,
+   * which `navigator.credentials.create()` does not accept as they are: decode them to `ArrayBuffer`s
+   * first, or use `PublicKeyCredential.parseCreationOptionsFromJSON()` where the browser supports it.
+   * See the passkey section of `EXAMPLES.md`.
+   *
    * This method does not create a session; no state is persisted. Prefer
    * {@link ServerPasskeyClient.startSignup}, which keeps the `authSession` on the server.
    *
@@ -93,6 +98,11 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
    * (`authnParamsPublicKey`). The application must return these to the browser,
    * pass `authnParamsPublicKey` to `navigator.credentials.get()`, and then
    * call `getToken()` with the resulting credential to complete login.
+   *
+   * The `challenge` in `authnParamsPublicKey` is a base64url string, which `navigator.credentials.get()`
+   * does not accept as it is: decode it to an `ArrayBuffer` first, or use
+   * `PublicKeyCredential.parseRequestOptionsFromJSON()` where the browser supports it.
+   * See the passkey section of `EXAMPLES.md`.
    *
    * This method does not create a session; no state is persisted. Prefer
    * {@link ServerPasskeyClient.startLogin}, which keeps the `authSession` on the server.
@@ -185,7 +195,10 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
    * in the Transaction Store (with `CookieTransactionStore`, the encrypted `__a0_passkey_tx` cookie).
    * Only what the browser needs is returned: pass `authnParamsPublicKey` to
    * `navigator.credentials.create()`, and send the resulting credential to
-   * {@link ServerPasskeyClient.complete}.
+   * {@link ServerPasskeyClient.complete}. The binary fields of `authnParamsPublicKey` (`challenge` and
+   * `user.id`) are base64url strings: decode them to `ArrayBuffer`s first, or use
+   * `PublicKeyCredential.parseCreationOptionsFromJSON()` where the browser supports it. See the passkey
+   * section of `EXAMPLES.md`.
    *
    * When the connection requires the user's email address or phone number to be verified, the
    * result includes `verificationRequired` (for example `['email', 'phone']`), and Auth0 sends a
@@ -237,7 +250,9 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
    * Transaction Store (with `CookieTransactionStore`, the encrypted `__a0_passkey_tx` cookie).
    * Only what the browser needs is returned: pass `authnParamsPublicKey` to
    * `navigator.credentials.get()`, and send the resulting credential to
-   * {@link ServerPasskeyClient.complete}.
+   * {@link ServerPasskeyClient.complete}. The `challenge` in `authnParamsPublicKey` is a base64url string:
+   * decode it to an `ArrayBuffer` first, or use `PublicKeyCredential.parseRequestOptionsFromJSON()` where the
+   * browser supports it. See the passkey section of `EXAMPLES.md`.
    *
    * One passkey flow runs per browser at a time: starting a new signup or login replaces the
    * stored one. It expires together with the Auth0 auth session (60 seconds). Without a `realm`,
