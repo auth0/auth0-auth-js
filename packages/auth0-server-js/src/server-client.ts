@@ -2208,6 +2208,8 @@ export class ServerClient<TStoreOptions = unknown> {
       if (hooks?.beforeSessionSaved) {
         updatedStateData = await hooks.beforeSessionSaved(updatedStateData, {
           idTokenClaims: tokenEndpointResponse.claims as Record<string, unknown> | undefined,
+          // A copy, so a hook that changes the new state, which shares objects with it, cannot change it.
+          previousStateData: structuredClone(existingStateData),
         });
         save = await this.#isSessionUnchanged(existingStateData, resolvedStoreOptions);
       }
@@ -3100,6 +3102,8 @@ export class ServerClient<TStoreOptions = unknown> {
       if (beforeSessionSaved) {
         updatedStateData = await beforeSessionSaved(updatedStateData, {
           idTokenClaims: tokenEndpointResponse.claims as Record<string, unknown> | undefined,
+          // A copy, so a hook that changes the new state, which shares objects with it, cannot change it.
+          previousStateData: structuredClone(existingStateData),
         });
         save = await this.#isSessionUnchanged(existingStateData, storeOptions);
       }
