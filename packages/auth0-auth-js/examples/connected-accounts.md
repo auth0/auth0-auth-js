@@ -124,3 +124,18 @@ try {
 ```
 
 `statusCode`, `headers` (without sensitive ones such as `Set-Cookie`) and the raw `body` are also available on the error.
+
+A response with a `WWW-Authenticate` challenge, for example for an expired or under-scoped token, keeps its problem details, and the `error` of the challenge (`invalid_token`, `insufficient_scope`, `use_dpop_nonce`, ...) is on `cause.error`.
+
+When the request could not be made or got no response (an aborted request, a timeout, a network failure), there is no API response. `cause.error` and `cause.error_description` then carry the name and message of what was thrown, and the error itself is on `originalError`:
+
+```ts
+try {
+  await authClient.connectedAccounts.connect(options, { signal });
+} catch (e) {
+  if (e instanceof ConnectedAccountsConnectError && e.originalError) {
+    // For example an aborted request: `openid-client` wraps it in a `ClientError` with code `OAUTH_ABORT`.
+    console.log(e.cause?.error, e.originalError);
+  }
+}
+```

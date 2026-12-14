@@ -12,10 +12,15 @@ export interface ConnectedAccountsApiErrorResponse {
   status?: number;
   validation_errors?: Array<{ detail: string; field?: string; pointer?: string; source?: string }>;
   /**
-   * Set when the request failed before an API response: the OAuth error code of the failure, for example
-   * `use_dpop_nonce`.
+   * The error of the failure. For a response with a `WWW-Authenticate` challenge, the `error` of the challenge, for
+   * example `invalid_token`, `insufficient_scope` or `use_dpop_nonce`. For a request that could not be made or did not
+   * get a response, the name of the error that was thrown, for example `AbortError` or `TypeError`.
    */
   error?: string;
+  /**
+   * The description of the failure: the `error_description` of the challenge, or the message of the error that was
+   * thrown.
+   */
   error_description?: string;
   /**
    * HTTP status code from the error response, when available.
@@ -50,11 +55,17 @@ abstract class ConnectedAccountsError extends Error {
    * Raw response body text, when available.
    */
   public body?: string;
+  /**
+   * The error that was thrown when the request could not be made or did not get a response (an aborted request, a
+   * timeout, a network failure, an access token that is not usable). Not set for an error response of Auth0.
+   */
+  public originalError?: unknown;
 
-  constructor(code: string, message: string, cause?: ConnectedAccountsApiErrorResponse) {
+  constructor(code: string, message: string, cause?: ConnectedAccountsApiErrorResponse, originalError?: unknown) {
     super(message);
 
     this.code = code;
+    this.originalError = originalError;
     this.cause = cause && {
       type: cause.type,
       title: cause.title,
@@ -78,8 +89,8 @@ abstract class ConnectedAccountsError extends Error {
  * @category Errors
  */
 export class ConnectedAccountsConnectError extends ConnectedAccountsError {
-  constructor(message: string, cause?: ConnectedAccountsApiErrorResponse) {
-    super('connected_accounts_connect_error', message, cause);
+  constructor(message: string, cause?: ConnectedAccountsApiErrorResponse, originalError?: unknown) {
+    super('connected_accounts_connect_error', message, cause, originalError);
     this.name = 'ConnectedAccountsConnectError';
   }
 }
@@ -90,8 +101,8 @@ export class ConnectedAccountsConnectError extends ConnectedAccountsError {
  * @category Errors
  */
 export class ConnectedAccountsCompleteError extends ConnectedAccountsError {
-  constructor(message: string, cause?: ConnectedAccountsApiErrorResponse) {
-    super('connected_accounts_complete_error', message, cause);
+  constructor(message: string, cause?: ConnectedAccountsApiErrorResponse, originalError?: unknown) {
+    super('connected_accounts_complete_error', message, cause, originalError);
     this.name = 'ConnectedAccountsCompleteError';
   }
 }
@@ -102,8 +113,8 @@ export class ConnectedAccountsCompleteError extends ConnectedAccountsError {
  * @category Errors
  */
 export class ConnectedAccountsDeleteError extends ConnectedAccountsError {
-  constructor(message: string, cause?: ConnectedAccountsApiErrorResponse) {
-    super('connected_accounts_delete_error', message, cause);
+  constructor(message: string, cause?: ConnectedAccountsApiErrorResponse, originalError?: unknown) {
+    super('connected_accounts_delete_error', message, cause, originalError);
     this.name = 'ConnectedAccountsDeleteError';
   }
 }

@@ -193,16 +193,117 @@ describe('ConnectedAccountsClient', () => {
       expect(error.headers?.has('set-cookie')).toBe(false);
     });
 
-    test('wraps a transport failure in ConnectedAccountsConnectError', async () => {
+    test('wraps a transport failure in ConnectedAccountsConnectError, and keeps the original error', async () => {
       server.use(http.post(connectUrl, () => HttpResponse.error()));
 
-      await expect(
-        createClient().connect({
-          accessToken,
-          connection: 'google-oauth2',
-          redirectUri: 'https://app.example.com/callback',
-        })
-      ).rejects.toBeInstanceOf(ConnectedAccountsConnectError);
+      const error = (await createClient()
+        .connect({ accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' })
+        .catch((e: unknown) => e)) as ConnectedAccountsConnectError;
+
+      expect(error).toBeInstanceOf(ConnectedAccountsConnectError);
+      expect(error.originalError).toBeInstanceOf(Error);
+      // What went wrong stays readable on `cause`, as it is for an error response.
+      expect(error.cause?.error).toBe((error.originalError as Error).name);
+      expect(error.cause?.error_description).toBe((error.originalError as Error).message);
+      expect(error.message).toBe((error.originalError as Error).message);
+    });
+
+    test('keeps the original error of a request that could not be made', async () => {
+      const error = (await createClient()
+        .connect({ accessToken: '', connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' })
+        .catch((e: unknown) => e)) as ConnectedAccountsConnectError;
+
+      expect(error).toBeInstanceOf(ConnectedAccountsConnectError);
+      expect(error.originalError).toBeInstanceOf(Error);
+      expect(error.message).toBe((error.originalError as Error).message);
+    });
+
+    test('has no original error for an error response', async () => {
+      server.use(http.post(connectUrl, () => HttpResponse.json(problem, { status: 400 })));
+
+      const error = (await createClient()
+        .connect({ accessToken, connection: 'nope', redirectUri: 'https://app.example.com/callback' })
+        .catch((e: unknown) => e)) as ConnectedAccountsConnectError;
+
+      expect(error.originalError).toBeUndefined();
+    });
+
+    describe('a response with a WWW-Authenticate challenge', () => {
+      test('keeps the problem details and the challenge', async () => {
+        server.use(
+          http.post(connectUrl, () =>
+            HttpResponse.json(
+              { ...problem, title: 'Unauthorized', detail: 'The access token expired.', status: 401 },
+              {
+                status: 401,
+                headers: {
+                  'WWW-Authenticate': 'Bearer error="invalid_token", error_description="The token expired"',
+                  'x-request-id': 'req-2',
+                },
+              }
+            )
+          )
+        );
+
+        const error = (await createClient()
+          .connect({ accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' })
+          .catch((e: unknown) => e)) as ConnectedAccountsConnectError;
+
+        expect(error).toBeInstanceOf(ConnectedAccountsConnectError);
+        expect(error.statusCode).toBe(401);
+        expect(error.message).toBe('The access token expired.');
+        expect(error.cause).toEqual(
+          expect.objectContaining({
+            title: 'Unauthorized',
+            detail: 'The access token expired.',
+            error: 'invalid_token',
+            error_description: 'The token expired',
+          })
+        );
+        expect(error.body).toContain('The access token expired.');
+        expect(error.headers?.get('x-request-id')).toBe('req-2');
+      });
+
+      test('uses the challenge as the message when the body has no problem details', async () => {
+        server.use(
+          http.post(
+            connectUrl,
+            () =>
+              new HttpResponse(null, {
+                status: 403,
+                headers: { 'WWW-Authenticate': 'Bearer error="insufficient_scope", error_description="Needs create:me:connected_accounts"' },
+              })
+          )
+        );
+
+        const error = (await createClient()
+          .connect({ accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' })
+          .catch((e: unknown) => e)) as ConnectedAccountsConnectError;
+
+        expect(error.statusCode).toBe(403);
+        expect(error.message).toBe('Needs create:me:connected_accounts');
+        expect(error.cause?.error).toBe('insufficient_scope');
+      });
+
+      test('tells a DPoP token sent without a key pair apart', async () => {
+        server.use(
+          http.post(
+            connectUrl,
+            () =>
+              new HttpResponse(null, {
+                status: 401,
+                headers: { 'WWW-Authenticate': 'DPoP error="invalid_token", error_description="DPoP proof required"' },
+              })
+          )
+        );
+
+        const error = (await createClient()
+          .connect({ accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' })
+          .catch((e: unknown) => e)) as ConnectedAccountsConnectError;
+
+        expect(error.cause?.error).toBe('invalid_token');
+        expect(error.message).toBe('DPoP proof required');
+      });
     });
 
     test('sends a DPoP proof bound to the access token when a key pair is given', async () => {
@@ -266,12 +367,16 @@ describe('ConnectedAccountsClient', () => {
       );
       const dpopKeyPair = await oidcClient.randomDPoPKeyPair();
 
-      await expect(
-        createClient().connect(
+      const error = (await createClient()
+        .connect(
           { accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' },
           { dpopKeyPair }
         )
-      ).rejects.toBeInstanceOf(ConnectedAccountsConnectError);
+        .catch((e: unknown) => e)) as ConnectedAccountsConnectError;
+
+      expect(error).toBeInstanceOf(ConnectedAccountsConnectError);
+      expect(error.statusCode).toBe(401);
+      expect(error.cause?.error).toBe('use_dpop_nonce');
       expect(calls).toBe(2);
     });
 
@@ -478,12 +583,12 @@ describe('ConnectedAccountsClient', () => {
     });
   });
 
-  describe('audience', () => {
-    test('is the My Account API of the tenant', () => {
+  describe('audience and request URL', () => {
+    test('the audience is the My Account API of the tenant', () => {
       expect(createClient().audience).toBe(`https://${domain}/me/`);
     });
 
-    test('follows the base URL of the authorization server', () => {
+    test('the audience follows the base URL of the authorization server', () => {
       const client = new ConnectedAccountsClient({
         domain,
         baseUrl: 'https://login.example.com',
@@ -491,6 +596,34 @@ describe('ConnectedAccountsClient', () => {
       });
 
       expect(client.audience).toBe('https://login.example.com/me/');
+    });
+
+    // `AuthClient` accepts a bare domain as it is given, so these reach the client as they are written.
+    test.each([
+      ['a trailing slash', 'api-tenant.auth0.local/'],
+      ['a default port', 'api-tenant.auth0.local:443'],
+      ['upper case', 'API-Tenant.Auth0.Local'],
+    ])('the audience and the request URL are normalised for a domain with %s', async (_, bareDomain) => {
+      let seenUrl: string | undefined;
+      server.use(
+        http.post('https://api-tenant.auth0.local/me/v1/connected-accounts/connect', ({ request }) => {
+          seenUrl = request.url;
+          return HttpResponse.json(
+            { auth_session: 'a', connect_uri: 'https://api-tenant.auth0.local/connect', connect_params: { ticket: 't' }, expires_in: 1 },
+            { status: 201 }
+          );
+        })
+      );
+      const client = new ConnectedAccountsClient({
+        domain: bareDomain,
+        baseUrl: `https://${bareDomain}`,
+        getConfiguration: () => Promise.resolve(configuration),
+      });
+
+      expect(client.audience).toBe('https://api-tenant.auth0.local/me/');
+      await client.connect({ accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' });
+
+      expect(seenUrl).toBe('https://api-tenant.auth0.local/me/v1/connected-accounts/connect');
     });
   });
 });

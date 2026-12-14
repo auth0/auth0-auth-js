@@ -15,11 +15,10 @@ import {
   ConnectedAccountsDeleteError,
   type ConnectedAccountsApiErrorResponse,
 } from './errors.js';
-import { toOAuth2ErrorAsync } from '../errors.js';
 import { filterSensitiveHeaders } from '../utils.js';
 import type { RequestOptions } from '../types.js';
 
-type ErrorClass = new (message: string, cause?: ConnectedAccountsApiErrorResponse) => Error;
+type ErrorClass = new (message: string, cause?: ConnectedAccountsApiErrorResponse, originalError?: unknown) => Error;
 
 const MY_ACCOUNT_PATH = '/me/v1/connected-accounts';
 
@@ -43,6 +42,35 @@ async function readErrorResponse(response: Response): Promise<ConnectedAccountsA
     // Not JSON: keep the status, headers and body.
   }
   return cause;
+}
+
+/**
+ * Builds the error of a request that failed before an error response of the API could be read.
+ *
+ * - A response with a `WWW-Authenticate` challenge (an invalid or expired token, a missing scope, a DPoP nonce) is
+ *   thrown by `openid-client` as a `WWWAuthenticateChallengeError`. It still carries the response, so the problem
+ *   details of the body are read from it, next to the `error` of the challenge.
+ * - Anything else (an aborted request, a timeout, a network failure, an access token that is not usable) has no
+ *   response: its name and message are kept on `cause`, and the error itself is kept as `originalError`.
+ */
+async function toConnectedAccountsError(
+  e: unknown,
+  ErrorClass: ErrorClass,
+  failureMessage: string
+): Promise<Error> {
+  if (e instanceof client.WWWAuthenticateChallengeError) {
+    const parameters = e.cause.find((challenge) => challenge.parameters.error)?.parameters ?? e.cause[0]?.parameters;
+    const details = await readErrorResponse(e.response);
+    return new ErrorClass(details.detail || details.title || parameters?.error_description || failureMessage, {
+      ...details,
+      error: parameters?.error,
+      error_description: parameters?.error_description,
+    });
+  }
+
+  const original = e instanceof Error ? e : undefined;
+  const message = original?.message || failureMessage;
+  return new ErrorClass(message, { error: original?.name ?? 'unknown_error', error_description: message }, e);
 }
 
 /**
@@ -72,7 +100,15 @@ export class ConnectedAccountsClient {
    * The audience of the My Account API of the tenant, to request the access token for.
    */
   get audience(): string {
-    return `${this.#baseUrl}/me/`;
+    return this.#url('/me/').href;
+  }
+
+  /**
+   * An absolute path of the authorization server, as a normalised URL. `baseUrl` is an origin, but `AuthClient` hands
+   * a bare domain over as it is written, with a trailing slash, a default port or upper case.
+   */
+  #url(path: string): URL {
+    return new URL(path, this.#baseUrl);
   }
 
   /**
@@ -113,20 +149,14 @@ export class ConnectedAccountsClient {
       response = await client.fetchProtectedResource(
         configuration,
         accessToken,
-        new URL(`${this.#baseUrl}${MY_ACCOUNT_PATH}${path}`),
+        this.#url(`${MY_ACCOUNT_PATH}${path}`),
         method,
         body,
         headers,
         this.#dpopOption(configuration, requestOptions)
       );
     } catch (e) {
-      const { error, error_description, statusCode, headers: errorHeaders } = await toOAuth2ErrorAsync(e);
-      throw new ErrorClass(error_description || failureMessage, {
-        error: error || undefined,
-        error_description: error_description || undefined,
-        statusCode,
-        headers: errorHeaders,
-      });
+      throw await toConnectedAccountsError(e, ErrorClass, failureMessage);
     }
 
     if (!response.ok) {

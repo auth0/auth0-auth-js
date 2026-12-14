@@ -90,9 +90,13 @@ describe('AuthClient.connectedAccounts', () => {
 
     const controller = new AbortController();
     controller.abort();
-    await expect(
-      authClient.connectedAccounts.connect(connectOptions, { signal: controller.signal })
-    ).rejects.toBeInstanceOf(ConnectedAccountsConnectError);
+    const error = (await authClient.connectedAccounts
+      .connect(connectOptions, { signal: controller.signal })
+      .catch((e: unknown) => e)) as ConnectedAccountsConnectError;
+    expect(error).toBeInstanceOf(ConnectedAccountsConnectError);
+    // The abort stays visible, for a caller that tells a cancelled request apart: `openid-client` wraps it.
+    expect((error.originalError as { code?: string }).code).toBe('OAUTH_ABORT');
+    expect(((error.originalError as Error).cause as Error).name).toBe('AbortError');
   });
 
   test('uses the custom fetch', async () => {
