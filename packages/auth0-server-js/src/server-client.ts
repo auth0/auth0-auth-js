@@ -25,9 +25,7 @@ import {
   SessionData,
   StartEnterpriseLoginOptions,
   StartInteractiveLoginOptions,
-  StartLinkUserOptions,
   StartPasswordlessOptions,
-  StartUnlinkUserOptions,
   StateData,
   StateStore,
   TokenSet,
@@ -990,7 +988,7 @@ export class ServerClient<TStoreOptions = unknown> {
     anonymousSessionLinked?: boolean;
   }> {
     // With `enableParallelTransactions` the transaction is kept under its `state`, so the callback's `state`
-    // finds it. Without it, or for the link/unlink callbacks, which carry no `state`, it is the fixed identifier.
+    // finds it. Without it, it is the fixed identifier.
     const oauthState = url.searchParams.get('state');
     const { identifier: transactionIdentifier, transactionData } = await this.#getTransaction(oauthState, storeOptions);
 
@@ -999,8 +997,8 @@ export class ServerClient<TStoreOptions = unknown> {
     }
 
     // Only with `enableParallelTransactions`, where the login sent a `state`: a callback with another one, or
-    // none, is rejected. Without the flag no `state` was sent, so none is expected back, as before. Link/unlink
-    // and logins started before the flag was turned on have none either.
+    // none, is rejected. Without the flag no `state` was sent, so none is expected back, as before. Logins
+    // started before the flag was turned on have none either.
     const expectedState =
       this.#enableParallelTransactions && typeof transactionData.state === 'string' ? transactionData.state : undefined;
     const domain = transactionData.domain ?? (await this.#resolveDomain(storeOptions));
@@ -1095,187 +1093,6 @@ export class ServerClient<TStoreOptions = unknown> {
       appState: transactionData.appState as TAppState | undefined,
       authorizationDetails: tokenEndpointResponse.authorizationDetails,
       anonymousSessionLinked,
-    };
-  }
-
-  /**
-   * Starts the user linking process, and returns a URL to redirect the user-agent to to request authorization at Auth0.
-   * @param options Options used to configure the user linking process.
-   * @param storeOptions Optional options used to pass to the Transaction and State Store.
-   *
-   * @throws {MissingSessionError} If there is no active session.
-   * @throws {BuildLinkUserUrlError} If there was an issue when building the Authorization URL.
-   * @throws {SessionExpiredError} When the session's `session_expiry` ceiling has been reached; the session is cleared and re-authentication is required.
-   *
-   * @returns A promise resolving to a URL object, representing the URL to redirect the user-agent to to request authorization at Auth0.
-   *
-   * @category Account Linking
-   */
-  public async startLinkUser(options: StartLinkUserOptions, storeOptions?: TStoreOptions) {
-    const stateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
-
-    if (!stateData || !stateData.idToken) {
-      throw new MissingSessionError(
-        'Unable to start the user linking process without a logged in user. Ensure to login using the SDK before starting the user linking process.'
-      );
-    }
-
-    if (this.#isResolverMode()) {
-      const isCurrentDomain = await this.#isSessionForCurrentDomain(stateData, storeOptions);
-      if (!isCurrentDomain) {
-        throw new MissingSessionError('Session domain does not match the current domain.');
-      }
-    }
-
-    if (isSessionExpiryReached(stateData.sessionExpiresAt)) {
-      await this.#stateStore.delete(this.#stateStoreIdentifier, storeOptions);
-      throw new SessionExpiredError();
-    }
-
-    const domain = this.#getSessionDomain(stateData)!;
-    const authClient = this.#getAuthClient(domain);
-    const authorizationParams = normalizeNullParams(options.authorizationParams);
-    const { linkUserUrl, codeVerifier } = await authClient.buildLinkUserUrl({
-      connection: options.connection,
-      connectionScope: options.connectionScope,
-      idToken: stateData.idToken,
-      authorizationParams,
-    });
-
-    const transactionState: TransactionData = {
-      audience: resolveAudience(this.#options.authorizationParams, authorizationParams),
-      codeVerifier,
-      domain,
-    };
-
-    if (options?.appState) {
-      transactionState.appState = options.appState;
-    }
-
-    await this.#transactionStore.set(this.#transactionStoreIdentifier, transactionState, false, storeOptions);
-
-    return linkUserUrl;
-  }
-
-  /**
-   * Completes the user linking process.
-   * Takes an URL, extract the Authorization Code flow query parameters and requests a token.
-   * @param url The URl from which the query params should be extracted to exchange for a token.
-   * @param storeOptions Optional options used to pass to the Transaction and State Store.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the code-for-token exchange; with `dpopKeyPair` it carries a DPoP proof.
-   * @param options Optional options. `beforeSessionSaved` runs once the session is built, before it is saved, as in {@link completeInteractiveLogin}; see {@link CompleteInteractiveLoginOptions}.
-   *
-   * @throws {MissingTransactionError} When no transaction was found.
-   * @throws {TokenByCodeError} If there was an issue requesting the access token.
-   * @throws {Error} Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
-   *
-   * @returns A promise resolving to an object, containing the original appState (if present).
-   *
-   * @category Account Linking
-   */
-  public async completeLinkUser<TAppState = unknown>(
-    url: URL,
-    storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions,
-    options?: CompleteInteractiveLoginOptions<TAppState>
-  ) {
-    // In order to complete the link user flow, we need to exchange the code for a token in the same
-    // way as we do for the interactive login flow.
-    const result = await this.completeInteractiveLogin<TAppState>(url, storeOptions, requestOptions, options);
-
-    // As we currently do not support RAR when starting the user linking flow, we will ommit it from being returned as optional altogether.
-    return {
-      appState: result.appState,
-    };
-  }
-
-  /**
-   * Starts the user unlinking process, and returns a URL to redirect the user-agent to to initialize user unlinking at Auth0.
-   * @param options Options used to configure the user unlinking process.
-   * @param storeOptions Optional options used to pass to the Transaction and State Store.
-   *
-   * @throws {MissingSessionError} If there is no active session.
-   * @throws {BuildUnlinkUserUrlError} If there was an issue when building the User Unlinking URL.
-   * @throws {SessionExpiredError} When the session's `session_expiry` ceiling has been reached; the session is cleared and re-authentication is required.
-   *
-   * @returns A promise resolving to a URL object, representing the URL to redirect the user-agent to to request authorization at Auth0.
-   *
-   * @category Account Linking
-   */
-  public async startUnlinkUser(options: StartUnlinkUserOptions, storeOptions?: TStoreOptions) {
-    const stateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
-
-    if (!stateData || !stateData.idToken) {
-      throw new MissingSessionError(
-        'Unable to start the user unlinking process without a logged in user. Ensure to login using the SDK before starting the user unlinking process.'
-      );
-    }
-
-    if (this.#isResolverMode()) {
-      const isCurrentDomain = await this.#isSessionForCurrentDomain(stateData, storeOptions);
-      if (!isCurrentDomain) {
-        throw new MissingSessionError('Session domain does not match the current domain.');
-      }
-    }
-
-    if (isSessionExpiryReached(stateData.sessionExpiresAt)) {
-      await this.#stateStore.delete(this.#stateStoreIdentifier, storeOptions);
-      throw new SessionExpiredError();
-    }
-
-    const domain = this.#getSessionDomain(stateData)!;
-    const authClient = this.#getAuthClient(domain);
-    const authorizationParams = normalizeNullParams(options.authorizationParams);
-    const { unlinkUserUrl, codeVerifier } = await authClient.buildUnlinkUserUrl({
-      connection: options.connection,
-      idToken: stateData.idToken,
-      authorizationParams,
-    });
-
-    const transactionState: TransactionData = {
-      audience: resolveAudience(this.#options.authorizationParams, authorizationParams),
-      codeVerifier,
-      domain,
-    };
-
-    if (options?.appState) {
-      transactionState.appState = options.appState;
-    }
-
-    await this.#transactionStore.set(this.#transactionStoreIdentifier, transactionState, false, storeOptions);
-
-    return unlinkUserUrl;
-  }
-
-  /**
-   * Completes the user unlinking process.
-   * Takes an URL, extract the Authorization Code flow query parameters and requests a token.
-   * @param url The URl from which the query params should be extracted to exchange for a token.
-   * @param storeOptions Optional options used to pass to the Transaction and State Store.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the code-for-token exchange; with `dpopKeyPair` it carries a DPoP proof.
-   * @param options Optional options. `beforeSessionSaved` runs once the session is built, before it is saved, as in {@link completeInteractiveLogin}; see {@link CompleteInteractiveLoginOptions}.
-   *
-   * @throws {MissingTransactionError} When no transaction was found.
-   * @throws {TokenByCodeError} If there was an issue requesting the access token.
-   * @throws {Error} Any error thrown by `options.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
-   *
-   * @returns A promise resolving to an object, containing the original appState (if present).
-   *
-   * @category Account Linking
-   */
-  public async completeUnlinkUser<TAppState = unknown>(
-    url: URL,
-    storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions,
-    options?: CompleteInteractiveLoginOptions<TAppState>
-  ) {
-    // In order to complete the link user flow, we need to exchange the code for a token in the same
-    // way as we do for the interactive login flow.
-    const result = await this.completeInteractiveLogin<TAppState>(url, storeOptions, requestOptions, options);
-
-    // As we currently do not support RAR when starting the user unlinking flow, we will ommit it from being returned as optional altogether.
-    return {
-      appState: result.appState,
     };
   }
 
@@ -2292,8 +2109,8 @@ export class ServerClient<TStoreOptions = unknown> {
     // (Token Vault) tokens are the upstream IdP's own tokens — Auth0 stores and returns them, it
     // does not mint them — so their lifetime is governed by the upstream IdP's `expires_in`, not by
     // the Auth0 app-session ceiling. Gating this path would reject a connection-token fetch that
-    // should still succeed. (The ceiling IS enforced on getAccessToken/getUser/getSession and the
-    // link/unlink flows, which depend on the Auth0 session itself.)
+    // should still succeed. (The ceiling IS enforced on getAccessToken/getUser/getSession, which
+    // depend on the Auth0 session itself.)
     const connectionTokenSet = stateData?.connectionTokenSets?.find((tokenSet) =>
       matchesConnectionTokenSet(tokenSet, options)
     );

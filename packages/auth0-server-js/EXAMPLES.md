@@ -47,18 +47,11 @@
   - [Logging in again without logging out](#logging-in-again-without-logging-out)
   - [Retrieving `appState`](#retrieving-appstate)
   - [Passing `StoreOptions`](#passing-storeoptions-1)
-- [Starting Link User](#starting-link-user)
-  - [Passing `authorizationParams`](#passing-authorization-params-1)
-  - [Passing `appState` to track state during login](#passing-appstate-to-track-state-during-login)
-  - [Passing `StoreOptions`](#passing-storeoptions-2)
-- [Completing Link User](#completing-link-user)
-  - [Retrieving `appState`](#retrieving-appstate-1)
-  - [Passing `StoreOptions`](#passing-storeoptions-3)
 - [Login using Client-Initiated Backchannel Authentication](#login-using-client-initiated-backchannel-authentication)
 - [Passwordless Authentication](#passwordless-authentication)
   - [Database-Connection Passwordless (Email or Phone OTP)](#database-connection-passwordless-email-or-phone-otp)
   - [Using Rich Authorization Requests](#using-rich-authorization-requests)
-  - [Passing `StoreOptions`](#passing-storeoptions-4)
+  - [Passing `StoreOptions`](#passing-storeoptions-2)
 - [Login and Signup using Passkeys](#login-and-signup-using-passkeys)
   - [Choosing the Passkey Methods](#choosing-the-passkey-methods)
   - [Starting a Signup](#starting-a-signup)
@@ -66,24 +59,24 @@
   - [Completing the Passkey Flow](#completing-the-passkey-flow)
   - [Example: Server Routes and Browser Code](#example-server-routes-and-browser-code)
   - [Verifying the Email or Phone Number at Signup](#verifying-the-email-or-phone-number-at-signup)
-  - [Passing `StoreOptions`](#passing-storeoptions-5)
+  - [Passing `StoreOptions`](#passing-storeoptions-3)
   - [Using a custom Transaction Store](#using-a-custom-transaction-store)
   - [Keeping the `authSession` yourself](#keeping-the-authsession-yourself)
 - [Login using Custom Token Exchange](#login-using-custom-token-exchange)
   - [Performing a delegation exchange without a session](#performing-a-delegation-exchange-without-a-session)
   - [Using actor tokens for delegation](#using-actor-tokens-for-delegation)
-  - [Passing `StoreOptions`](#passing-storeoptions-6)
+  - [Passing `StoreOptions`](#passing-storeoptions-4)
 - [Retrieving User Information](#retrieving-user-information)
-  - [Passing `StoreOptions`](#passing-storeoptions-7)
+  - [Passing `StoreOptions`](#passing-storeoptions-5)
 - [Impersonation via Session Transfer](#impersonation-via-session-transfer)
   - [Initiator: requesting a Session Transfer Token and redirecting](#initiator-requesting-a-session-transfer-token-and-redirecting)
   - [Target: redeeming the Session Transfer Token](#target-redeeming-the-session-transfer-token)
   - [Reading the `act` claim on the impersonation session](#reading-the-act-claim-on-the-impersonation-session)
 - [Retrieving the logged-in User](#retrieving-the-logged-in-user)
   - [Keeping the user up to date](#keeping-the-user-up-to-date)
-  - [Passing `StoreOptions`](#passing-storeoptions-8)
+  - [Passing `StoreOptions`](#passing-storeoptions-6)
 - [Retrieving the Session Data](#retrieving-the-session-data)
-  - [Passing `StoreOptions`](#passing-storeoptions-9)
+  - [Passing `StoreOptions`](#passing-storeoptions-7)
 - [Retrieving an Access Token](#retrieving-an-access-token)
   - [Using Multi-Resource Refresh Tokens (MRRT)](#using-multi-resource-refresh-tokens-mrrt)
   - [Modifying Token Scopes](#modifying-token-scopes)
@@ -92,9 +85,9 @@
   - [Forcing a refresh](#forcing-a-refresh)
   - [Refreshing before expiry](#refreshing-before-expiry)
   - [Choosing the authorization scheme](#choosing-the-authorization-scheme)
-  - [Passing `StoreOptions`](#passing-storeoptions-10)
+  - [Passing `StoreOptions`](#passing-storeoptions-8)
 - [Retrieving an Access Token for a Connection](#retrieving-an-access-token-for-a-connection)
-  - [Passing `StoreOptions`](#passing-storeoptions-11)
+  - [Passing `StoreOptions`](#passing-storeoptions-9)
 - [Accessing the full HTTP response](#accessing-the-full-http-response)
 - [Revoking a Refresh Token](#revoking-a-refresh-token)
   - [Revoking the session token](#revoking-the-session-token)
@@ -105,9 +98,9 @@
   - [Skipping the logout confirmation prompt](#skipping-the-logout-confirmation-prompt)
   - [Passing `state`](#passing-state)
   - [Choosing the logout endpoint](#choosing-the-logout-endpoint)
-  - [Passing `StoreOptions`](#passing-storeoptions-12)
+  - [Passing `StoreOptions`](#passing-storeoptions-10)
 - [Handle Backchannel Logout](#handle-backchannel-logout)
-  - [Passing `StoreOptions`](#passing-storeoptions-13)
+  - [Passing `StoreOptions`](#passing-storeoptions-11)
 - [Per-Request Options](#per-request-options)
   - [Argument shape](#argument-shape)
   - [Cancelling a request](#cancelling-a-request)
@@ -471,8 +464,8 @@ const serverClient = new ServerClient({
 With it on:
 
 - Every `startInteractiveLogin()` sends a random `state` in the authorize request, in addition to PKCE, and keeps its transaction under `${transactionIdentifier}${state}`. The identifier owns its separator: the SDK adds none, so `transactionIdentifier: '__my_tx_'` gives `__my_tx_<state>`.
-- The callback finds the transaction by the `state` it carries, and checks that `state` again at the token exchange. A callback with a `state` the SDK did not generate, or with one that has no stored transaction, throws `MissingTransactionError`. A callback without a `state` looks under `transactionIdentifier`, so it only finds a transaction kept there: a link-user or unlink-user flow, or a login started before the flag was turned on.
-- A passwordless magic link, which always carries a `state`, is kept the same way. The link-user and unlink-user flows carry no `state`, so they keep using `transactionIdentifier` as is.
+- The callback finds the transaction by the `state` it carries, and checks that `state` again at the token exchange. A callback with a `state` the SDK did not generate, or with one that has no stored transaction, throws `MissingTransactionError`. A callback without a `state` looks under `transactionIdentifier`, so it only finds a transaction kept there: a login started before the flag was turned on.
+- A passwordless magic link, which always carries a `state`, is kept the same way.
 - The generated `state` replaces any `authorizationParams.state` you pass. With the flag off, no `state` is generated, and an `authorizationParams.state` is handled as before.
 - A custom [Transaction Store](#using-a-custom-transaction-store) must accept these dynamic identifiers. Each entry carries an `expiresAt`, an hour after the login started, after which it can be dropped.
 
@@ -1195,7 +1188,7 @@ await serverClient.startInteractiveLogin({ authorizationParams: { max_age: 300 }
 
 The SDK keeps the value with the login and checks it in `completeInteractiveLogin()`: the ID token must have an `auth_time` claim that is no older than `max_age` seconds, with a 30 second clock tolerance (so with `max_age: 0` a login up to 30 seconds old is accepted). Otherwise `completeInteractiveLogin()` throws a `TokenByCodeError` and no session is saved. A value passed to `startInteractiveLogin()` wins over the one in the `ServerClient` options.
 
-Only logins started with `startInteractiveLogin()` (or `startEnterpriseLogin()`) are checked. `startLinkUser()` and `startUnlinkUser()` also send a `max_age` set in the `ServerClient` options, but their callbacks do not check `auth_time`.
+Only logins started with `startInteractiveLogin()` (or `startEnterpriseLogin()`) are checked.
 
 ### Passing `appState` to track state during login
 
@@ -1379,7 +1372,7 @@ A login is a new authentication, so the session reflects the login that just hap
 - For another domain (with a `domain` resolver), the session is replaced too, so tokens issued by the other domain are not carried over.
 - For another user, the session is replaced, as before.
 
-This applies to `completeInteractiveLogin()`, `completeLinkUser()`, `completeUnlinkUser()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `completePasswordlessDbConnection()`, `loginBackchannel()`, `loginWithCustomTokenExchange()`, `passkey.getToken()`, `passkey.complete()`, and `mfa.verify()` with `origin: 'login'`. A token refresh with `getAccessToken()` is not a login: it keeps the session ID and the session start time, and updates the user as described in [Keeping the user up to date](#keeping-the-user-up-to-date).
+This applies to `completeInteractiveLogin()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `completePasswordlessDbConnection()`, `loginBackchannel()`, `loginWithCustomTokenExchange()`, `passkey.getToken()`, `passkey.complete()`, and `mfa.verify()` with `origin: 'login'`. A token refresh with `getAccessToken()` is not a login: it keeps the session ID and the session start time, and updates the user as described in [Keeping the user up to date](#keeping-the-user-up-to-date).
 
 ### Retrieving `appState`
 
@@ -1412,136 +1405,6 @@ const authorizeUrl = await serverClient.completeInteractiveLogin({}, storeOption
 ```
 
 Read more above in [Configuring the Store](#configuring-the-store)
-
-## Starting Link User
-
-As user-linking is a two-step process, it begins with configuring a `redirect_uri`, which is the URL Auth0 will redirect the user to after succesful authentication to complete the user-linking. Once configured, call `startLinkUser` and redirect the user to the returned authorization URL:
-
-```ts
-const serverClient = new ServerClient({
-  authorizationParams: {
-    redirect_uri: 'http://localhost:3000/auth/callback',
-  },
-});
-const linkUserUrl = await serverClient.startLinkUser();
-// Redirect user to linkUserUrl
-```
-
-The `redirect_uri` must be an absolute URL.
-
-If you need to compute the redirect URI per request (for example in multi-domain deployments), pass `authorizationParams.redirect_uri` to `startLinkUser()` to override the configured value.
-
-Once the link user flow is completed, the user will be redirected back to the `redirect_uri` specified in the `authorizationParams`. At that point, it's required to call `completeLinkUser()` to finalize the user-linking process. Read more below in [Completing Link User](#completing-link-user).
-
-### Passing `authorizationParams`
-
-In order to customize the authorization parameters that will be passed to the `/authorize` endpoint when calling `startLinkUser()`, you can statically configure them when instantiating the client using `authorizationParams`:
-
-```ts
-const serverClient = new ServerClient({
-  authorizationParams: {
-    audience: 'urn:custom:api',
-  },
-});
-```
-
-Apart from first-class properties such as `audience` and `redirect_uri`, `authorizationParams` also supports passing any arbitrary custom parameter to `/authorize`.
-
-```ts
-const serverClient = new ServerClient({
-  authorizationParams: {
-    audience: 'urn:custom:api',
-    foo: 'bar',
-  },
-});
-```
-
-If a more dynamic configuration of the `authorizationParams` is needed, they can also be configured when calling `startLinkUser()`:
-
-```ts
-await serverClient.startLinkUser({
-  authorizationParams: {
-    audience: 'urn:custom:api',
-    foo: 'bar',
-  },
-});
-```
-
-Keep in mind that, any `authorizationParams` property specified when calling `startLinkUser`, will override the same, statically configured, `authorizationParams` property on `ServerClient`.
-
-### Passing `appState` to track state during login
-
-The `appState` parameter, passed to `startLinkUser()`, can be used to track state which you want to get back after calling `completeLinkUser`.
-
-```ts
-const linkUserUrl = await serverClient.startLinkUser({ appState: { myKey: 'myValue' } });
-
-// Redirect the user, and wait to be redirected back
-const { appState } = await serverClient.completeLinkUser(url);
-console.log(appState.myKey); // Logs 'myValue'
-```
-
-> Note: In the above example, `linkUserUrl` and `url` are two distinct URLs.
->
-> - `linkUserUrl` points to `/authorize` on your Auth0 domain, and is the URL the user is redirected to in order to link the account.
-> - `url` points to a URL in the application, and is the URL Auth0 redirects the user back to after successful linking the account.
-
-Using `appState` can be useful for a variaty of reasons, but is mostly supported to enable using a `returnTo` parameter in framework-specific SDKs that use `auth0-server-js`.
-
-### Passing `StoreOptions`
-
-Just like most methods, `startLinkUser` accept a second argument that is used to pass to the configured Transaction and State Store:
-
-```ts
-const storeOptions = {
-  /* ... */
-};
-const authorizeUrl = await serverClient.startLinkUser({}, storeOptions);
-```
-
-Read more above in [Configuring the Transaction and State Store](#configuring-the-transaction-and-state-store)
-
-## Completing Link User
-
-As user-linking is a two-step process, after starting it, it also needs to be completed. This can be achieved using the SDK's `completeLinkUser()`.
-
-```ts
-await serverClient.completeLinkUser(url);
-```
-
-> The url passed to `completeLinkUser` is the URL Auth0 redirects the user back to after successful account linking, and should contain `state` and either `code` or `error`.
-
-### Retrieving `appState`
-
-The `appState` parameter, passed to `startLinkUser()`, can be retrieved again when calling `completeLinkUser()`.
-
-```ts
-const linkUserUrl = await serverClient.startLinkUser({ appState: { myKey: 'myValue' } });
-
-// Redirect the user, and wait to be redirected back
-const { appState } = await serverClient.completeLinkUser(url);
-console.log(appState.myKey); // Logs 'myValue'
-```
-
-> Note: In the above example, `linkUserUrl` and `url` are two distinct URLs.
->
-> - `linkUserUrl` points to `/authorize` on your Auth0 domain, and is the URL the user is redirected to in order to authenticate.
-> - `url` points to a URL in the application, and is the URL Auth0 redirects the user back to after successful linking the account.
-
-Using `appState` can be useful for a variaty of reasons, but is mostly supported to enable using a `returnTo` parameter in framework-specific SDKs that use `auth0-server-js`.
-
-### Passing `StoreOptions`
-
-Just like most methods, `completeLinkUser` accept a second argument that is used to pass to the configured Transaction and State Store:
-
-```ts
-const storeOptions = {
-  /* ... */
-};
-const authorizeUrl = await serverClient.completeLinkUser({}, storeOptions);
-```
-
-Read more above in [Configuring the Transaction and State Store](#configuring-the-transaction-and-state-store)
 
 ## Login using Client-Initiated Backchannel Authentication
 
@@ -2443,7 +2306,7 @@ await serverClient.completePasswordless(
 
 ### Changing the session before it is saved
 
-Every login that saves a session takes a fourth argument with a `beforeSessionSaved` hook: `completeInteractiveLogin()`, `completeLinkUser()`, `completeUnlinkUser()`, `loginBackchannel()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `completePasswordlessDbConnection()`, `loginWithCustomTokenExchange()`, `passkey.getToken()`, `passkey.complete()` and `mfa.verify()`. It runs once the session is built, before it is saved, and receives the session and `{ idTokenClaims, authorizationDetails }`. For `completeInteractiveLogin()`, `completeLinkUser()` and `completeUnlinkUser()` the second argument also has the `appState` of the login; the other logins have none.
+Every login that saves a session takes a fourth argument with a `beforeSessionSaved` hook: `completeInteractiveLogin()`, `loginBackchannel()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `completePasswordlessDbConnection()`, `loginWithCustomTokenExchange()`, `passkey.getToken()`, `passkey.complete()` and `mfa.verify()`. It runs once the session is built, before it is saved, and receives the session and `{ idTokenClaims, authorizationDetails }`. For `completeInteractiveLogin()` the second argument also has the `appState` of the login; the other logins have none.
 
 - The state it returns is saved exactly as returned.
 - If it throws, the error reaches you unchanged and nothing is saved: no session is written and the anonymous session is kept. The code, OTP, passkey assertion, MFA token, backchannel request or subject token is already spent, so the user has to start a new login.
@@ -2845,7 +2708,7 @@ This is layered **on top of** your existing idle and absolute session timeouts �
 ### Behavior on expiry
 
 - `getSession()` and `getUser()` return `undefined` (the session is also cleared from the store). Your existing "not logged in → redirect to login" path runs unchanged.
-- `getAccessToken()` throws `SessionExpiredError` (`error.code === 'session_expired'`) — as do `startLinkUser()` and `startUnlinkUser()`. Catch it and send the user to log in again. (`getAccessTokenForConnection()` does not throw on the ceiling; see the note above.)
+- `getAccessToken()` throws `SessionExpiredError` (`error.code === 'session_expired'`) Catch it and send the user to log in again. (`getAccessTokenForConnection()` does not throw on the ceiling; see the note above.)
 
 ```ts
 import { SessionExpiredError } from '@auth0/auth0-server-js';
@@ -3375,8 +3238,6 @@ The following methods throw `EnterpriseConnectNotSupportedError` in EC mode:
 | `loginWithCustomTokenExchange` | Session-dependent |
 | `requestSessionTransferToken` | Session-dependent |
 | `buildSessionTransferRedirect` | Session-dependent |
-| `startLinkUser` / `completeLinkUser` | Session-dependent |
-| `startUnlinkUser` / `completeUnlinkUser` | Session-dependent |
 | `loginBackchannel` | Session-dependent |
 | `startPasswordless` / `completePasswordless` | Session-dependent |
 | `completePasswordlessMagicLink` | Session-dependent |
@@ -3441,7 +3302,6 @@ The methods on `ServerClient` that accept it, all in the `(…, storeOptions?, r
 | Method | `requestOptions` reaches |
 |--------|--------------------------|
 | `completeInteractiveLogin` | The code-for-token exchange |
-| `completeLinkUser` / `completeUnlinkUser` | The code-for-token exchange (both delegate to `completeInteractiveLogin`) |
 | `loginBackchannel` | The backchannel authorize + token polling |
 | `startPasswordless` | The `/passwordless/start` request (email or SMS) |
 | `completePasswordless` | The passwordless token request |
@@ -3566,7 +3426,7 @@ await serverClient.database.signUp(
 ### Methods that do not accept `RequestOptions`
 
 - `getUser` and `getSession` are pure reads from the state store and make no network call, so `requestOptions` would have no effect. `getUser` is called out here on purpose: upstream migration notes group it with `getAccessToken`, `getAccessTokenForConnection` and `revokeRefreshToken`, so it is a reasonable place to come looking. Those three are threaded; `getUser` is deliberately excluded, because adding a parameter that can never do anything costs the public surface more than the asymmetry does.
-- `startInteractiveLogin`, `startLinkUser` and `startUnlinkUser` build a redirect URL through the underlying auth-js URL builders, which do not accept `RequestOptions`. (They may still trigger a one-time OIDC discovery fetch on a cold cache.)
+- `startInteractiveLogin` builds a redirect URL through the underlying auth-js URL builders, which does not accept `RequestOptions`. (It may still trigger a one-time OIDC discovery fetch on a cold cache.)
 - `buildSessionTransferRedirect` is a pure URL builder and performs no request at all.
 - `handleBackchannelLogout` is excluded because the auth-js method it delegates to, `verifyLogoutToken`, takes no `requestOptions`. Its JWKS fetch therefore always uses the client's configured `customFetch` and cannot be given a per-request `signal`. A future auth-js minor may close this gap.
 

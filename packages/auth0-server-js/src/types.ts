@@ -110,8 +110,7 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
   /**
    * When `true`, each interactive login and passwordless magic link keeps its transaction under
    * `${transactionIdentifier}${state}` (the identifier owns its separator), so concurrent logins, for
-   * example in several browser tabs, don't overwrite one another. The link-user and unlink-user flows
-   * carry no `state` and keep using `transactionIdentifier` as is.
+   * example in several browser tabs, don't overwrite one another.
    *
    * With the flag on, every interactive login sends a random `state`, which replaces any
    * `authorizationParams.state`, and checks it on the callback. `CookieTransactionStore` keeps the
@@ -533,7 +532,6 @@ export interface TransactionData {
    * OAuth `state` for this transaction, sent in the authorize request and checked as the `expectedState` of
    * the token exchange. A passwordless magic link always has one. An interactive login has one only with
    * `enableParallelTransactions`, which also scopes the identifier with it (`${transactionIdentifier}${state}`).
-   * Absent on link-user and unlink-user transactions.
    */
   state?: string;
   /**
@@ -728,8 +726,7 @@ export interface CompleteInteractiveLoginOptions<TAppState = unknown> {
 /**
  * Options for the logins that save a session without a redirect callback: `completePasswordless`,
  * `completePasswordlessMagicLink`, `completePasswordlessDbConnection`, `loginBackchannel`, `loginWithCustomTokenExchange`, `passkey.getToken`,
- * `passkey.complete` and `mfa.verify`. `completeLinkUser` and `completeUnlinkUser` take
- * {@link CompleteInteractiveLoginOptions}, as `completeInteractiveLogin` does.
+ * `passkey.complete` and `mfa.verify`.
  */
 export interface CompleteLoginOptions {
   /**
@@ -1075,19 +1072,6 @@ export interface StartEnterpriseLoginOptions {
    * `login_hint` is always set to `email`. Avoid `connection`, `organization`, `show_organization_prompt`,
    * `prompt: 'login'` and `invitation`: they skip or change the routing of the email to its enterprise connection.
    */
-  authorizationParams?: AuthorizationParameters;
-}
-
-export interface StartLinkUserOptions<TAppState = unknown> {
-  connection: string;
-  connectionScope: string;
-  appState?: TAppState;
-  authorizationParams?: AuthorizationParameters;
-}
-
-export interface StartUnlinkUserOptions<TAppState = unknown> {
-  connection: string;
-  appState?: TAppState;
   authorizationParams?: AuthorizationParameters;
 }
 

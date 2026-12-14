@@ -67,20 +67,6 @@ export class BackchannelLogoutError extends Error {
 }
 
 /**
- * Error thrown when starting the user-linking failed.
- *
- * @category Errors
- */
-export class StartLinkUserError extends Error {
-  public code: string = 'start_link_user_error';
-
-  constructor(message: string) {
-    super(message);
-    this.name = 'StartLinkUserError';
-  }
-}
-
-/**
  * Error thrown when a required argument is missing.
  *
  * @category Errors
