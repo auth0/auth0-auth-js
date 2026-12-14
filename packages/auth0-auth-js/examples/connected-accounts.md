@@ -69,6 +69,7 @@ const { connectUrl, authSession, codeVerifier, state } = await authClient.connec
 
 // Keep `authSession`, `codeVerifier` and `state` (for example in the user's session or a transaction store),
 // then redirect the user to `connectUrl`.
+// `expiresIn`, the lifetime of the connect session in seconds, is there when Auth0 sends it.
 ```
 
 The SDK generates the PKCE code verifier (always `S256`) and the `state`. Pass your own `codeVerifier` or `state` to use values you already hold.
@@ -105,7 +106,7 @@ const accounts = await authClient.connectedAccounts.list({
 });
 ```
 
-Only `id` and `connection` are always present on an account: the My Account API does not guarantee the other fields. `list()` throws `ConnectedAccountsListError`:
+Only `id` and `connection` are always present on an account: the My Account API does not guarantee the other fields. `list()` checks that every account has them; `complete()` returns the account as Auth0 sent it, without that check. `list()` throws `ConnectedAccountsListError`:
 
 - when the server does not end the pagination (it repeats a `next` token, or returns more than 100 pages), instead of returning a partial list;
 - when a response is not what `list()` relies on: a body that is not JSON or not an object, `accounts` that is not an array, or an account without a string `id` and `connection`.

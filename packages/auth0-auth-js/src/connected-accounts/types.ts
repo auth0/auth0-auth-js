@@ -32,7 +32,7 @@ export interface ConnectedAccountsClientOptions {
  */
 export interface ConnectAccountOptions {
   /**
-   * An access token for the My Account API: audience `${issuer}me/` (see `ConnectedAccountsClient.audience`) with the
+   * An access token for the My Account API: the audience of the My Account API (see `ConnectedAccountsClient.audience`, `https://<domain>/me/`) with the
    * `create:me:connected_accounts` scope.
    */
   accessToken: string;
@@ -78,9 +78,9 @@ export interface ConnectAccountResult {
    */
   authSession: string;
   /**
-   * The lifetime of the connect session, in seconds.
+   * The lifetime of the connect session, in seconds. Absent when Auth0 does not send a number.
    */
-  expiresIn: number;
+  expiresIn?: number;
   /**
    * The `state` sent with the request. Check it on the callback.
    */
@@ -122,7 +122,8 @@ export interface CompleteConnectAccountOptions {
 /**
  * A connected account.
  *
- * Only `id` and `connection` are always present: the My Account API does not guarantee the other fields.
+ * Only `id` and `connection` are always present: the My Account API does not guarantee the other fields. `list()` checks
+ * that every account has them. `complete()` returns the account as Auth0 sent it, without that check.
  *
  * @category Connected Accounts
  */
@@ -164,7 +165,7 @@ export interface ConnectedAccount {
  */
 export interface ListConnectedAccountsOptions {
   /**
-   * An access token for the My Account API: audience `${issuer}me/` with the `read:me:connected_accounts` scope.
+   * An access token for the My Account API: the audience of the My Account API (`ConnectedAccountsClient.audience`) with the `read:me:connected_accounts` scope.
    */
   accessToken: string;
 }
@@ -176,7 +177,7 @@ export interface ListConnectedAccountsOptions {
  */
 export interface DeleteConnectedAccountOptions {
   /**
-   * An access token for the My Account API: audience `${issuer}me/` with the `delete:me:connected_accounts` scope.
+   * An access token for the My Account API: the audience of the My Account API (`ConnectedAccountsClient.audience`) with the `delete:me:connected_accounts` scope.
    */
   accessToken: string;
   /**

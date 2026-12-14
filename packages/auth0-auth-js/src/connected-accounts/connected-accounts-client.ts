@@ -276,7 +276,14 @@ export class ConnectedAccountsClient {
     const connectUrl = new URL(connect_uri);
     connectUrl.searchParams.set('ticket', connect_params.ticket);
 
-    return { connectUrl, authSession: auth_session, expiresIn: expires_in, state, codeVerifier };
+    return {
+      connectUrl,
+      authSession: auth_session,
+      // Not every response is trusted to carry it: it is only given when it is a number.
+      expiresIn: typeof expires_in === 'number' && Number.isFinite(expires_in) ? expires_in : undefined,
+      state,
+      codeVerifier,
+    };
   }
 
   /**

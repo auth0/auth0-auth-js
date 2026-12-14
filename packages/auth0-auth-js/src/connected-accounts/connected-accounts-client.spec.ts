@@ -109,6 +109,63 @@ describe('ConnectedAccountsClient', () => {
       expect(first.codeVerifier).not.toBe(second.codeVerifier);
     });
 
+    test('asks for JSON', async () => {
+      const captured: { request?: Request; body?: Record<string, unknown> } = {};
+      answerConnect(captured);
+
+      await createClient().connect({
+        accessToken,
+        connection: 'google-oauth2',
+        redirectUri: 'https://app.example.com/callback',
+      });
+
+      expect(captured.request!.headers.get('accept')).toBe('application/json');
+    });
+
+    test.each([
+      ['no auth_session', { connect_uri: 'https://auth0.local/connect', connect_params: { ticket: 't' }, expires_in: 1 }],
+      ['no connect_uri', { auth_session: 'a', connect_params: { ticket: 't' }, expires_in: 1 }],
+      ['no ticket', { auth_session: 'a', connect_uri: 'https://auth0.local/connect', connect_params: {}, expires_in: 1 }],
+      ['no connect_params', { auth_session: 'a', connect_uri: 'https://auth0.local/connect', expires_in: 1 }],
+    ])('throws ConnectedAccountsConnectError for a response with %s', async (_, body) => {
+      server.use(http.post(connectUrl, () => HttpResponse.json(body, { status: 201 })));
+
+      const error = (await createClient()
+        .connect({ accessToken, connection: 'google-oauth2', redirectUri: 'https://app.example.com/callback' })
+        .catch((e: unknown) => e)) as ConnectedAccountsConnectError;
+
+      expect(error).toBeInstanceOf(ConnectedAccountsConnectError);
+      expect(error.message).toBe('Auth0 returned an unexpected response when starting to connect the account.');
+    });
+
+    test.each([
+      ['missing', undefined],
+      ['not a number', '300'],
+      ['not finite', null],
+    ])('has no expiresIn when expires_in is %s', async (_, expiresIn) => {
+      server.use(
+        http.post(connectUrl, () =>
+          HttpResponse.json(
+            {
+              auth_session: 'a',
+              connect_uri: `https://${domain}/connect`,
+              connect_params: { ticket: 't' },
+              ...(expiresIn !== undefined && { expires_in: expiresIn }),
+            },
+            { status: 201 }
+          )
+        )
+      );
+
+      const result = await createClient().connect({
+        accessToken,
+        connection: 'google-oauth2',
+        redirectUri: 'https://app.example.com/callback',
+      });
+
+      expect(result.expiresIn).toBeUndefined();
+    });
+
     test('uses a supplied state and code verifier, and derives the challenge from the verifier', async () => {
       const captured: { request?: Request; body?: Record<string, unknown> } = {};
       answerConnect(captured);
@@ -165,6 +222,10 @@ describe('ConnectedAccountsClient', () => {
         })
       );
       expect(e.body).toContain('Invalid Request');
+      // `cause` holds the problem details only: the body and the headers have their own fields on the error.
+      expect(e.cause).not.toHaveProperty('body');
+      expect(e.cause).not.toHaveProperty('headers');
+      expect(e.cause).not.toHaveProperty('statusCode');
     });
 
     test('throws ConnectedAccountsConnectError for an error response that is not JSON', async () => {
@@ -563,9 +624,28 @@ describe('ConnectedAccountsClient', () => {
       expect(error.message).toBe('No such account.');
     });
 
-    test.each(['', '   '])('rejects a blank id %j before sending anything', async (id) => {
-      // `onUnhandledRequest: 'error'` fails the test if a request is sent, for example a DELETE on the collection.
-      await expect(createClient().delete({ accessToken, id })).rejects.toBeInstanceOf(ConnectedAccountsDeleteError);
+    test.each(['', '   ', '\t\n'])('rejects a blank id %j before sending anything', async (id) => {
+      // An unhandled request makes `fetch` throw, and the client would wrap that in the same error class, so the
+      // error alone does not show that nothing was sent: count the requests that reach the network.
+      const requests: string[] = [];
+      const onRequest = ({ request }: { request: Request }) => {
+        requests.push(`${request.method} ${request.url}`);
+      };
+      server.events.on('request:start', onRequest);
+
+      try {
+        const error = (await createClient()
+          .delete({ accessToken, id })
+          .catch((e: unknown) => e)) as ConnectedAccountsDeleteError;
+
+        expect(error).toBeInstanceOf(ConnectedAccountsDeleteError);
+        expect(error.message).toBe('The id of the connected account is required.');
+        // Nothing was attempted, so there is no transport error behind it either.
+        expect(error.originalError).toBeUndefined();
+        expect(requests).toEqual([]);
+      } finally {
+        server.events.removeListener('request:start', onRequest);
+      }
     });
 
     test('sends a DPoP proof when a key pair is given', async () => {
