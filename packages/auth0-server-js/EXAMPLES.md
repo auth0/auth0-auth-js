@@ -2919,7 +2919,7 @@ const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:3000',
 // The URL carries `id_token_hint`, so Auth0 doesn't ask the user to confirm
 ```
 
-The specification says the server should accept an expired ID token here, so the SDK doesn't refresh it first. As `auth0-auth-js` recommends, the SDK only sends an ID token that has a `sid` claim, which names the Auth0 session it belongs to, and that was issued to your application. Not every ID token has a `sid`. Otherwise, the SDK sends the session's `sid` as `logout_hint` when it knows it. When it knows no `sid` at all, as after a passkey or passwordless login, it sends no hint, because an ID token without a `sid` names no session, and Auth0 asks the user. With no session, it adds no hint either.
+The specification says the server should accept an expired ID token here, so the SDK doesn't refresh it first. The SDK sends the ID token when it was issued to your application, also when it has no `sid` claim, as after a passkey or passwordless login. Auth0 accepts such a token, skips the page and ends the session of its own cookie. Auth0 refuses an ID token issued to another application, so the SDK then sends the session's `sid` as `logout_hint` when it knows it. With no session, it adds no hint.
 
 Use the `hint` option to choose what the SDK sends:
 
