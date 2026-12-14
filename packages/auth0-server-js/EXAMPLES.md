@@ -75,6 +75,12 @@
   - [Passing `StoreOptions`](#passing-storeoptions-6)
 - [Retrieving User Information](#retrieving-user-information)
   - [Passing `StoreOptions`](#passing-storeoptions-7)
+- [Connected Accounts](#connected-accounts)
+  - [Prerequisites for Connected Accounts](#prerequisites-for-connected-accounts)
+  - [Connecting an account](#connecting-an-account)
+  - [Listing and deleting connected accounts](#listing-and-deleting-connected-accounts)
+  - [The connect flow and the Transaction Store](#the-connect-flow-and-the-transaction-store)
+  - [Connected Accounts errors](#connected-accounts-errors)
 - [Impersonation via Session Transfer](#impersonation-via-session-transfer)
   - [Initiator: requesting a Session Transfer Token and redirecting](#initiator-requesting-a-session-transfer-token-and-redirecting)
   - [Target: redeeming the Session Transfer Token](#target-redeeming-the-session-transfer-token)
@@ -455,7 +461,7 @@ const serverClient = new ServerClient({
 });
 ```
 
-A passkey flow started with `passkey.startSignup()` or `passkey.startLogin()` is kept in the Transaction Store under its own identifier, `__a0_passkey_tx`, which `passkeyTransactionIdentifier` changes. No identifier may be the start of another one, so that the cookies of the stores can never share a name. The passkey methods throw an `InvalidConfigurationError` when `passkeyTransactionIdentifier` starts with, or is the start of, `transactionIdentifier`, `stateIdentifier` or, when an `anonymousStore` is configured, `anonymousSessionIdentifier`. If you use your own transaction store, see [Using a custom Transaction Store](#using-a-custom-transaction-store).
+A passkey flow started with `passkey.startSignup()` or `passkey.startLogin()` is kept in the Transaction Store under its own identifier, `__a0_passkey_tx`, which `passkeyTransactionIdentifier` changes. The connect flow of the connected accounts has a slot of its own too, `__a0_connect_tx`, which `connectedAccountsTransactionIdentifier` changes (see [The connect flow and the Transaction Store](#the-connect-flow-and-the-transaction-store)). No identifier may be the start of another one, so that the cookies of the stores can never share a name. The passkey methods throw an `InvalidConfigurationError` when `passkeyTransactionIdentifier` starts with, or is the start of, `transactionIdentifier`, `stateIdentifier` or, when an `anonymousStore` is configured, `anonymousSessionIdentifier`. If you use your own transaction store, see [Using a custom Transaction Store](#using-a-custom-transaction-store).
 
 ### Running parallel logins
 
@@ -2152,6 +2158,75 @@ const userInfo2 = await serverClient.getUserInfo(
 
 Read more above in [Configuring the Store](#configuring-the-store)
 
+## Connected Accounts
+
+A logged in user can connect accounts of external identity providers (for example Google) to their Auth0 user, using the [My Account API](https://auth0.com/docs/manage-users/my-account-api). The `connectedAccounts` sub-client does it for the user of the session: `start()` and `complete()` are the two redirect-based steps of connecting an account, and `list()` and `delete()` manage the accounts that are connected. It is available in static and in resolver (multi-domain) mode. It is not available with Enterprise Connect, which keeps no session.
+
+### Prerequisites for Connected Accounts
+
+Every method needs a logged in user, and a refresh token that can get a token for the My Account API: the audience `https://<your domain>/me/`, with the scope of the call (`create:me:connected_accounts` for `start()` and `complete()`, `read:me:connected_accounts` for `list()`, `delete:me:connected_accounts` for `delete()`). The SDK gets that token with `getAccessToken()` and sends only that scope. Getting a token for another audience from a refresh token needs Multi-Resource Refresh Token (MRRT) to be configured for your application in Auth0, and the My Account API to be enabled for your tenant. See the [My Account API documentation](https://auth0.com/docs/manage-users/my-account-api).
+
+Without a session the methods throw `MissingSessionError`, and when the `session_expiry` ceiling of the session has been reached, `SessionExpiredError`.
+
+### Connecting an account
+
+Start the flow from a route of your application and redirect the user to the returned URL:
+
+```ts
+const url = await serverClient.connectedAccounts.start(
+  {
+    connection: 'google-oauth2',
+    // Optional: scopes to request from the identity provider.
+    scopes: ['https://www.googleapis.com/auth/calendar.readonly'],
+    // Optional: state to get back from `complete()`.
+    appState: { returnTo: '/settings/accounts' },
+  },
+  storeOptions
+);
+// Redirect the user to `url`.
+```
+
+`redirectUri` defaults to the `authorizationParams.redirect_uri` of the client. Pass `redirectUri` to use another route. When there is none, `start()` throws `MissingRequiredArgumentError`.
+
+Auth0 redirects the user back to that URI with a `state` and a `connect_code`. When the same route also receives login callbacks, tell them apart by the `connect_code` parameter, then complete the connection:
+
+```ts
+const callbackUrl = new URL(request.url);
+
+if (callbackUrl.searchParams.has('connect_code') || callbackUrl.searchParams.has('error')) {
+  const { connectedAccount, appState } = await serverClient.connectedAccounts.complete(callbackUrl, storeOptions);
+  // connectedAccount: { id, connection, accessType?, scopes?, createdAt?, expiresAt?, orgId? }
+} else {
+  await serverClient.completeInteractiveLogin(callbackUrl, storeOptions);
+}
+```
+
+`complete()` checks the `state` of the callback against the one `start()` kept, and that the session is still the one of the user that started the flow, on the same domain. If the user denied access, or the identity provider failed, the callback carries an `error`: `complete()` then throws `ConnectedAccountsCompleteError` with that `error` and `error_description` on its `cause`.
+
+The connect flow does not create a session or change the user. The only change to the session is the one `getAccessToken()` makes: it saves the token it got for the My Account API with the other token sets.
+
+### Listing and deleting connected accounts
+
+```ts
+const accounts = await serverClient.connectedAccounts.list(storeOptions);
+
+await serverClient.connectedAccounts.delete({ id: accounts[0].id }, storeOptions);
+```
+
+`list()` follows the pagination of the My Account API and returns every account. Only `id` and `connection` are always present on an account: the API does not guarantee the other fields.
+
+All four methods take `requestOptions` after `storeOptions`: `(…, storeOptions?, requestOptions?)`. It applies to the token request and to the My Account API request. With `dpopKeyPair`, the token request carries a DPoP proof, and the My Account API request does only when the token it got is DPoP-bound (`tokenType: 'dpop'`), as a Bearer token sent with a DPoP proof is rejected. Pass the same key pair as at login.
+
+### The connect flow and the Transaction Store
+
+`start()` keeps the connect session and the PKCE code verifier in the Transaction Store, under its own identifier, `__a0_connect_tx`, which `connectedAccountsTransactionIdentifier` changes. It is a slot of its own, so a connect flow never replaces, or is replaced by, a pending login or passkey flow. No identifier may be the start of another one, so that the cookies of the stores can never share a name: `transactionIdentifier`, `stateIdentifier`, `passkeyTransactionIdentifier` and (when an `anonymousStore` is configured) `anonymousSessionIdentifier` are checked, and the connected accounts methods throw `InvalidConfigurationError` when they collide.
+
+Only one connect flow is kept. Starting another one, for example in a second browser tab, replaces the first, and the first tab's callback then fails with `MissingTransactionError`. A flow is kept for as long as Auth0 keeps the connect session, and an hour at most. It is single-use: it is spent as soon as its own callback is read, also when completing fails, so a `connect_code` cannot be tried again. A callback with another `state` than the flow's does not spend it.
+
+### Connected Accounts errors
+
+`start()`, `complete()`, `list()` and `delete()` throw the errors of `@auth0/auth0-auth-js`, re-exported here, when Auth0 rejects a request or it fails: `ConnectedAccountsConnectError`, `ConnectedAccountsCompleteError`, `ConnectedAccountsListError` and `ConnectedAccountsDeleteError`. They carry the problem details of the My Account API on `cause`, and `statusCode`, `headers` and `body`. A token that cannot be got for the My Account API fails with `TokenByRefreshTokenError`.
+
 ## Impersonation via Session Transfer
 
 Custom Token Exchange Impersonation via Session Transfer lets a support/admin application log an agent **into a target web application as a customer** — for example, so a support engineer can reproduce a customer's exact experience without ever knowing their password. It builds on Custom Token Exchange and involves two roles and two applications:
@@ -3383,6 +3458,7 @@ The following methods throw `EnterpriseConnectNotSupportedError` in EC mode:
 | `mfa` (getter) | Session-dependent sub-client |
 | `passkey` (getter) | Session-dependent sub-client |
 | `database` (getter) | Session-dependent sub-client |
+| `connectedAccounts` (getter) | Session-dependent sub-client |
 
 ```ts
 import { EnterpriseConnectNotSupportedError } from '@auth0/auth0-server-js';
@@ -3528,6 +3604,10 @@ The `database`, `passkey` and `mfa` sub-clients accept `requestOptions` too, but
 | `passkey.startSignup` | `(options, storeOptions?, requestOptions?)` |
 | `passkey.startLogin` | `(options?, storeOptions?, requestOptions?)` |
 | `passkey.complete` | `(options, storeOptions?, requestOptions?)` |
+| `connectedAccounts.start` | `(options, storeOptions?, requestOptions?)` |
+| `connectedAccounts.complete` | `(url, storeOptions?, requestOptions?)` |
+| `connectedAccounts.list` | `(storeOptions?, requestOptions?)` |
+| `connectedAccounts.delete` | `(options, storeOptions?, requestOptions?)` |
 | `passkey.register` | `(options, storeOptions?, requestOptions?)` |
 | `passkey.challenge` | `(options?, storeOptions?, requestOptions?)` |
 | `passkey.getToken` | `(options, storeOptions?, requestOptions?)` |

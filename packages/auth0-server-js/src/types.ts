@@ -1,6 +1,7 @@
 import type {
   ActClaim,
   AuthorizationDetails,
+  ConnectedAccount,
   BuildLogoutUrlOptions,
   DiscoveryCacheOptions,
   ExchangeProfileOptions,
@@ -140,6 +141,16 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * of it; the passkey methods that use it throw `InvalidConfigurationError` otherwise.
    */
   passkeyTransactionIdentifier?: string;
+  /**
+   * The identifier under which `connectedAccounts.start()` keeps the connect session in the transaction store, until
+   * `connectedAccounts.complete()`. It is a slot of its own, so a connect flow never replaces, or is replaced by, a
+   * pending login or passkey flow. Only one connect flow is kept: starting another replaces the first.
+   *
+   * Default: `__a0_connect_tx`. It must not be a prefix of `transactionIdentifier`, `stateIdentifier`,
+   * `passkeyTransactionIdentifier` or (when an `anonymousStore` is configured) `anonymousSessionIdentifier`, and none of
+   * them may be a prefix of it; the connected accounts methods throw `InvalidConfigurationError` otherwise.
+   */
+  connectedAccountsTransactionIdentifier?: string;
   /**
    * Optional, custom Fetch implementation to use.
    */
@@ -1089,6 +1100,51 @@ export interface StartUnlinkUserOptions<TAppState = unknown> {
   connection: string;
   appState?: TAppState;
   authorizationParams?: AuthorizationParameters;
+}
+
+/**
+ * Options to start connecting an account to the user of the session.
+ *
+ * @category Connected Accounts
+ */
+export interface StartConnectAccountOptions<TAppState = unknown> {
+  /**
+   * The name of the connection to connect the account with, for example `google-oauth2`.
+   */
+  connection: string;
+  /**
+   * The URI Auth0 redirects the user to once the connection is made. Defaults to the `authorizationParams.redirect_uri`
+   * of the client.
+   */
+  redirectUri?: string;
+  /**
+   * Scopes to request from the identity provider.
+   */
+  scopes?: string[];
+  /**
+   * Parameters passed on to the identity provider.
+   */
+  authorizationParams?: Record<string, unknown>;
+  /**
+   * State to get back from `complete()`.
+   */
+  appState?: TAppState;
+}
+
+/**
+ * The result of completing the connection of an account.
+ *
+ * @category Connected Accounts
+ */
+export interface CompleteConnectAccountResult<TAppState = unknown> {
+  /**
+   * The account that was connected.
+   */
+  connectedAccount: ConnectedAccount;
+  /**
+   * The `appState` given to `start()`.
+   */
+  appState?: TAppState;
 }
 
 /** @category Configuration */

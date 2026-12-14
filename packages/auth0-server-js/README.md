@@ -372,6 +372,23 @@ The lower-level `passkey.register()`, `passkey.challenge()` and `passkey.getToke
 
 For the dashboard setup, identifier verification, error handling and how the two sets of methods differ, see the [Passkeys section in EXAMPLES.md](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-server-js/EXAMPLES.md#login-and-signup-using-passkeys).
 
+### 9. Connected Accounts
+
+A logged in user can connect accounts of external identity providers to their Auth0 user, using the [My Account API](https://auth0.com/docs/manage-users/my-account-api). It needs a refresh token that can get a token for `https://<your domain>/me/` (Multi-Resource Refresh Tokens).
+
+```ts
+// Redirect the user to the URL; the connect session is kept in the transaction store.
+const url = await auth0.connectedAccounts.start({ connection: 'google-oauth2' }, storeOptions);
+
+// On the callback (it carries `connect_code`):
+const { connectedAccount } = await auth0.connectedAccounts.complete(callbackUrl, storeOptions);
+
+const accounts = await auth0.connectedAccounts.list(storeOptions);
+await auth0.connectedAccounts.delete({ id: connectedAccount.id }, storeOptions);
+```
+
+See [Connected Accounts](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-server-js/EXAMPLES.md#connected-accounts) for the prerequisites, the flow and its errors.
+
 ## Feedback
 
 ### Contributing

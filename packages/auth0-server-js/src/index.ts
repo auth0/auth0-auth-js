@@ -12,6 +12,9 @@ export type {
   ChallengeWithPhoneNumberOptions,
   PasswordlessChallenge,
   TokenByPasswordlessDbConnectionOptions,
+  ConnectedAccount,
+  ListConnectedAccountsOptions,
+  DeleteConnectedAccountOptions,
 } from '@auth0/auth0-auth-js';
 export {
   TokenExchangeError,
@@ -22,6 +25,10 @@ export {
   PasswordlessVerifyError,
   PasswordlessChallengeError,
   PasswordlessDbGetTokenError,
+  ConnectedAccountsConnectError,
+  ConnectedAccountsCompleteError,
+  ConnectedAccountsListError,
+  ConnectedAccountsDeleteError,
   EnterpriseConnectNotSupportedError,
   NotSupportedError,
   NotSupportedErrorCode,
@@ -52,4 +59,5 @@ export * from './types.js';
 export * from './mfa/index.js';
 export * from './passkey/index.js';
 export * from './database/index.js';
+export * from './connected-accounts/index.js';
 export * from './anonymous/index.js';

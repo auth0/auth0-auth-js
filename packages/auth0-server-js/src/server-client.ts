@@ -98,6 +98,8 @@ import type {
 import { getTelemetryConfig } from './telemetry.js';
 import { ServerMfaClient } from './mfa/server-mfa-client.js';
 import { ServerPasskeyClient } from './passkey/server-passkey-client.js';
+import { ServerConnectedAccountsClient } from './connected-accounts/server-connected-accounts-client.js';
+import { isConnectedAccountsTransactionData } from './connected-accounts/connected-accounts-transaction.js';
 import { isPasskeyTransactionData } from './passkey/passkey-transaction.js';
 import { TransactionSlot } from './store/transaction-slot.js';
 import type { StoreIdentifier } from './store/transaction-slot.js';
@@ -226,6 +228,7 @@ export class ServerClient<TStoreOptions = unknown> {
   readonly #authClient?: AuthClient;
   readonly #mfaClient: ServerMfaClient<TStoreOptions>;
   readonly #passkeyClient: ServerPasskeyClient<TStoreOptions>;
+  readonly #connectedAccountsClient: ServerConnectedAccountsClient<TStoreOptions>;
   readonly #databaseClient: ServerDatabaseClient<TStoreOptions>;
   readonly #anonymousClient?: ServerAnonymousClient<TStoreOptions>;
 
@@ -307,6 +310,23 @@ export class ServerClient<TStoreOptions = unknown> {
    */
   public get passkey(): ServerPasskeyClient<TStoreOptions> {
     return this.#passkeyClient;
+  }
+
+  /**
+   * The connected accounts client: connect an account of an external identity provider to the logged in user, list the
+   * connected accounts and delete one, using the Auth0 My Account API.
+   *
+   * Provides `start()` and `complete()` for the redirect-based connect flow, keeping its connect session in the
+   * transaction store (`connectedAccountsTransactionIdentifier`), and `list()` and `delete()`. It needs a logged in
+   * user, and a refresh token that can get a token for `https://<domain>/me/` (Multi-Resource Refresh Tokens).
+   *
+   * Like `passkey`, this property is available in both static and resolver (multi-tenant) domain modes. It is not
+   * available with Enterprise Connect, which keeps no session.
+   *
+   * @category Connected Accounts
+   */
+  public get connectedAccounts(): ServerConnectedAccountsClient<TStoreOptions> {
+    return this.#connectedAccountsClient;
   }
 
   /**
@@ -495,6 +515,17 @@ export class ServerClient<TStoreOptions = unknown> {
 
     // The passkey client resolves the domain per call, so it is available in both
     // static and resolver (multi-tenant) modes.
+    // The passkey and connected accounts flows each keep their entry in a slot of their own, so each must also keep
+    // clear of the other's identifier.
+    const passkeyIdentifier: StoreIdentifier = {
+      option: 'passkeyTransactionIdentifier',
+      identifier: this.#options.passkeyTransactionIdentifier || '__a0_passkey_tx',
+    };
+    const connectedAccountsIdentifier: StoreIdentifier = {
+      option: 'connectedAccountsTransactionIdentifier',
+      identifier: this.#options.connectedAccountsTransactionIdentifier || '__a0_connect_tx',
+    };
+
     this.#passkeyClient = new ServerPasskeyClient({
       resolveDomain: (storeOptions) => this.#resolveDomain(storeOptions),
       getAuthClient: (domain) => this.#getAuthClient(domain),
@@ -502,16 +533,29 @@ export class ServerClient<TStoreOptions = unknown> {
       stateStoreIdentifier: this.#stateStoreIdentifier,
       transaction: new TransactionSlot({
         store: this.#transactionStore,
-        identifier: {
-          option: 'passkeyTransactionIdentifier',
-          identifier: this.#options.passkeyTransactionIdentifier || '__a0_passkey_tx',
-        },
-        otherIdentifiers: storeIdentifiers,
+        identifier: passkeyIdentifier,
+        otherIdentifiers: [...storeIdentifiers, connectedAccountsIdentifier],
         isEntry: isPasskeyTransactionData,
       }),
       defaultScope: this.#options.authorizationParams?.scope,
       defaultAudience: this.#options.authorizationParams?.audience,
       onUserSessionEstablished: (storeOptions) => this.#clearAnonymousSessionAfterLogin(storeOptions),
+    });
+
+    // The connected accounts client resolves the domain from the session, so it is available in both static and
+    // resolver (multi-tenant) modes.
+    this.#connectedAccountsClient = new ServerConnectedAccountsClient({
+      getAuthClient: (domain) => this.#getAuthClient(domain),
+      transaction: new TransactionSlot({
+        store: this.#transactionStore,
+        identifier: connectedAccountsIdentifier,
+        otherIdentifiers: [...storeIdentifiers, passkeyIdentifier],
+        isEntry: isConnectedAccountsTransactionData,
+      }),
+      requireSession: (storeOptions) => this.#requireSession(storeOptions),
+      getAccessToken: (options, storeOptions, requestOptions) =>
+        this.getAccessToken(options, storeOptions, requestOptions),
+      defaultRedirectUri: this.#options.authorizationParams?.redirect_uri,
     });
 
     // The database client resolves the domain per call (works in both static and
@@ -649,6 +693,39 @@ export class ServerClient<TStoreOptions = unknown> {
       identifier: this.#transactionStoreIdentifier,
       transactionData: fixed && fixed.state === state ? fixed : undefined,
     };
+  }
+
+  /**
+   * The session of the user, and the domain it belongs to, for the methods that act for the logged in user.
+   *
+   * @throws {MissingSessionError} When there is no session, or, in resolver mode, it belongs to another domain than the
+   * one resolved for this request.
+   * @throws {SessionExpiredError} When the `session_expiry` ceiling has been reached; the session is cleared.
+   */
+  async #requireSession(storeOptions?: TStoreOptions): Promise<{ stateData: StateData; domain: string }> {
+    const stateData = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
+
+    if (!stateData) {
+      throw new MissingSessionError(
+        'Unable to use connected accounts without a logged in user. Ensure to login using the SDK first.'
+      );
+    }
+
+    if (this.#isResolverMode() && !(await this.#isSessionForCurrentDomain(stateData, storeOptions))) {
+      throw new MissingSessionError('Session domain does not match the current domain.');
+    }
+
+    if (isSessionExpiryReached(stateData.sessionExpiresAt)) {
+      await this.#stateStore.delete(this.#stateStoreIdentifier, storeOptions);
+      throw new SessionExpiredError();
+    }
+
+    const domain = this.#getSessionDomain(stateData);
+    if (!domain) {
+      throw new MissingSessionError('Session domain does not match the current domain.');
+    }
+
+    return { stateData, domain };
   }
 
   async #isSessionForCurrentDomain(stateData: StateData, storeOptions?: TStoreOptions): Promise<boolean> {
