@@ -1890,8 +1890,11 @@ export class ServerClient<TStoreOptions = unknown> {
    * for the time of the login. Every refresh that returns an ID token writes the claims it carries over the user, also
    * one for another `audience` or for less scope than the login; a claim it does not carry keeps its value.
    *
-   * This does not accept `RequestOptions`. It is a pure read from the state store and makes no
-   * network call, so a per-request `signal`/`headers`/`customFetch` could not take effect. The
+   * This does not accept `RequestOptions`. It reads from the state store and makes no
+   * network call, so a per-request `signal`/`headers`/`customFetch` could not take effect. It is not
+   * a pure read, though: when the stored session has reached its `session_expiry` ceiling, it deletes
+   * the session from the state store before returning `undefined`, so the store options must allow a
+   * delete, not only a read. The
    * exclusion is deliberate: a parameter that can never do anything costs the public surface more
    * than the asymmetry with `getAccessToken`/`getAccessTokenForConnection`/`revokeRefreshToken` does.
    *
@@ -2192,8 +2195,9 @@ export class ServerClient<TStoreOptions = unknown> {
 
     const existingStateData = await this.#stateStore.get(this.#stateStoreIdentifier, resolvedStoreOptions);
     // No session now means a logout deleted it during the refresh: return the tokens, but do not save
-    // a new session, which would undo the logout.
-    if (existingStateData) {
+    // a new session, which would undo the logout. A session of another login now means a login replaced it
+    // during the refresh: the tokens belong to the login that sent the refresh token, so do not merge them into it.
+    if (existingStateData && this.#isSameLogin(stateData, existingStateData)) {
       // A rotated refresh token keeps the audience of the one sent, so pass it on. When it is not known, the rotated
       // token is stored without one, rather than with the guess above.
       let updatedStateData = updateStateData(audience, existingStateData, tokenEndpointResponse, {
@@ -2247,6 +2251,9 @@ export class ServerClient<TStoreOptions = unknown> {
    * the session's access token) is exchanged at Auth0 and the new token is saved in the session.
    * - When the session has no token to exchange, a cached token is returned until it expires,
    *   regardless of `tokenRefreshBuffer`.
+   * - With `fullResponse: true`, the cache is bypassed, because the `Response` can only come from a live exchange.
+   *   A valid cached token is not returned, so when the session has no token to exchange the call throws a
+   *   `TokenForConnectionError` instead.
    * - When the exchange fails, an expired cached token for the connection is removed from the session.
    *
    * @param options - Options for retrieving an access token for a connection.
@@ -2403,10 +2410,12 @@ export class ServerClient<TStoreOptions = unknown> {
   /**
    * Revokes the refresh token stored in the current session, or an explicitly supplied token.
    *
-   * In resolver mode, revocation only occurs when the session domain matches the domain resolved
-   * for the current request. If the domains differ (or the session has no stored domain), the call
-   * returns without revoking to avoid sending a token to the wrong tenant. This guard applies even
-   * when a token is passed explicitly via `options.token`.
+   * In resolver mode, a stored session must match the domain resolved for the current request. If a
+   * session exists but its domain differs (or it has no stored domain), the call returns without
+   * revoking to avoid sending a token to the wrong tenant. This guard applies even when a token is
+   * passed explicitly via `options.token`. If no session exists at all, there is nothing to compare:
+   * an explicitly supplied `options.token` is revoked at the resolved domain, so do not rely on the
+   * call being a no-op after the local session was deleted.
    *
    * @param options Optionally supply a token to revoke instead of reading from the session.
    * @param storeOptions Optional options passed to the StateStore.
@@ -2991,6 +3000,18 @@ export class ServerClient<TStoreOptions = unknown> {
   async #isSessionUnchanged(readBefore: StateData, storeOptions?: TStoreOptions): Promise<boolean> {
     const current = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
     return !!current && current.refreshToken === readBefore.refreshToken && current.idToken === readBefore.idToken;
+  }
+
+  /**
+   * Whether `current` is the session of the same login as `readBefore`. A login writes a new `internal.sid` and
+   * `internal.createdAt`, and a refresh keeps them, so a difference means a login replaced the session in between
+   * (also one of another user). A refresh that rotated the refresh token meanwhile is still the same login.
+   */
+  #isSameLogin(readBefore: StateData, current: StateData): boolean {
+    return (
+      readBefore.internal?.sid === current.internal?.sid &&
+      readBefore.internal?.createdAt === current.internal?.createdAt
+    );
   }
 
   /**

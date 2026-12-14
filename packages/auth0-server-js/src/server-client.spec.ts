@@ -4185,6 +4185,114 @@ describe('getAccessToken - a logout during the refresh is not undone (StatefulSt
   });
 });
 
+describe('getAccessToken - a login during the refresh is not overwritten (StatefulStateStore)', () => {
+  const makeSession = (sub: string, createdAt: number): StateData => ({
+    user: { sub },
+    idToken: `<id_token_${sub}>`,
+    refreshToken: `<refresh_token_${sub}>`,
+    tokenSets: [{ audience: 'default', accessToken: `<old_access_token_${sub}>`, expiresAt: 0, scope: '<scope>' }],
+    internal: { sid: `<sid_${sub}>`, createdAt },
+  });
+
+  const setup = async () => {
+    const rows = new Map<string, StateData>();
+    const sessionStore: SessionStore<unknown> = {
+      get: async (id) => rows.get(id),
+      set: async (id, data) => {
+        rows.set(id, data);
+      },
+      delete: async (id) => {
+        rows.delete(id);
+      },
+      deleteByLogoutToken: async () => {},
+    };
+    const cookies = new Map<string, string>();
+    const cookieHandler: CookieHandler<unknown> = {
+      getCookie: (name) => cookies.get(name),
+      getCookies: () => Object.fromEntries(cookies),
+      setCookie: vi.fn((name: string, value: string) => {
+        cookies.set(name, value);
+      }),
+      deleteCookie: vi.fn((name: string) => {
+        cookies.delete(name);
+      }),
+    };
+    const stateStore = new StatefulStateStore({ secret: '<secret>', store: sessionStore }, cookieHandler);
+    const serverClient = new ServerClient({
+      domain,
+      clientId: '<client_id>',
+      clientSecret: '<client_secret>',
+      transactionStore: new DefaultTransactionStore({ secret: '<secret>' }),
+      stateStore,
+    });
+
+    const now = Math.floor(Date.now() / 1000);
+    await stateStore.set('__a0_session', makeSession('user_a', now - 100), true);
+    const [rowId] = [...rows.keys()];
+    return { rows, rowId: rowId!, serverClient, now };
+  };
+
+  const refreshResponse = () =>
+    new TokenResponse(
+      accessToken,
+      Math.floor(Date.now() / 1000) + 3600,
+      '<id_token_user_a_refreshed>',
+      '<refresh_token_user_a_rotated>',
+      '<scope>',
+      asIdTokenClaims({ sub: 'user_a', name: 'User A' })
+    );
+
+  test.each([
+    ['without a hook', false],
+    ['with a beforeSessionSaved hook', true],
+  ])('%s: returns the refreshed token and keeps the session of the new login as it is', async (_, withHook) => {
+    const { rows, rowId, serverClient, now } = await setup();
+    const sessionB = makeSession('user_b', now);
+
+    // Another login (another tab, another user) replaces the session while the refresh is in flight.
+    const refreshSpy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockImplementation(async () => {
+      rows.set(rowId, sessionB);
+      return refreshResponse();
+    });
+    const beforeSessionSaved = vi.fn((stateData: StateData) => stateData);
+
+    try {
+      const result = await serverClient.getAccessToken(
+        { refresh: true },
+        undefined,
+        undefined,
+        withHook ? { beforeSessionSaved } : undefined
+      );
+
+      expect(result.accessToken).toBe(accessToken);
+      expect(rows.get(rowId)).toEqual(sessionB);
+      // The tokens of user A never reach the session of user B, not even through the hook.
+      expect(beforeSessionSaved).not.toHaveBeenCalled();
+    } finally {
+      refreshSpy.mockRestore();
+    }
+  });
+
+  test('a refresh token that another refresh rotated meanwhile is still the same login: the refreshed tokens are saved', async () => {
+    const { rows, rowId, serverClient } = await setup();
+
+    const refreshSpy = vi.spyOn(AuthClient.prototype, 'getTokenByRefreshToken').mockImplementation(async () => {
+      // Another request refreshed the same login and rotated the refresh token: same sid and createdAt.
+      rows.set(rowId, { ...rows.get(rowId)!, refreshToken: '<refresh_token_user_a_rotated_elsewhere>' });
+      return refreshResponse();
+    });
+
+    try {
+      await serverClient.getAccessToken({ refresh: true });
+
+      expect(rows.get(rowId)?.refreshToken).toBe('<refresh_token_user_a_rotated>');
+      expect(rows.get(rowId)?.user?.sub).toBe('user_a');
+    } finally {
+      refreshSpy.mockRestore();
+    }
+  });
+});
+
 describe('getAccessToken - user claims on refresh', () => {
   const issuer = `https://${domain}/`;
   const loginAudience = '<login_audience>';
