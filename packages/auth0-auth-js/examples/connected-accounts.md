@@ -101,7 +101,7 @@ A Bearer token sent with the `DPoP` scheme is rejected, so check the `tokenType`
 
 ### Error Handling
 
-Each call throws its own error class, with the problem details of the My Account API on `cause`:
+When a request fails or Auth0 rejects it, each call throws its own error class, with the problem details of the My Account API on `cause`. As in the other clients, an error of the OIDC discovery that runs before the first request, and a success response whose body cannot be read, are not wrapped: they propagate as they are.
 
 | Call | Error | `code` |
 |------|-------|--------|
