@@ -151,7 +151,8 @@ export class AnonymousSessionClient {
    * @param options.scope - Space-separated list of scopes to request
    * @param options.metadata - Up to 1 KB of key-value metadata (set-once)
    * @returns The newly created anonymous session
-   * @throws {AnonymousSessionError} When the request fails
+   * @throws {AnonymousSessionError} When the token endpoint returns an error response
+   * @throws The rejection of the configured `fetch`, unchanged, when the request fails before a response is received
    *
    * @example
    * ```typescript
@@ -199,20 +200,26 @@ export class AnonymousSessionClient {
    * token expiry and deciding when to call this method.
    *
    * Behaviour:
-   * 1. No `sessionToken` — creates a fresh anonymous session.
+   * 1. No `sessionToken` — requests a new anonymous session. The request sends
+   *    `credentials: 'include'`, so in a browser an existing `auth0_anon` cookie makes
+   *    Auth0 treat it as a renewal of that session instead of creating a fresh one.
    * 2. `sessionToken` provided — re-mints the access token for the existing session.
    * 3. If the session token has expired (`session_expired` or `invalid_session_token`)
    *    — throws an {@link AnonymousSessionError} so the calling SDK can recover using
    *    its own stored state (e.g. re-create with the original metadata).
-   * 4. For all other errors — throws an {@link AnonymousSessionError}.
+   * 4. For all other error responses from the token endpoint — throws an
+   *    {@link AnonymousSessionError}.
+   * 5. A request that fails before a response is received (for example a network error)
+   *    is not wrapped: the rejection from the configured `fetch` propagates unchanged.
    *
    * @param options - Options for the token request
    * @param options.sessionToken - The session token from an existing anonymous session.
-   *   Omit to create a new session.
+   *   Omit to request a new session (or, in a browser with an `auth0_anon` cookie, to renew it).
    * @param options.audience - The API audience to scope the access token to
    * @param options.scope - Space-separated list of scopes to request
    * @returns A valid anonymous session (newly created or renewed).
-   * @throws {AnonymousSessionError} On any error, including session expiry
+   * @throws {AnonymousSessionError} When the token endpoint returns an error response, including session expiry
+   * @throws The rejection of the configured `fetch`, unchanged, when the request fails before a response is received
    *
    * @example
    * ```typescript
@@ -280,7 +287,8 @@ export class AnonymousSessionClient {
    * Issued access tokens are not revoked and remain valid until natural expiry.
    *
    * @returns Promise that resolves when the logout request succeeds
-   * @throws {AnonymousSessionError} When the request fails
+   * @throws {AnonymousSessionError} When the logout endpoint returns an error response
+   * @throws The rejection of the configured `fetch`, unchanged, when the request fails before a response is received
    *
    * @example
    * ```typescript
