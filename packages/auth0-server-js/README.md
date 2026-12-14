@@ -127,6 +127,8 @@ const auth0 = new ServerClient<StoreOptions>({
 });
 ```
 
+The raw ID token is a large part of a stateless session. To keep it out of the session, set `persistIdToken: false` on the `ServerClient`. A few methods then behave differently, for example `logout()` with `hint: 'id_token_hint'` throws. See [Keeping the ID token out of the session](./EXAMPLES.md#keeping-the-id-token-out-of-the-session).
+
 #### Stateful Store
 
 In stateful storage, the session data is stored in a server-side storage mechanism, such as a database. This allows for more flexibility in the size of the session data, but requires additional infrastructure to manage the storage.

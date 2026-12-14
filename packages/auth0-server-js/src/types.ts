@@ -170,8 +170,9 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * What needs the stored ID token:
    * - `requestSessionTransferToken()` without an `actor` throws a `TokenExchangeError` with code `actor_unavailable`.
    *   Pass an explicit `actor`.
-   * - `logout()` with the `'id_token_hint'` hint throws an `InvalidConfigurationError`, before the session is cleared.
-   *   Use the `'logout_hint'` or `'none'` hint.
+   * - `logout()` with the `'id_token_hint'` hint throws an `InvalidConfigurationError`, before the session is cleared,
+   *   also for a session that was saved with an ID token before the option was turned on. Use the `'logout_hint'` or
+   *   `'none'` hint. (`requestSessionTransferToken()` does still use such an ID token.)
    */
   persistIdToken?: boolean;
   /**

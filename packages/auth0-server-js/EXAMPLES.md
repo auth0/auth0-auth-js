@@ -2393,7 +2393,7 @@ The user's claims (`session.user`), the `tokenSets` and the refresh token are ke
 What needs the stored ID token:
 
 - `requestSessionTransferToken()` without an `actor` throws a `TokenExchangeError` with `code === 'actor_unavailable'`. Pass an explicit `actor` instead.
-- `logout()` with `hint: 'id_token_hint'` throws an `InvalidConfigurationError` before the session is cleared. Use `hint: 'logout_hint'` or `'none'`.
+- `logout()` with `hint: 'id_token_hint'` throws an `InvalidConfigurationError` before the session is cleared, also for a session that was saved with an ID token before the option was turned on. Use `hint: 'logout_hint'` or `'none'`. (`requestSessionTransferToken()` does still use such an ID token.)
 
 ### Passing `StoreOptions`
 
@@ -2731,7 +2731,7 @@ This is layered **on top of** your existing idle and absolute session timeouts â
 ### Behavior on expiry
 
 - `getSession()` and `getUser()` return `undefined` (the session is also cleared from the store). Your existing "not logged in â†’ redirect to login" path runs unchanged.
-- `getAccessToken()` throws `SessionExpiredError` (`error.code === 'session_expired'`) Catch it and send the user to log in again. (`getAccessTokenForConnection()` does not throw on the ceiling; see the note above.)
+- `getAccessToken()` throws `SessionExpiredError` (`error.code === 'session_expired'`). Catch it and send the user to log in again. (`getAccessTokenForConnection()` does not throw on the ceiling; see the note above.)
 
 ```ts
 import { SessionExpiredError } from '@auth0/auth0-server-js';
@@ -3449,7 +3449,7 @@ await serverClient.database.signUp(
 ### Methods that do not accept `RequestOptions`
 
 - `getUser` and `getSession` are pure reads from the state store and make no network call, so `requestOptions` would have no effect. `getUser` is called out here on purpose: upstream migration notes group it with `getAccessToken`, `getAccessTokenForConnection` and `revokeRefreshToken`, so it is a reasonable place to come looking. Those three are threaded; `getUser` is deliberately excluded, because adding a parameter that can never do anything costs the public surface more than the asymmetry does.
-- `startInteractiveLogin` builds a redirect URL through the underlying auth-js URL builders, which does not accept `RequestOptions`. (It may still trigger a one-time OIDC discovery fetch on a cold cache.)
+- `startInteractiveLogin` builds a redirect URL through the underlying auth-js URL builders, which do not accept `RequestOptions`. (It may still trigger a one-time OIDC discovery fetch on a cold cache.)
 - `buildSessionTransferRedirect` is a pure URL builder and performs no request at all.
 - `handleBackchannelLogout` is excluded because the auth-js method it delegates to, `verifyLogoutToken`, takes no `requestOptions`. Its JWKS fetch therefore always uses the client's configured `customFetch` and cannot be given a per-request `signal`. A future auth-js minor may close this gap.
 

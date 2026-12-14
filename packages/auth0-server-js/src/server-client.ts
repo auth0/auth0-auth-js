@@ -2351,10 +2351,11 @@ export class ServerClient<TStoreOptions = unknown> {
       );
     }
 
-    // Without a stored ID token there is none to send, so fail before anything is read or cleared.
+    // With `persistIdToken: false` the ID token is not used, also when an older session still has one, so fail before
+    // anything is read or cleared.
     if (options.hint === 'id_token_hint' && !this.#persistIdToken) {
       throw new InvalidConfigurationError(
-        "logout() was called with hint 'id_token_hint', but `persistIdToken` is false, so the session has no ID token to send. Use hint 'logout_hint' or 'none'."
+        "logout() was called with hint 'id_token_hint', but the client is configured with `persistIdToken: false`, so it does not send the ID token of the session. Use hint 'logout_hint' or 'none'."
       );
     }
 
@@ -2814,13 +2815,22 @@ export class ServerClient<TStoreOptions = unknown> {
    * be async, so a logout, a login (also of another user), or another refresh can land while it runs. Saving the state
    * the hook returned would then undo the logout or replace the newer session, so the refresh does not save it.
    *
-   * A logout removes the session, a login writes a new ID token, and a refresh that rotates writes a new refresh token,
-   * so comparing the two tells. A refresh that writes neither is not seen; saving over it loses only a token set that
-   * the next `getAccessToken()` refreshes again.
+   * A logout removes the session, a login starts a new session (`internal.createdAt`, and `internal.sid` when Auth0
+   * starts a new session) and writes a new ID token, and a refresh that rotates writes a new refresh token, so
+   * comparing these tells. The ID token is no help when `persistIdToken` is `false`: it is never stored, so the
+   * `internal` identity is what shows a login then. A refresh that writes none of them is not seen; saving over it
+   * loses only a token set that the next `getAccessToken()` refreshes again. `internal.createdAt` has a resolution of
+   * a second, so a login in the same second as the session it replaces is only seen through the other values.
    */
   async #isSessionUnchanged(readBefore: StateData, storeOptions?: TStoreOptions): Promise<boolean> {
     const current = await this.#stateStore.get(this.#stateStoreIdentifier, storeOptions);
-    return !!current && current.refreshToken === readBefore.refreshToken && current.idToken === readBefore.idToken;
+    return (
+      !!current &&
+      current.refreshToken === readBefore.refreshToken &&
+      current.idToken === readBefore.idToken &&
+      current.internal?.sid === readBefore.internal?.sid &&
+      current.internal?.createdAt === readBefore.internal?.createdAt
+    );
   }
 
   /**
