@@ -323,6 +323,8 @@ await serverClient.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, st
 });
 ```
 
+The context of the hook also has `previousStateData`: a copy of the session as it was stored before `verify()`. It is set when `verify()` is a step-up of the session you already have (`origin: 'refresh'`, the default), so the hook can compare with the new state or keep a value the new state would lose. It is `undefined` when `origin` is `'login'`, because a login builds a new session. See [Updating the session after a refresh](./EXAMPLES.md#updating-the-session-after-a-refresh).
+
 ### Login or step-up: pass `origin`
 
 `verify()` completes two different things, and the `mfaToken` is sealed, so the SDK cannot tell which one it is. The code that caught the `mfa_required` error knows, so pass it as `origin`:

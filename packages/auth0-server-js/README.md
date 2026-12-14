@@ -249,6 +249,8 @@ fastify.get('/auth/callback', async (request, reply) => {
 });
 ```
 
+To change the session before it is saved, pass a `beforeSessionSaved` hook to `completeInteractiveLogin()`, to `getAccessToken()` or to any other method that saves a session. The hook receives the session and a context object. On a refresh (`getAccessToken()`, `requestSessionTransferToken()`, or an MFA step-up of the same session with `mfa.verify()`), the context also carries `previousStateData`: a copy of the session as it was stored before. It is `undefined` on every login, which builds a new session. See [Changing the session before it is saved](./EXAMPLES.md#changing-the-session-before-it-is-saved) and [Updating the session after a refresh](./EXAMPLES.md#updating-the-session-after-a-refresh).
+
 ### 5. Add logout to your application
 
 In order to log the user out of your application, as well as from Auth0, you can call the SDK's `logout()` method, and redirect the user to the returned URL.
