@@ -1,5 +1,27 @@
 # Change Log
 
+## [auth0-auth-js-v1.19.0](https://github.com/auth0/auth0-auth-js/tree/auth0-auth-js-v1.19.0) (2026-12-14)
+[Full Changelog](https://github.com/auth0/auth0-auth-js/compare/auth0-auth-js-v1.18.0...auth0-auth-js-v1.19.0)
+
+**Added**
+- feat(auth0-auth-js): add DPoP (RFC 9449) sender-constrained token support [\#277](https://github.com/auth0/auth0-auth-js/pull/277) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-auth-js): check max_age at the callback, validate token types and expose expiresIn [\#330](https://github.com/auth0/auth0-auth-js/pull/330) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-auth-js): accept an issuer URL as domain and add allowInsecureRequests [\#344](https://github.com/auth0/auth0-auth-js/pull/344) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-auth-js): add an optional httpTimeout client option [\#327](https://github.com/auth0/auth0-auth-js/pull/327) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-auth-js): surface mfa_token on chained MFA and the channel of an authenticator [\#276](https://github.com/auth0/auth0-auth-js/pull/276) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-auth-js): add optional state and expectedState to authorization-code flow [\#274](https://github.com/auth0/auth0-auth-js/pull/274) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-auth-js): add idTokenHint, logoutHint, state and strategy to buildLogoutUrl [\#323](https://github.com/auth0/auth0-auth-js/pull/323) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-api-js): OBO token-store seam and cache-aside path [\#290](https://github.com/auth0/auth0-auth-js/pull/290) ([tusharpandey13](https://github.com/tusharpandey13))
+- feat(auth0-api-js): organizationPolicy enforcement [\#291](https://github.com/auth0/auth0-auth-js/pull/291) ([tusharpandey13](https://github.com/tusharpandey13))
+
+**Fixed**
+- fix(auth0-auth-js): keep the reason of a failed token request in the error [\#390](https://github.com/auth0/auth0-auth-js/pull/390) ([Piyush-85](https://github.com/Piyush-85))
+- fix(auth0-auth-js): stop checking the ID token organization on the profile token exchange [\#376](https://github.com/auth0/auth0-auth-js/pull/376) ([Piyush-85](https://github.com/Piyush-85))
+- fix(auth0-auth-js): stop mTLS requests when discovery has no mTLS token endpoint alias [\#357](https://github.com/auth0/auth0-auth-js/pull/357) ([Piyush-85](https://github.com/Piyush-85))
+- fix(auth0-auth-js): return the verified iss from verifyLogoutToken [\#363](https://github.com/auth0/auth0-auth-js/pull/363) ([Piyush-85](https://github.com/Piyush-85))
+- fix(auth0-auth-js): leave null authorization parameters out of the authorize request [\#339](https://github.com/auth0/auth0-auth-js/pull/339) ([Piyush-85](https://github.com/Piyush-85))
+- fix(auth0-auth-js): use the password-realm grant when realm is provided [\#359](https://github.com/auth0/auth0-auth-js/pull/359) ([nandan-bhat](https://github.com/nandan-bhat))
+
 ## [v1.18.0](https://github.com/auth0/auth0-auth-js/tree/auth0-auth-js-v1.18.0) (2026-10-21)
 [Full Changelog](https://github.com/auth0/auth0-auth-js/compare/auth0-auth-js-v1.17.0...auth0-auth-js-v1.18.0)
 
