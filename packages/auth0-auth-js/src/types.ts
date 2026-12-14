@@ -240,10 +240,11 @@ export interface DiscoveryCacheOptions {
  * Parameters sent with the authorization request. A parameter set to `undefined` or `null` is not sent.
  * Set in the parameters of a call, it also removes the value set in the client's `authorizationParams`.
  *
- * The named properties below are declared as `string`, so in TypeScript use `undefined` to clear a value
- * (for example `{ audience: undefined }`). `null` is handled the same way at runtime, which matters for
- * JavaScript callers, but it does not type-check under `strictNullChecks` for `scope`, `audience`,
- * `redirect_uri` and `anon_transfer_token`.
+ * The named properties below are declared as optional `string`s, so in TypeScript an explicit `undefined`
+ * clears a value (for example `{ audience: undefined }`), unless `exactOptionalPropertyTypes` is on: then an
+ * explicit `undefined` does not type-check either, and clearing a value from TypeScript needs a type assertion.
+ * `null` is handled the same way at runtime, which matters for JavaScript callers, but it does not type-check
+ * under `strictNullChecks` for `scope`, `audience`, `redirect_uri` and `anon_transfer_token`.
  *
  * The exception is `scope`. Without one, the SDK sends its default, `openid profile email offline_access`, which
  * includes `offline_access`. Setting `scope` to `undefined` or `null` therefore does not leave it out, and in a call
@@ -577,8 +578,10 @@ export interface TokenByMagicLinkCodeOptions {
   /**
    * The expected `state` value, originally generated and persisted by the SDK when the
    * magic link was sent. It is validated against the `state` returned on the callback URL
-   * to bind the callback to the start request. Pass the persisted value whenever the callback carries
-   * `state`; the SDK rejects such a callback when this is omitted. Omit it only when the callback has no `state`.
+   * to bind the callback to the start request. Pass the `state` persisted when the magic link was sent, whenever
+   * that request had one, even if the callback arrives without a `state`. When this is omitted the SDK expects
+   * no `state`: a callback that carries one is rejected, and a callback with the `state` stripped is accepted.
+   * Omit it only for a link that was sent without a `state`.
    */
   expectedState?: string;
 }

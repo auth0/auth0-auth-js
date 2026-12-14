@@ -205,8 +205,10 @@ export class AnonymousSessionClient {
    * Behaviour:
    * 1. No `sessionToken` — requests a new anonymous session. The request sends
    *    `credentials: 'include'`. In a browser, Auth0 treats the request as a renewal of an
-   *    existing session only when the browser sends the `auth0_anon` cookie. A browser that
-   *    blocks third-party cookies does not send it, so Auth0 creates a fresh session.
+   *    existing session only when the browser sends the `auth0_anon` cookie. When the browser
+   *    omits the cookie, Auth0 creates a fresh session. That happens, for example, when the
+   *    request is cross-site and the browser blocks the cookie; an app and its Auth0 custom
+   *    domain that are same-site still send it, even with third-party cookies blocked.
    * 2. `sessionToken` provided — re-mints the access token for the existing session.
    * 3. If the session token has expired (`session_expired` or `invalid_session_token`)
    *    — throws an {@link AnonymousSessionError} so the calling SDK can recover using

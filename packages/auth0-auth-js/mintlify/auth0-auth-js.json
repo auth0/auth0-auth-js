@@ -1329,9 +1329,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts",
-							"line": 242,
+							"line": 244,
 							"character": 8,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts#L242"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts#L244"
 						}
 					],
 					"signatures": [
@@ -1369,7 +1369,7 @@
 									},
 									{
 										"kind": "text",
-										"text": " cookie. A browser that\n   blocks third-party cookies does not send it, so Auth0 creates a fresh session.\n2. "
+										"text": " cookie. When the browser\n   omits the cookie, Auth0 creates a fresh session. That happens, for example, when the\n   request is cross-site and the browser blocks the cookie; an app and its Auth0 custom\n   domain that are same-site still send it, even with third-party cookies blocked.\n2. "
 									},
 									{
 										"kind": "code",
@@ -1474,9 +1474,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts",
-									"line": 242,
+									"line": 244,
 									"character": 8,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts#L242"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts#L244"
 								}
 							],
 							"parameters": [
@@ -1561,9 +1561,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts",
-							"line": 302,
+							"line": 304,
 							"character": 8,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts#L302"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts#L304"
 						}
 					],
 					"signatures": [
@@ -1670,9 +1670,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts",
-									"line": 302,
+									"line": 304,
 									"character": 8,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts#L302"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts#L304"
 								}
 							],
 							"type": {
@@ -1702,9 +1702,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts",
-							"line": 352,
+							"line": 354,
 							"character": 8,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts#L352"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts#L354"
 						}
 					],
 					"signatures": [
@@ -1793,9 +1793,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts",
-									"line": 352,
+									"line": 354,
 									"character": 8,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts#L352"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/anonymous-session/anonymous-session-client.ts#L354"
 								}
 							],
 							"parameters": [
@@ -3441,9 +3441,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2535,
+							"line": 2551,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2535"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2551"
 						}
 					],
 					"signatures": [
@@ -3573,9 +3573,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 2535,
+									"line": 2551,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2535"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2551"
 								}
 							],
 							"parameters": [
@@ -3776,15 +3776,15 @@
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 1658,
+							"line": 1671,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1658"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1671"
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 1662,
+							"line": 1675,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1662"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1675"
 						}
 					],
 					"signatures": [
@@ -4728,7 +4728,7 @@
 								"summary": [
 									{
 										"kind": "text",
-										"text": "Exchanges a custom token for Auth0 tokens using RFC 8693 Token Exchange via Token Exchange Profile.\n\nThis overload is used when you DON'T provide a "
+										"text": "Exchanges an Auth0 token for an external provider's access token using Token Vault.\n\nThis overload is used when you DO provide a "
 									},
 									{
 										"kind": "code",
@@ -4736,15 +4736,7 @@
 									},
 									{
 										"kind": "text",
-										"text": " parameter.\nIt enables exchanging custom tokens (from MCP servers, legacy systems, or partner\nservices) for Auth0 tokens targeting a specific API audience. Requires a Token\nExchange Profile configured in Auth0.\n\nWhen "
-									},
-									{
-										"kind": "code",
-										"text": "`organization`"
-									},
-									{
-										"kind": "text",
-										"text": " is provided, it is sent with the exchange. The ID token is not checked against\nit: its organization claim can be absent or differ from the requested organization."
+										"text": " parameter.\nIt does not perform the custom token (profile) exchange described above."
 									}
 								],
 								"blockTags": [
@@ -4753,7 +4745,7 @@
 										"content": [
 											{
 												"kind": "text",
-												"text": "Promise resolving to TokenResponse with Auth0 tokens"
+												"text": "Promise resolving to TokenResponse with the external provider's access token"
 											}
 										]
 									},
@@ -4762,7 +4754,7 @@
 										"content": [
 											{
 												"kind": "text",
-												"text": "When the token exchange or non-organization option validation fails"
+												"text": "When exchange fails or validation errors occur"
 											}
 										]
 									},
@@ -4774,50 +4766,15 @@
 												"text": "When client authentication is not configured"
 											}
 										]
-									},
-									{
-										"tag": "@throws",
-										"content": [
-											{
-												"kind": "text",
-												"text": "When "
-											},
-											{
-												"kind": "code",
-												"text": "`organization`"
-											},
-											{
-												"kind": "text",
-												"text": " is blank"
-											}
-										]
-									},
-									{
-										"tag": "@example",
-										"content": [
-											{
-												"kind": "code",
-												"text": "```typescript\n// Exchange custom token (organization is optional)\nconst response = await authClient.exchangeToken({\n  subjectTokenType: 'urn:acme:mcp-token',\n  subjectToken: mcpServerToken,\n  audience: 'https://api.example.com',\n  organization: 'org_abc123', // Optional - Organization ID or name\n  scope: 'openid profile read:data'\n});\n// The resulting access token will include the organization ID in its payload\n```"
-											}
-										]
-									},
-									{
-										"tag": "@category",
-										"content": [
-											{
-												"kind": "text",
-												"text": "Token Exchange"
-											}
-										]
 									}
 								]
 							},
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 1658,
+									"line": 1671,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1658"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1671"
 								}
 							],
 							"parameters": [
@@ -4831,7 +4788,7 @@
 										"summary": [
 											{
 												"kind": "text",
-												"text": "Token Exchange Profile configuration (without "
+												"text": "Token Vault exchange configuration (with "
 											},
 											{
 												"kind": "code",
@@ -5010,21 +4967,21 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2436,
+							"line": 2452,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2436"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2452"
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2440,
+							"line": 2456,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2440"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2456"
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2444,
+							"line": 2460,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2444"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2460"
 						}
 					],
 					"signatures": [
@@ -5074,9 +5031,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 2436,
+									"line": 2452,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2436"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2452"
 								}
 							],
 							"parameters": [
@@ -5121,9 +5078,9 @@
 															"sources": [
 																{
 																	"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-																	"line": 2437,
+																	"line": 2453,
 																	"character": 49,
-																	"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2437"
+																	"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2453"
 																}
 															],
 															"type": {
@@ -5143,9 +5100,9 @@
 													"sources": [
 														{
 															"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-															"line": 2437,
+															"line": 2453,
 															"character": 47,
-															"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2437"
+															"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2453"
 														}
 													]
 												}
@@ -5257,9 +5214,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 2440,
+									"line": 2456,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2440"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2456"
 								}
 							],
 							"parameters": [
@@ -5347,21 +5304,21 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 1689,
+							"line": 1702,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1689"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1702"
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 1694,
+							"line": 1707,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1694"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1707"
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 1699,
+							"line": 1712,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1699"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1712"
 						}
 					],
 					"signatures": [
@@ -5428,9 +5385,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 1689,
+									"line": 1702,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1689"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1702"
 								}
 							],
 							"parameters": [
@@ -5499,9 +5456,9 @@
 															"sources": [
 																{
 																	"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-																	"line": 1691,
+																	"line": 1704,
 																	"character": 36,
-																	"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1691"
+																	"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1704"
 																}
 															],
 															"type": {
@@ -5521,9 +5478,9 @@
 													"sources": [
 														{
 															"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-															"line": 1691,
+															"line": 1704,
 															"character": 34,
-															"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1691"
+															"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1704"
 														}
 													]
 												}
@@ -5644,9 +5601,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 1694,
+									"line": 1707,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1694"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1707"
 								}
 							],
 							"parameters": [
@@ -5750,21 +5707,21 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 1825,
+							"line": 1840,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1825"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1840"
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 1830,
+							"line": 1845,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1830"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1845"
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 1835,
+							"line": 1850,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1835"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1850"
 						}
 					],
 					"signatures": [
@@ -5852,7 +5809,7 @@
 									},
 									{
 										"kind": "text",
-										"text": " (anti-forgery binding). Pass the\npersisted "
+										"text": " (anti-forgery binding). Pass the\n"
 									},
 									{
 										"kind": "code",
@@ -5860,7 +5817,7 @@
 									},
 									{
 										"kind": "text",
-										"text": " whenever the callback carries one: a callback that carries "
+										"text": " that was persisted when the magic link was sent, whenever that request had one, even if the\ncallback arrives without a "
 									},
 									{
 										"kind": "code",
@@ -5868,7 +5825,7 @@
 									},
 									{
 										"kind": "text",
-										"text": " is rejected when\n"
+										"text": ": omitting "
 									},
 									{
 										"kind": "code",
@@ -5876,7 +5833,23 @@
 									},
 									{
 										"kind": "text",
-										"text": " is omitted.\n\nThis is the token-layer primitive used by the session layer's "
+										"text": " makes the SDK expect no "
+									},
+									{
+										"kind": "code",
+										"text": "`state`"
+									},
+									{
+										"kind": "text",
+										"text": ", so a\ncallback that carries one is rejected and a callback with the "
+									},
+									{
+										"kind": "code",
+										"text": "`state`"
+									},
+									{
+										"kind": "text",
+										"text": " stripped is accepted.\n\nThis is the token-layer primitive used by the session layer's "
 									},
 									{
 										"kind": "code",
@@ -5939,9 +5912,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 1825,
+									"line": 1840,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1825"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1840"
 								}
 							],
 							"parameters": [
@@ -6011,7 +5984,7 @@
 											},
 											{
 												"kind": "text",
-												"text": " whenever the callback URL carries a "
+												"text": " with the "
 											},
 											{
 												"kind": "code",
@@ -6019,7 +5992,7 @@
 											},
 											{
 												"kind": "text",
-												"text": ". When it is omitted,\nthe callback must carry no "
+												"text": " persisted when the magic link was sent, whenever that\nrequest had one. Omit it only for a link that was sent without a "
 											},
 											{
 												"kind": "code",
@@ -6027,7 +6000,15 @@
 											},
 											{
 												"kind": "text",
-												"text": "; otherwise the exchange fails with a "
+												"text": ": the callback must then\ncarry no "
+											},
+											{
+												"kind": "code",
+												"text": "`state`"
+											},
+											{
+												"kind": "text",
+												"text": ", otherwise the exchange fails with a "
 											},
 											{
 												"kind": "code",
@@ -6035,7 +6016,7 @@
 											},
 											{
 												"kind": "text",
-												"text": "\nbefore the token request is sent."
+												"text": " before the token\nrequest is sent."
 											}
 										]
 									},
@@ -6066,9 +6047,9 @@
 															"sources": [
 																{
 																	"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-																	"line": 1827,
+																	"line": 1842,
 																	"character": 45,
-																	"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1827"
+																	"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1842"
 																}
 															],
 															"type": {
@@ -6088,9 +6069,9 @@
 													"sources": [
 														{
 															"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-															"line": 1827,
+															"line": 1842,
 															"character": 43,
-															"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1827"
+															"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1842"
 														}
 													]
 												}
@@ -6240,7 +6221,7 @@
 									},
 									{
 										"kind": "text",
-										"text": " (anti-forgery binding). Pass the\npersisted "
+										"text": " (anti-forgery binding). Pass the\n"
 									},
 									{
 										"kind": "code",
@@ -6248,7 +6229,7 @@
 									},
 									{
 										"kind": "text",
-										"text": " whenever the callback carries one: a callback that carries "
+										"text": " that was persisted when the magic link was sent, whenever that request had one, even if the\ncallback arrives without a "
 									},
 									{
 										"kind": "code",
@@ -6256,7 +6237,7 @@
 									},
 									{
 										"kind": "text",
-										"text": " is rejected when\n"
+										"text": ": omitting "
 									},
 									{
 										"kind": "code",
@@ -6264,7 +6245,23 @@
 									},
 									{
 										"kind": "text",
-										"text": " is omitted.\n\nThis is the token-layer primitive used by the session layer's "
+										"text": " makes the SDK expect no "
+									},
+									{
+										"kind": "code",
+										"text": "`state`"
+									},
+									{
+										"kind": "text",
+										"text": ", so a\ncallback that carries one is rejected and a callback with the "
+									},
+									{
+										"kind": "code",
+										"text": "`state`"
+									},
+									{
+										"kind": "text",
+										"text": " stripped is accepted.\n\nThis is the token-layer primitive used by the session layer's "
 									},
 									{
 										"kind": "code",
@@ -6327,9 +6324,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 1830,
+									"line": 1845,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1830"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1845"
 								}
 							],
 							"parameters": [
@@ -6401,7 +6398,7 @@
 											},
 											{
 												"kind": "text",
-												"text": " whenever the callback URL carries a "
+												"text": " with the "
 											},
 											{
 												"kind": "code",
@@ -6409,7 +6406,7 @@
 											},
 											{
 												"kind": "text",
-												"text": ". When it is omitted,\nthe callback must carry no "
+												"text": " persisted when the magic link was sent, whenever that\nrequest had one. Omit it only for a link that was sent without a "
 											},
 											{
 												"kind": "code",
@@ -6417,7 +6414,15 @@
 											},
 											{
 												"kind": "text",
-												"text": "; otherwise the exchange fails with a "
+												"text": ": the callback must then\ncarry no "
+											},
+											{
+												"kind": "code",
+												"text": "`state`"
+											},
+											{
+												"kind": "text",
+												"text": ", otherwise the exchange fails with a "
 											},
 											{
 												"kind": "code",
@@ -6425,7 +6430,7 @@
 											},
 											{
 												"kind": "text",
-												"text": "\nbefore the token request is sent."
+												"text": " before the token\nrequest is sent."
 											}
 										]
 									},
@@ -6499,21 +6504,21 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2120,
+							"line": 2135,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2120"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2135"
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2124,
+							"line": 2139,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2124"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2139"
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2128,
+							"line": 2143,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2128"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2143"
 						}
 					],
 					"signatures": [
@@ -6587,9 +6592,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 2120,
+									"line": 2135,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2120"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2135"
 								}
 							],
 							"parameters": [
@@ -6634,9 +6639,9 @@
 															"sources": [
 																{
 																	"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-																	"line": 2121,
+																	"line": 2136,
 																	"character": 40,
-																	"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2121"
+																	"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2136"
 																}
 															],
 															"type": {
@@ -6656,9 +6661,9 @@
 													"sources": [
 														{
 															"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-															"line": 2121,
+															"line": 2136,
 															"character": 38,
-															"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2121"
+															"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2136"
 														}
 													]
 												}
@@ -6794,9 +6799,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 2124,
+									"line": 2139,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2124"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2139"
 								}
 							],
 							"parameters": [
@@ -6884,21 +6889,21 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2268,
+							"line": 2284,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2268"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2284"
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2272,
+							"line": 2288,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2272"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2288"
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2276,
+							"line": 2292,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2276"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2292"
 						}
 					],
 					"signatures": [
@@ -6930,7 +6935,7 @@
 									},
 									{
 										"kind": "text",
-										"text": ", not through this method. Pass it the persisted\n"
+										"text": ", not through this method. Pass it the "
 									},
 									{
 										"kind": "code",
@@ -6938,7 +6943,7 @@
 									},
 									{
 										"kind": "text",
-										"text": "; "
+										"text": "\npersisted when the link was sent; "
 									},
 									{
 										"kind": "code",
@@ -6946,7 +6951,7 @@
 									},
 									{
 										"kind": "text",
-										"text": " does not apply, because a magic link carries no PKCE challenge.\n\nTenant prerequisites: a confidential application with the Passwordless OTP grant\nenabled and an Identifier-First authentication profile."
+										"text": " does not apply, because a magic link carries no\nPKCE challenge.\n\nTenant prerequisites: a confidential application with the Passwordless OTP grant\nenabled and an Identifier-First authentication profile."
 									}
 								],
 								"blockTags": [
@@ -7024,9 +7029,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 2268,
+									"line": 2284,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2268"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2284"
 								}
 							],
 							"parameters": [
@@ -7071,9 +7076,9 @@
 															"sources": [
 																{
 																	"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-																	"line": 2269,
+																	"line": 2285,
 																	"character": 49,
-																	"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2269"
+																	"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2285"
 																}
 															],
 															"type": {
@@ -7093,9 +7098,9 @@
 													"sources": [
 														{
 															"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-															"line": 2269,
+															"line": 2285,
 															"character": 47,
-															"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2269"
+															"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2285"
 														}
 													]
 												}
@@ -7181,7 +7186,7 @@
 									},
 									{
 										"kind": "text",
-										"text": ", not through this method. Pass it the persisted\n"
+										"text": ", not through this method. Pass it the "
 									},
 									{
 										"kind": "code",
@@ -7189,7 +7194,7 @@
 									},
 									{
 										"kind": "text",
-										"text": "; "
+										"text": "\npersisted when the link was sent; "
 									},
 									{
 										"kind": "code",
@@ -7197,7 +7202,7 @@
 									},
 									{
 										"kind": "text",
-										"text": " does not apply, because a magic link carries no PKCE challenge.\n\nTenant prerequisites: a confidential application with the Passwordless OTP grant\nenabled and an Identifier-First authentication profile."
+										"text": " does not apply, because a magic link carries no\nPKCE challenge.\n\nTenant prerequisites: a confidential application with the Passwordless OTP grant\nenabled and an Identifier-First authentication profile."
 									}
 								],
 								"blockTags": [
@@ -7275,9 +7280,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 2272,
+									"line": 2288,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2272"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2288"
 								}
 							],
 							"parameters": [
@@ -7357,21 +7362,21 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2321,
+							"line": 2337,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2321"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2337"
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2325,
+							"line": 2341,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2325"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2341"
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2329,
+							"line": 2345,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2329"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2345"
 						}
 					],
 					"signatures": [
@@ -7463,9 +7468,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 2321,
+									"line": 2337,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2321"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2337"
 								}
 							],
 							"parameters": [
@@ -7510,9 +7515,9 @@
 															"sources": [
 																{
 																	"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-																	"line": 2322,
+																	"line": 2338,
 																	"character": 47,
-																	"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2322"
+																	"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2338"
 																}
 															],
 															"type": {
@@ -7532,9 +7537,9 @@
 													"sources": [
 														{
 															"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-															"line": 2322,
+															"line": 2338,
 															"character": 45,
-															"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2322"
+															"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2338"
 														}
 													]
 												}
@@ -7680,9 +7685,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 2325,
+									"line": 2341,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2325"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2341"
 								}
 							],
 							"parameters": [
@@ -7762,21 +7767,21 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 1912,
+							"line": 1927,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1912"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1927"
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 1916,
+							"line": 1931,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1916"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1931"
 						},
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 1920,
+							"line": 1935,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1920"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1935"
 						}
 					],
 					"signatures": [
@@ -7826,9 +7831,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 1912,
+									"line": 1927,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1912"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1927"
 								}
 							],
 							"parameters": [
@@ -7873,9 +7878,9 @@
 															"sources": [
 																{
 																	"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-																	"line": 1913,
+																	"line": 1928,
 																	"character": 44,
-																	"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1913"
+																	"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1928"
 																}
 															],
 															"type": {
@@ -7895,9 +7900,9 @@
 													"sources": [
 														{
 															"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-															"line": 1913,
+															"line": 1928,
 															"character": 42,
-															"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1913"
+															"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1928"
 														}
 													]
 												}
@@ -8001,9 +8006,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 1916,
+									"line": 1931,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1916"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L1931"
 								}
 							],
 							"parameters": [
@@ -8528,9 +8533,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2082,
+							"line": 2097,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2082"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2097"
 						}
 					],
 					"signatures": [
@@ -8732,9 +8737,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 2082,
+									"line": 2097,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2082"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2097"
 								}
 							],
 							"parameters": [
@@ -9119,9 +9124,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2005,
+							"line": 2020,
 							"character": 15,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2005"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2020"
 						}
 					],
 					"signatures": [
@@ -9162,9 +9167,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 2005,
+									"line": 2020,
 									"character": 15,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2005"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2020"
 								}
 							],
 							"parameters": [
@@ -9240,9 +9245,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-							"line": 2595,
+							"line": 2611,
 							"character": 8,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2595"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2611"
 						}
 					],
 					"signatures": [
@@ -9372,9 +9377,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/auth-client.ts",
-									"line": 2595,
+									"line": 2611,
 									"character": 8,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2595"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/auth-client.ts#L2611"
 								}
 							],
 							"parameters": [
@@ -24915,9 +24920,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1047,
+							"line": 1050,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1047"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1050"
 						}
 					],
 					"signatures": [
@@ -24930,9 +24935,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/types.ts",
-									"line": 1047,
+									"line": 1050,
 									"character": 2,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1047"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1050"
 								}
 							],
 							"parameters": [
@@ -25057,9 +25062,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 984,
+							"line": 987,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L984"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L987"
 						}
 					],
 					"type": {
@@ -25107,9 +25112,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1045,
+							"line": 1048,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1045"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1048"
 						}
 					],
 					"type": {
@@ -25138,9 +25143,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1014,
+							"line": 1017,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1014"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1017"
 						}
 					],
 					"type": {
@@ -25172,9 +25177,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1010,
+							"line": 1013,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1010"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1013"
 						}
 					],
 					"type": {
@@ -25201,9 +25206,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 996,
+							"line": 999,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L996"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L999"
 						}
 					],
 					"type": {
@@ -25254,9 +25259,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1002,
+							"line": 1005,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1002"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1005"
 						}
 					],
 					"type": {
@@ -25283,9 +25288,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 988,
+							"line": 991,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L988"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L991"
 						}
 					],
 					"type": {
@@ -25334,9 +25339,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1027,
+							"line": 1030,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1027"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1030"
 						}
 					],
 					"type": {
@@ -25363,9 +25368,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1033,
+							"line": 1036,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1033"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1036"
 						}
 					],
 					"type": {
@@ -25392,9 +25397,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 992,
+							"line": 995,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L992"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L995"
 						}
 					],
 					"type": {
@@ -25421,9 +25426,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1006,
+							"line": 1009,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1006"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1009"
 						}
 					],
 					"type": {
@@ -25474,9 +25479,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1019,
+							"line": 1022,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1019"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1022"
 						}
 					],
 					"type": {
@@ -25495,9 +25500,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1075,
+							"line": 1078,
 							"character": 9,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1075"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1078"
 						}
 					],
 					"signatures": [
@@ -25529,9 +25534,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/types.ts",
-									"line": 1075,
+									"line": 1078,
 									"character": 9,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1075"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1078"
 								}
 							],
 							"parameters": [
@@ -25618,9 +25623,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 980,
+					"line": 983,
 					"character": 13,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L980"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L983"
 				}
 			]
 		},
@@ -26459,9 +26464,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 954,
+							"line": 957,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L954"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L957"
 						}
 					],
 					"type": {
@@ -26481,9 +26486,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 950,
+					"line": 953,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L950"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L953"
 				}
 			],
 			"indexSignatures": [
@@ -26496,9 +26501,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 955,
+							"line": 958,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L955"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L958"
 						}
 					],
 					"parameters": [
@@ -27186,9 +27191,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1141,
+							"line": 1144,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1141"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1144"
 						}
 					],
 					"type": {
@@ -27209,9 +27214,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1142,
+							"line": 1145,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1142"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1145"
 						}
 					],
 					"type": {
@@ -27237,9 +27242,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 1140,
+					"line": 1143,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1140"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1143"
 				}
 			],
 			"typeParameters": [
@@ -28768,9 +28773,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 937,
+							"line": 940,
 							"character": 11,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L937"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L940"
 						}
 					],
 					"type": {
@@ -28790,9 +28795,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 936,
+					"line": 939,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L936"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L939"
 				}
 			],
 			"indexSignatures": [
@@ -28807,9 +28812,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 938,
+							"line": 941,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L938"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L941"
 						}
 					],
 					"parameters": [
@@ -28866,7 +28871,7 @@
 					},
 					{
 						"kind": "text",
-						"text": ".\n\nThe named properties below are declared as "
+						"text": ".\n\nThe named properties below are declared as optional "
 					},
 					{
 						"kind": "code",
@@ -28874,7 +28879,7 @@
 					},
 					{
 						"kind": "text",
-						"text": ", so in TypeScript use "
+						"text": "s, so in TypeScript an explicit "
 					},
 					{
 						"kind": "code",
@@ -28882,7 +28887,7 @@
 					},
 					{
 						"kind": "text",
-						"text": " to clear a value\n(for example "
+						"text": "\nclears a value (for example "
 					},
 					{
 						"kind": "code",
@@ -28890,7 +28895,23 @@
 					},
 					{
 						"kind": "text",
-						"text": "). "
+						"text": "), unless "
+					},
+					{
+						"kind": "code",
+						"text": "`exactOptionalPropertyTypes`"
+					},
+					{
+						"kind": "text",
+						"text": " is on: then an\nexplicit "
+					},
+					{
+						"kind": "code",
+						"text": "`undefined`"
+					},
+					{
+						"kind": "text",
+						"text": " does not type-check either, and clearing a value from TypeScript needs a type assertion.\n"
 					},
 					{
 						"kind": "code",
@@ -28898,7 +28919,7 @@
 					},
 					{
 						"kind": "text",
-						"text": " is handled the same way at runtime, which matters for\nJavaScript callers, but it does not type-check under "
+						"text": " is handled the same way at runtime, which matters for JavaScript callers, but it does not type-check\nunder "
 					},
 					{
 						"kind": "code",
@@ -28922,7 +28943,7 @@
 					},
 					{
 						"kind": "text",
-						"text": ",\n"
+						"text": ", "
 					},
 					{
 						"kind": "code",
@@ -29042,9 +29063,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 275,
+							"line": 276,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L275"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L276"
 						}
 					],
 					"type": {
@@ -29071,9 +29092,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 260,
+							"line": 261,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L260"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L261"
 						}
 					],
 					"type": {
@@ -29111,9 +29132,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 265,
+							"line": 266,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L265"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L266"
 						}
 					],
 					"type": {
@@ -29140,9 +29161,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 256,
+							"line": 257,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L256"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L257"
 						}
 					],
 					"type": {
@@ -29165,9 +29186,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 252,
+					"line": 253,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L252"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L253"
 				}
 			],
 			"indexSignatures": [
@@ -29180,9 +29201,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 277,
+							"line": 278,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L277"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L278"
 						}
 					],
 					"parameters": [
@@ -29242,9 +29263,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1121,
+							"line": 1124,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1121"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1124"
 						}
 					],
 					"type": {
@@ -29276,9 +29297,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1125,
+							"line": 1128,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1125"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1128"
 						}
 					],
 					"type": {
@@ -29305,9 +29326,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1103,
+							"line": 1106,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1103"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1106"
 						}
 					],
 					"type": {
@@ -29332,9 +29353,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1107,
+							"line": 1110,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1107"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1110"
 						}
 					],
 					"type": {
@@ -29371,9 +29392,9 @@
 									"sources": [
 										{
 											"fileName": "packages/auth0-auth-js/src/types.ts",
-											"line": 1111,
+											"line": 1114,
 											"character": 4,
-											"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1111"
+											"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1114"
 										}
 									],
 									"type": {
@@ -29393,9 +29414,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/types.ts",
-									"line": 1107,
+									"line": 1110,
 									"character": 13,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1107"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1110"
 								}
 							]
 						}
@@ -29420,9 +29441,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1116,
+							"line": 1119,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1116"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1119"
 						}
 					],
 					"type": {
@@ -29446,9 +29467,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 1098,
+					"line": 1101,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1098"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1101"
 				}
 			]
 		},
@@ -29478,9 +29499,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 288,
+							"line": 289,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L288"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L289"
 						}
 					],
 					"type": {
@@ -29509,9 +29530,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 284,
+							"line": 285,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L284"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L285"
 						}
 					],
 					"type": {
@@ -29636,9 +29657,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 301,
+							"line": 302,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L301"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L302"
 						}
 					],
 					"type": {
@@ -29660,9 +29681,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 280,
+					"line": 281,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L280"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L281"
 				}
 			]
 		},
@@ -29701,9 +29722,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 310,
+							"line": 311,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L310"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L311"
 						}
 					],
 					"type": {
@@ -29733,9 +29754,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 314,
+							"line": 315,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L314"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L315"
 						}
 					],
 					"type": {
@@ -29756,9 +29777,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 304,
+					"line": 305,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L304"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L305"
 				}
 			]
 		},
@@ -29788,9 +29809,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 333,
+							"line": 334,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L333"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L334"
 						}
 					],
 					"type": {
@@ -29817,9 +29838,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 321,
+							"line": 322,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L321"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L322"
 						}
 					],
 					"type": {
@@ -29844,9 +29865,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 325,
+							"line": 326,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L325"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L326"
 						}
 					],
 					"type": {
@@ -29871,9 +29892,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 329,
+							"line": 330,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L329"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L330"
 						}
 					],
 					"type": {
@@ -29896,9 +29917,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 317,
+					"line": 318,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L317"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L318"
 				}
 			]
 		},
@@ -29926,9 +29947,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 346,
+							"line": 347,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L346"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L347"
 						}
 					],
 					"type": {
@@ -29964,9 +29985,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 342,
+							"line": 343,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L342"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L343"
 						}
 					],
 					"type": {
@@ -29992,9 +30013,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 336,
+					"line": 337,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L336"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L337"
 				}
 			]
 		},
@@ -30032,9 +30053,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 873,
+							"line": 876,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L873"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L876"
 						}
 					],
 					"type": {
@@ -30098,9 +30119,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 882,
+							"line": 885,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L882"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L885"
 						}
 					],
 					"type": {
@@ -30172,9 +30193,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 889,
+							"line": 892,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L889"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L892"
 						}
 					],
 					"type": {
@@ -30210,9 +30231,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 867,
+							"line": 870,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L867"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L870"
 						}
 					],
 					"type": {
@@ -30255,9 +30276,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 894,
+							"line": 897,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L894"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L897"
 						}
 					],
 					"type": {
@@ -30356,9 +30377,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 903,
+							"line": 906,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L903"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L906"
 						}
 					],
 					"type": {
@@ -30396,9 +30417,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 862,
+					"line": 865,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L862"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L865"
 				}
 			]
 		},
@@ -30428,9 +30449,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 361,
+							"line": 362,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L361"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L362"
 						}
 					],
 					"type": {
@@ -30457,9 +30478,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 353,
+							"line": 354,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L353"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L354"
 						}
 					],
 					"type": {
@@ -30484,9 +30505,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 357,
+							"line": 358,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L357"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L358"
 						}
 					],
 					"type": {
@@ -30508,9 +30529,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 349,
+					"line": 350,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L349"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L350"
 				}
 			]
 		},
@@ -30538,9 +30559,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 374,
+							"line": 375,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L374"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L375"
 						}
 					],
 					"type": {
@@ -30576,9 +30597,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 370,
+							"line": 371,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L370"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L371"
 						}
 					],
 					"type": {
@@ -30604,9 +30625,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 364,
+					"line": 365,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L364"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L365"
 				}
 			]
 		},
@@ -32843,9 +32864,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 723,
+							"line": 726,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L723"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L726"
 						}
 					],
 					"type": {
@@ -32926,9 +32947,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 738,
+							"line": 741,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L738"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L741"
 						}
 					],
 					"type": {
@@ -32966,9 +32987,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 682,
+							"line": 685,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L682"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L685"
 						}
 					],
 					"type": {
@@ -33006,9 +33027,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 762,
+							"line": 765,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L762"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L765"
 						}
 					],
 					"type": {
@@ -33073,9 +33094,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 710,
+							"line": 713,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L710"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L713"
 						}
 					],
 					"type": {
@@ -33133,9 +33154,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 701,
+							"line": 704,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L701"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L704"
 						}
 					],
 					"type": {
@@ -33182,9 +33203,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 691,
+							"line": 694,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L691"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L694"
 						}
 					],
 					"type": {
@@ -33209,9 +33230,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 674,
+							"line": 677,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L674"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L677"
 						}
 					],
 					"type": {
@@ -33266,9 +33287,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 669,
+							"line": 672,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L669"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L672"
 						}
 					],
 					"type": {
@@ -33296,9 +33317,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 650,
+					"line": 653,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L650"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L653"
 				}
 			]
 		},
@@ -33419,9 +33440,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1165,
+							"line": 1168,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1165"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1168"
 						}
 					],
 					"type": {
@@ -33441,9 +33462,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 1164,
+					"line": 1167,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1164"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1167"
 				}
 			]
 		},
@@ -33924,9 +33945,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1173,
+							"line": 1176,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1173"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1176"
 						}
 					],
 					"type": {
@@ -33969,9 +33990,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1182,
+							"line": 1185,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1182"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1185"
 						}
 					],
 					"type": {
@@ -33992,9 +34013,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 1171,
+					"line": 1174,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1171"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1174"
 				}
 			]
 		},
@@ -34339,9 +34360,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 971,
+							"line": 974,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L971"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L974"
 						}
 					],
 					"type": {
@@ -34398,9 +34419,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 965,
+					"line": 968,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L965"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L968"
 				}
 			],
 			"indexSignatures": [
@@ -34415,9 +34436,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 965,
+							"line": 968,
 							"character": 17,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L965"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L968"
 						}
 					],
 					"parameters": [
@@ -40578,9 +40599,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 857,
+							"line": 860,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L857"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L860"
 						}
 					],
 					"type": {
@@ -40607,9 +40628,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 859,
+							"line": 862,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L859"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L862"
 						}
 					],
 					"type": {
@@ -40639,9 +40660,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 855,
+					"line": 858,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L855"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L858"
 				}
 			]
 		},
@@ -41782,9 +41803,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 381,
+							"line": 382,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L381"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L382"
 						}
 					],
 					"type": {
@@ -41811,9 +41832,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 385,
+							"line": 386,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L385"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L386"
 						}
 					],
 					"type": {
@@ -41915,9 +41936,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 405,
+							"line": 406,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L405"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L406"
 						}
 					],
 					"type": {
@@ -41948,9 +41969,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 377,
+					"line": 378,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L377"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L378"
 				}
 			]
 		},
@@ -41978,9 +41999,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 533,
+							"line": 534,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L533"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L534"
 						}
 					],
 					"type": {
@@ -42073,9 +42094,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 567,
+							"line": 568,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L567"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L568"
 						}
 					],
 					"type": {
@@ -42224,9 +42245,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 558,
+							"line": 559,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L558"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L559"
 						}
 					],
 					"type": {
@@ -42297,9 +42318,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 542,
+							"line": 543,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L542"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L543"
 						}
 					],
 					"type": {
@@ -42322,9 +42343,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 529,
+					"line": 530,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L529"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L530"
 				}
 			]
 		},
@@ -42397,7 +42418,7 @@
 							},
 							{
 								"kind": "text",
-								"text": " returned on the callback URL\nto bind the callback to the start request. Pass the persisted value whenever the callback carries\n"
+								"text": " returned on the callback URL\nto bind the callback to the start request. Pass the "
 							},
 							{
 								"kind": "code",
@@ -42405,7 +42426,31 @@
 							},
 							{
 								"kind": "text",
-								"text": "; the SDK rejects such a callback when this is omitted. Omit it only when the callback has no "
+								"text": " persisted when the magic link was sent, whenever\nthat request had one, even if the callback arrives without a "
+							},
+							{
+								"kind": "code",
+								"text": "`state`"
+							},
+							{
+								"kind": "text",
+								"text": ". When this is omitted the SDK expects\nno "
+							},
+							{
+								"kind": "code",
+								"text": "`state`"
+							},
+							{
+								"kind": "text",
+								"text": ": a callback that carries one is rejected, and a callback with the "
+							},
+							{
+								"kind": "code",
+								"text": "`state`"
+							},
+							{
+								"kind": "text",
+								"text": " stripped is accepted.\nOmit it only for a link that was sent without a "
 							},
 							{
 								"kind": "code",
@@ -42420,9 +42465,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 583,
+							"line": 586,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L583"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L586"
 						}
 					],
 					"type": {
@@ -42442,9 +42487,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 576,
+					"line": 577,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L576"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L577"
 				}
 			]
 		},
@@ -42706,9 +42751,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 492,
+							"line": 493,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L492"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L493"
 						}
 					],
 					"type": {
@@ -42733,9 +42778,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 488,
+							"line": 489,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L488"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L489"
 						}
 					],
 					"type": {
@@ -42760,9 +42805,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 484,
+							"line": 485,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L484"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L485"
 						}
 					],
 					"type": {
@@ -42813,9 +42858,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 500,
+							"line": 501,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L500"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L501"
 						}
 					],
 					"type": {
@@ -42838,9 +42883,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 480,
+					"line": 481,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L480"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L481"
 				}
 			]
 		},
@@ -42878,9 +42923,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 518,
+							"line": 519,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L518"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L519"
 						}
 					],
 					"type": {
@@ -42905,9 +42950,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 514,
+							"line": 515,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L514"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L515"
 						}
 					],
 					"type": {
@@ -42940,9 +42985,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 510,
+							"line": 511,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L510"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L511"
 						}
 					],
 					"type": {
@@ -42993,9 +43038,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 526,
+							"line": 527,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L526"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L527"
 						}
 					],
 					"type": {
@@ -43018,9 +43063,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 506,
+					"line": 507,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L506"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L507"
 				}
 			]
 		},
@@ -43050,9 +43095,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 443,
+							"line": 444,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L443"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L444"
 						}
 					],
 					"type": {
@@ -43101,9 +43146,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 474,
+							"line": 475,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L474"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L475"
 						}
 					],
 					"type": {
@@ -43128,9 +43173,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 439,
+							"line": 440,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L439"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L440"
 						}
 					],
 					"type": {
@@ -43217,9 +43262,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 463,
+							"line": 464,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L463"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L464"
 						}
 					],
 					"type": {
@@ -43246,9 +43291,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 447,
+							"line": 448,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L447"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L448"
 						}
 					],
 					"type": {
@@ -43273,9 +43318,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 435,
+							"line": 436,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L435"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L436"
 						}
 					],
 					"type": {
@@ -43300,9 +43345,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 431,
+					"line": 432,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L431"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L432"
 				}
 			]
 		},
@@ -43343,9 +43388,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 420,
+							"line": 421,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L420"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L421"
 						}
 					],
 					"type": {
@@ -43370,9 +43415,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 412,
+							"line": 413,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L412"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L413"
 						}
 					],
 					"type": {
@@ -43410,9 +43455,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 428,
+							"line": 429,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L428"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L429"
 						}
 					],
 					"type": {
@@ -43434,9 +43479,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 408,
+					"line": 409,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L408"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L409"
 				}
 			]
 		},
@@ -43627,9 +43672,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 606,
+							"line": 609,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L606"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L609"
 						}
 					],
 					"type": {
@@ -43654,9 +43699,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 594,
+							"line": 597,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L594"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L597"
 						}
 					],
 					"type": {
@@ -43683,9 +43728,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 598,
+							"line": 601,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L598"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L601"
 						}
 					],
 					"type": {
@@ -43712,9 +43757,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 602,
+							"line": 605,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L602"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L605"
 						}
 					],
 					"type": {
@@ -43737,9 +43782,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 590,
+					"line": 593,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L590"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L593"
 				}
 			]
 		},
@@ -43850,9 +43895,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 806,
+							"line": 809,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L806"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L809"
 						}
 					],
 					"type": {
@@ -43879,9 +43924,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 852,
+							"line": 855,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L852"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L855"
 						}
 					],
 					"type": {
@@ -43955,9 +44000,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 837,
+							"line": 840,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L837"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L840"
 						}
 					],
 					"type": {
@@ -43984,9 +44029,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 828,
+							"line": 831,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L828"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L831"
 						}
 					],
 					"type": {
@@ -44024,9 +44069,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 844,
+							"line": 847,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L844"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L847"
 						}
 					],
 					"type": {
@@ -44051,9 +44096,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 811,
+							"line": 814,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L811"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L814"
 						}
 					],
 					"type": {
@@ -44107,9 +44152,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 822,
+							"line": 825,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L822"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L825"
 						}
 					],
 					"type": {
@@ -44144,9 +44189,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 799,
+					"line": 802,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L799"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L802"
 				}
 			]
 		},
@@ -44192,9 +44237,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1217,
+							"line": 1220,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1217"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1220"
 						}
 					],
 					"type": {
@@ -44217,9 +44262,9 @@
 									"sources": [
 										{
 											"fileName": "packages/auth0-auth-js/src/types.ts",
-											"line": 1223,
+											"line": 1226,
 											"character": 4,
-											"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1223"
+											"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1226"
 										}
 									],
 									"type": {
@@ -44230,69 +44275,6 @@
 								{
 									"id": 927,
 									"name": "formatted",
-									"variant": "declaration",
-									"kind": 1024,
-									"flags": {
-										"isOptional": true
-									},
-									"sources": [
-										{
-											"fileName": "packages/auth0-auth-js/src/types.ts",
-											"line": 1218,
-											"character": 4,
-											"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1218"
-										}
-									],
-									"type": {
-										"type": "intrinsic",
-										"name": "string"
-									}
-								},
-								{
-									"id": 929,
-									"name": "locality",
-									"variant": "declaration",
-									"kind": 1024,
-									"flags": {
-										"isOptional": true
-									},
-									"sources": [
-										{
-											"fileName": "packages/auth0-auth-js/src/types.ts",
-											"line": 1220,
-											"character": 4,
-											"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1220"
-										}
-									],
-									"type": {
-										"type": "intrinsic",
-										"name": "string"
-									}
-								},
-								{
-									"id": 931,
-									"name": "postal_code",
-									"variant": "declaration",
-									"kind": 1024,
-									"flags": {
-										"isOptional": true
-									},
-									"sources": [
-										{
-											"fileName": "packages/auth0-auth-js/src/types.ts",
-											"line": 1222,
-											"character": 4,
-											"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1222"
-										}
-									],
-									"type": {
-										"type": "intrinsic",
-										"name": "string"
-									}
-								},
-								{
-									"id": 930,
-									"name": "region",
 									"variant": "declaration",
 									"kind": 1024,
 									"flags": {
@@ -44312,6 +44294,69 @@
 									}
 								},
 								{
+									"id": 929,
+									"name": "locality",
+									"variant": "declaration",
+									"kind": 1024,
+									"flags": {
+										"isOptional": true
+									},
+									"sources": [
+										{
+											"fileName": "packages/auth0-auth-js/src/types.ts",
+											"line": 1223,
+											"character": 4,
+											"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1223"
+										}
+									],
+									"type": {
+										"type": "intrinsic",
+										"name": "string"
+									}
+								},
+								{
+									"id": 931,
+									"name": "postal_code",
+									"variant": "declaration",
+									"kind": 1024,
+									"flags": {
+										"isOptional": true
+									},
+									"sources": [
+										{
+											"fileName": "packages/auth0-auth-js/src/types.ts",
+											"line": 1225,
+											"character": 4,
+											"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1225"
+										}
+									],
+									"type": {
+										"type": "intrinsic",
+										"name": "string"
+									}
+								},
+								{
+									"id": 930,
+									"name": "region",
+									"variant": "declaration",
+									"kind": 1024,
+									"flags": {
+										"isOptional": true
+									},
+									"sources": [
+										{
+											"fileName": "packages/auth0-auth-js/src/types.ts",
+											"line": 1224,
+											"character": 4,
+											"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1224"
+										}
+									],
+									"type": {
+										"type": "intrinsic",
+										"name": "string"
+									}
+								},
+								{
 									"id": 928,
 									"name": "street_address",
 									"variant": "declaration",
@@ -44322,9 +44367,9 @@
 									"sources": [
 										{
 											"fileName": "packages/auth0-auth-js/src/types.ts",
-											"line": 1219,
+											"line": 1222,
 											"character": 4,
-											"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1219"
+											"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1222"
 										}
 									],
 									"type": {
@@ -44349,9 +44394,9 @@
 							"sources": [
 								{
 									"fileName": "packages/auth0-auth-js/src/types.ts",
-									"line": 1217,
+									"line": 1220,
 									"character": 12,
-									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1217"
+									"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1220"
 								}
 							]
 						}
@@ -44360,216 +44405,6 @@
 				{
 					"id": 920,
 					"name": "birthdate",
-					"variant": "declaration",
-					"kind": 1024,
-					"flags": {
-						"isOptional": true
-					},
-					"sources": [
-						{
-							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1212,
-							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1212"
-						}
-					],
-					"type": {
-						"type": "intrinsic",
-						"name": "string"
-					}
-				},
-				{
-					"id": 909,
-					"name": "email",
-					"variant": "declaration",
-					"kind": 1024,
-					"flags": {
-						"isOptional": true
-					},
-					"sources": [
-						{
-							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1201,
-							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1201"
-						}
-					],
-					"type": {
-						"type": "intrinsic",
-						"name": "string"
-					}
-				},
-				{
-					"id": 910,
-					"name": "email_verified",
-					"variant": "declaration",
-					"kind": 1024,
-					"flags": {
-						"isOptional": true
-					},
-					"sources": [
-						{
-							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1202,
-							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1202"
-						}
-					],
-					"type": {
-						"type": "intrinsic",
-						"name": "boolean"
-					}
-				},
-				{
-					"id": 913,
-					"name": "family_name",
-					"variant": "declaration",
-					"kind": 1024,
-					"flags": {
-						"isOptional": true
-					},
-					"sources": [
-						{
-							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1205,
-							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1205"
-						}
-					],
-					"type": {
-						"type": "intrinsic",
-						"name": "string"
-					}
-				},
-				{
-					"id": 919,
-					"name": "gender",
-					"variant": "declaration",
-					"kind": 1024,
-					"flags": {
-						"isOptional": true
-					},
-					"sources": [
-						{
-							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1211,
-							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1211"
-						}
-					],
-					"type": {
-						"type": "intrinsic",
-						"name": "string"
-					}
-				},
-				{
-					"id": 912,
-					"name": "given_name",
-					"variant": "declaration",
-					"kind": 1024,
-					"flags": {
-						"isOptional": true
-					},
-					"sources": [
-						{
-							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1204,
-							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1204"
-						}
-					],
-					"type": {
-						"type": "intrinsic",
-						"name": "string"
-					}
-				},
-				{
-					"id": 922,
-					"name": "locale",
-					"variant": "declaration",
-					"kind": 1024,
-					"flags": {
-						"isOptional": true
-					},
-					"sources": [
-						{
-							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1214,
-							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1214"
-						}
-					],
-					"type": {
-						"type": "intrinsic",
-						"name": "string"
-					}
-				},
-				{
-					"id": 914,
-					"name": "middle_name",
-					"variant": "declaration",
-					"kind": 1024,
-					"flags": {
-						"isOptional": true
-					},
-					"sources": [
-						{
-							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1206,
-							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1206"
-						}
-					],
-					"type": {
-						"type": "intrinsic",
-						"name": "string"
-					}
-				},
-				{
-					"id": 907,
-					"name": "name",
-					"variant": "declaration",
-					"kind": 1024,
-					"flags": {
-						"isOptional": true
-					},
-					"sources": [
-						{
-							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1199,
-							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1199"
-						}
-					],
-					"type": {
-						"type": "intrinsic",
-						"name": "string"
-					}
-				},
-				{
-					"id": 908,
-					"name": "nickname",
-					"variant": "declaration",
-					"kind": 1024,
-					"flags": {
-						"isOptional": true
-					},
-					"sources": [
-						{
-							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1200,
-							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1200"
-						}
-					],
-					"type": {
-						"type": "intrinsic",
-						"name": "string"
-					}
-				},
-				{
-					"id": 923,
-					"name": "phone_number",
 					"variant": "declaration",
 					"kind": 1024,
 					"flags": {
@@ -44589,8 +44424,8 @@
 					}
 				},
 				{
-					"id": 924,
-					"name": "phone_number_verified",
+					"id": 909,
+					"name": "email",
 					"variant": "declaration",
 					"kind": 1024,
 					"flags": {
@@ -44599,9 +44434,30 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1216,
+							"line": 1204,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1216"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1204"
+						}
+					],
+					"type": {
+						"type": "intrinsic",
+						"name": "string"
+					}
+				},
+				{
+					"id": 910,
+					"name": "email_verified",
+					"variant": "declaration",
+					"kind": 1024,
+					"flags": {
+						"isOptional": true
+					},
+					"sources": [
+						{
+							"fileName": "packages/auth0-auth-js/src/types.ts",
+							"line": 1205,
+							"character": 2,
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1205"
 						}
 					],
 					"type": {
@@ -44610,50 +44466,8 @@
 					}
 				},
 				{
-					"id": 917,
-					"name": "picture",
-					"variant": "declaration",
-					"kind": 1024,
-					"flags": {
-						"isOptional": true
-					},
-					"sources": [
-						{
-							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1209,
-							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1209"
-						}
-					],
-					"type": {
-						"type": "intrinsic",
-						"name": "string"
-					}
-				},
-				{
-					"id": 915,
-					"name": "preferred_username",
-					"variant": "declaration",
-					"kind": 1024,
-					"flags": {
-						"isOptional": true
-					},
-					"sources": [
-						{
-							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1207,
-							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1207"
-						}
-					],
-					"type": {
-						"type": "intrinsic",
-						"name": "string"
-					}
-				},
-				{
-					"id": 916,
-					"name": "profile",
+					"id": 913,
+					"name": "family_name",
 					"variant": "declaration",
 					"kind": 1024,
 					"flags": {
@@ -44673,17 +44487,19 @@
 					}
 				},
 				{
-					"id": 906,
-					"name": "sub",
+					"id": 919,
+					"name": "gender",
 					"variant": "declaration",
 					"kind": 1024,
-					"flags": {},
+					"flags": {
+						"isOptional": true
+					},
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1196,
+							"line": 1214,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1196"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1214"
 						}
 					],
 					"type": {
@@ -44692,8 +44508,92 @@
 					}
 				},
 				{
-					"id": 911,
-					"name": "updated_at",
+					"id": 912,
+					"name": "given_name",
+					"variant": "declaration",
+					"kind": 1024,
+					"flags": {
+						"isOptional": true
+					},
+					"sources": [
+						{
+							"fileName": "packages/auth0-auth-js/src/types.ts",
+							"line": 1207,
+							"character": 2,
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1207"
+						}
+					],
+					"type": {
+						"type": "intrinsic",
+						"name": "string"
+					}
+				},
+				{
+					"id": 922,
+					"name": "locale",
+					"variant": "declaration",
+					"kind": 1024,
+					"flags": {
+						"isOptional": true
+					},
+					"sources": [
+						{
+							"fileName": "packages/auth0-auth-js/src/types.ts",
+							"line": 1217,
+							"character": 2,
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1217"
+						}
+					],
+					"type": {
+						"type": "intrinsic",
+						"name": "string"
+					}
+				},
+				{
+					"id": 914,
+					"name": "middle_name",
+					"variant": "declaration",
+					"kind": 1024,
+					"flags": {
+						"isOptional": true
+					},
+					"sources": [
+						{
+							"fileName": "packages/auth0-auth-js/src/types.ts",
+							"line": 1209,
+							"character": 2,
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1209"
+						}
+					],
+					"type": {
+						"type": "intrinsic",
+						"name": "string"
+					}
+				},
+				{
+					"id": 907,
+					"name": "name",
+					"variant": "declaration",
+					"kind": 1024,
+					"flags": {
+						"isOptional": true
+					},
+					"sources": [
+						{
+							"fileName": "packages/auth0-auth-js/src/types.ts",
+							"line": 1202,
+							"character": 2,
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1202"
+						}
+					],
+					"type": {
+						"type": "intrinsic",
+						"name": "string"
+					}
+				},
+				{
+					"id": 908,
+					"name": "nickname",
 					"variant": "declaration",
 					"kind": 1024,
 					"flags": {
@@ -44709,12 +44609,75 @@
 					],
 					"type": {
 						"type": "intrinsic",
-						"name": "number"
+						"name": "string"
 					}
 				},
 				{
-					"id": 918,
-					"name": "website",
+					"id": 923,
+					"name": "phone_number",
+					"variant": "declaration",
+					"kind": 1024,
+					"flags": {
+						"isOptional": true
+					},
+					"sources": [
+						{
+							"fileName": "packages/auth0-auth-js/src/types.ts",
+							"line": 1218,
+							"character": 2,
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1218"
+						}
+					],
+					"type": {
+						"type": "intrinsic",
+						"name": "string"
+					}
+				},
+				{
+					"id": 924,
+					"name": "phone_number_verified",
+					"variant": "declaration",
+					"kind": 1024,
+					"flags": {
+						"isOptional": true
+					},
+					"sources": [
+						{
+							"fileName": "packages/auth0-auth-js/src/types.ts",
+							"line": 1219,
+							"character": 2,
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1219"
+						}
+					],
+					"type": {
+						"type": "intrinsic",
+						"name": "boolean"
+					}
+				},
+				{
+					"id": 917,
+					"name": "picture",
+					"variant": "declaration",
+					"kind": 1024,
+					"flags": {
+						"isOptional": true
+					},
+					"sources": [
+						{
+							"fileName": "packages/auth0-auth-js/src/types.ts",
+							"line": 1212,
+							"character": 2,
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1212"
+						}
+					],
+					"type": {
+						"type": "intrinsic",
+						"name": "string"
+					}
+				},
+				{
+					"id": 915,
+					"name": "preferred_username",
 					"variant": "declaration",
 					"kind": 1024,
 					"flags": {
@@ -44734,8 +44697,69 @@
 					}
 				},
 				{
-					"id": 921,
-					"name": "zoneinfo",
+					"id": 916,
+					"name": "profile",
+					"variant": "declaration",
+					"kind": 1024,
+					"flags": {
+						"isOptional": true
+					},
+					"sources": [
+						{
+							"fileName": "packages/auth0-auth-js/src/types.ts",
+							"line": 1211,
+							"character": 2,
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1211"
+						}
+					],
+					"type": {
+						"type": "intrinsic",
+						"name": "string"
+					}
+				},
+				{
+					"id": 906,
+					"name": "sub",
+					"variant": "declaration",
+					"kind": 1024,
+					"flags": {},
+					"sources": [
+						{
+							"fileName": "packages/auth0-auth-js/src/types.ts",
+							"line": 1199,
+							"character": 2,
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1199"
+						}
+					],
+					"type": {
+						"type": "intrinsic",
+						"name": "string"
+					}
+				},
+				{
+					"id": 911,
+					"name": "updated_at",
+					"variant": "declaration",
+					"kind": 1024,
+					"flags": {
+						"isOptional": true
+					},
+					"sources": [
+						{
+							"fileName": "packages/auth0-auth-js/src/types.ts",
+							"line": 1206,
+							"character": 2,
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1206"
+						}
+					],
+					"type": {
+						"type": "intrinsic",
+						"name": "number"
+					}
+				},
+				{
+					"id": 918,
+					"name": "website",
 					"variant": "declaration",
 					"kind": 1024,
 					"flags": {
@@ -44747,6 +44771,27 @@
 							"line": 1213,
 							"character": 2,
 							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1213"
+						}
+					],
+					"type": {
+						"type": "intrinsic",
+						"name": "string"
+					}
+				},
+				{
+					"id": 921,
+					"name": "zoneinfo",
+					"variant": "declaration",
+					"kind": 1024,
+					"flags": {
+						"isOptional": true
+					},
+					"sources": [
+						{
+							"fileName": "packages/auth0-auth-js/src/types.ts",
+							"line": 1216,
+							"character": 2,
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1216"
 						}
 					],
 					"type": {
@@ -44785,9 +44830,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 1194,
+					"line": 1197,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1194"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1197"
 				}
 			],
 			"indexSignatures": [
@@ -44800,9 +44845,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 1227,
+							"line": 1230,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1227"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L1230"
 						}
 					],
 					"parameters": [
@@ -44849,9 +44894,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 910,
+							"line": 913,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L910"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L913"
 						}
 					],
 					"type": {
@@ -44871,9 +44916,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 906,
+					"line": 909,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L906"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L909"
 				}
 			]
 		},
@@ -44903,9 +44948,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 933,
+							"line": 936,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L933"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L936"
 						}
 					],
 					"type": {
@@ -44970,9 +45015,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 921,
+							"line": 924,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L921"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L924"
 						}
 					],
 					"type": {
@@ -45037,9 +45082,9 @@
 					"sources": [
 						{
 							"fileName": "packages/auth0-auth-js/src/types.ts",
-							"line": 929,
+							"line": 932,
 							"character": 2,
-							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L929"
+							"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L932"
 						}
 					],
 					"type": {
@@ -45061,9 +45106,9 @@
 			"sources": [
 				{
 					"fileName": "packages/auth0-auth-js/src/types.ts",
-					"line": 913,
+					"line": 916,
 					"character": 17,
-					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L913"
+					"url": "https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/types.ts#L916"
 				}
 			]
 		},
