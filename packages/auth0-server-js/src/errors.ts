@@ -3,15 +3,23 @@
  * Transfer Token (STT) flow. These are specific to Custom Token Exchange Impersonation
  * via Session Transfer:
  *
- * - `actor_unavailable` — raised client-side, before any network call, when a Session
- *   Transfer Token is requested but no actor could be resolved (no explicit actor and
- *   no usable session ID token).
+ * - `actor_unavailable` — raised client-side when a Session Transfer Token is requested
+ *   but no actor could be resolved. This happens before any network call when there is
+ *   no explicit actor and no usable session ID token (no logged-in agent, a session for a
+ *   different domain in resolver mode, or an expired ID token with no refresh token). It
+ *   also happens after the refresh of an expired session ID token fails or returns no ID
+ *   token; when that refresh fails at the token endpoint, `cause` carries the server's
+ *   error and `statusCode` / `headers` are set, as with `getAccessToken`.
+ * - `unexpected_issued_token_type` — raised client-side when the exchange succeeds but
+ *   the response's `issued_token_type` is missing or is not the session transfer token
+ *   type, so the token is not returned.
  * - `setactor_required` — the server rejected the exchange because the Action did not
  *   call `setActor` (an actor is mandatory for a Session Transfer Token).
  * - `session_transfer_disabled` — the server rejected the exchange because the tenant
  *   feature flag is off.
  *
- * Only `actor_unavailable` is raised by the SDK itself. `setactor_required` and
+ * Only `actor_unavailable` and `unexpected_issued_token_type` are raised by the SDK
+ * itself. `setactor_required` and
  * `session_transfer_disabled` are surfaced from the raw server response via the
  * error's `cause.error` / `cause.error_description`; they are defined here as named
  * constants for documentation and for the day the platform returns a machine-readable
@@ -23,6 +31,7 @@ export const TokenExchangeErrorCode = {
   ACTOR_UNAVAILABLE: 'actor_unavailable',
   SETACTOR_REQUIRED: 'setactor_required',
   SESSION_TRANSFER_DISABLED: 'session_transfer_disabled',
+  UNEXPECTED_ISSUED_TOKEN_TYPE: 'unexpected_issued_token_type',
 } as const;
 
 /** @category Errors */

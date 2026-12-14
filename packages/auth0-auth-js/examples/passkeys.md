@@ -393,9 +393,16 @@ try {
     console.error(error.isRetryable);           // true if session is still alive and user can retry
     console.error(error.verificationRequired);  // identifiers still needing a valid OTP code
     console.error(error.authSession);           // auth session to use when retrying
+    console.error(error.statusCode);            // e.g. 429; set also for a plain-text 429 or a 5xx from a gateway
+    console.error(error.reason);                // 'discovery' | 'mtls_endpoint_aliases_missing' | 'claim_mismatch' | 'network', else undefined
   }
 }
 ```
+
+`reason` is set when the failure is not an error reply from Auth0, so you can branch on it instead of the message text; for
+`'claim_mismatch'`, `error.claim` is `'iss'` or `'aud'`. See [Failures that are not an error reply from Auth0](./http-requests-and-responses.md#failures-that-are-not-an-error-reply-from-auth0).
+When Auth0 answers with a 5xx, or a 4xx that is not JSON, and the body is an Auth0 JSON error, `error.cause.error` holds its code.
+
 > [!NOTE]
 > When MFA is enabled, `getTokenByPasskey()` can fail with an `mfa_required` response — the passkey is verified, but the user must still complete a second factor. The thrown `PasskeyGetTokenError` carries `cause.mfa_token` and `cause.mfa_requirements` so you can continue with the MFA APIs. Use the `isMfaRequiredError` type guard to detect and narrow it:
 >

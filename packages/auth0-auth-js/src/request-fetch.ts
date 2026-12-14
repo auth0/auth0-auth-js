@@ -1,5 +1,6 @@
 import { createTelemetryFetch, type TelemetryConfig } from './telemetry.js';
 import type { RequestOptions } from './types.js';
+import { tagTokenFailure } from './errors.js';
 
 /**
  * Combines a caller-supplied {@link AbortSignal} with a signal the SDK's
@@ -62,6 +63,65 @@ export function combineSignals(
 }
 
 /**
+ * The largest timer runtimes honour: above this they set a 1 ms timer instead of the one asked for, or throw.
+ * A larger `httpTimeout` is capped to it. That is about 24.8 days, so it still means "no practical limit".
+ *
+ * @internal Not exported from package index.
+ */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * The message for an invalid `httpTimeout`.
+ *
+ * @internal Not exported from package index.
+ */
+export const HTTP_TIMEOUT_MESSAGE = 'httpTimeout must be a positive integer (milliseconds)';
+
+/**
+ * Whether `value` is a usable `httpTimeout`: a positive integer number of milliseconds.
+ * `AbortSignal.timeout` throws on a fraction. `0` is rejected too: openid-client treats a falsy timeout as
+ * "no timeout", while `AbortSignal.timeout(0)` aborts at once. Does not throw, so each consumer can raise its
+ * own error type.
+ *
+ * @category Utilities
+ */
+export function isValidHttpTimeout(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1;
+}
+
+/**
+ * Wraps a `fetch` so every request is also aborted after `timeoutMs`. If the request already carries a
+ * signal (for example one installed by openid-client or jose, or passed by the caller), the request aborts
+ * when either fires. Works on runtimes without `AbortSignal.any`, but there the limit ends once the response
+ * headers arrive, so it does not cover reading the body.
+ *
+ * Each request gets its own limit; the time is not shared across a retry.
+ *
+ * @param baseFetch The fetch to wrap.
+ * @param timeoutMs Time limit per request, in milliseconds. A positive integer.
+ * @throws {TypeError} If `timeoutMs` is not valid (see {@link isValidHttpTimeout}).
+ * @example
+ * const fetchWithLimit = createTimeoutFetch(fetch, 10_000);
+ *
+ * @category Utilities
+ */
+export function createTimeoutFetch(baseFetch: typeof fetch, timeoutMs: number): typeof fetch {
+  if (!isValidHttpTimeout(timeoutMs)) {
+    throw new TypeError(HTTP_TIMEOUT_MESSAGE);
+  }
+  return async (input: RequestInfo | URL, init?: RequestInit) => {
+    // A Request input carries its own signal; any `init.signal`, even `null`, takes precedence, as in fetch.
+    const callerSignal = init?.signal === undefined && input instanceof Request ? input.signal : init?.signal;
+    const combined = combineSignals(AbortSignal.timeout(Math.min(timeoutMs, MAX_TIMER_MS)), callerSignal);
+    try {
+      return await baseFetch(input, { ...init, signal: combined.signal });
+    } finally {
+      combined.cleanup?.();
+    }
+  };
+}
+
+/**
  * Fetch function composed with response-capture capability.
  * Allows the most recent HTTP {@link Response} to be retrieved after the call
  * for inclusion in an {@link ApiResponse} envelope.
@@ -96,6 +156,9 @@ export function createCapturingFetch(baseFetch: typeof fetch): CapturingFetch {
     input: RequestInfo | URL,
     init?: RequestInit
   ): Promise<Response> => {
+    // Cleared before each request, so a request that fails without a response (a retry after `use_dpop_nonce`, for
+    // one) never leaves the response of an earlier attempt to be read as its own.
+    capturedResponse = undefined;
     const response = await baseFetch(input, init);
     // clone() gives caller a fresh body; openid-client consumes the original.
     capturedResponse = response.clone();
@@ -105,6 +168,24 @@ export function createCapturingFetch(baseFetch: typeof fetch): CapturingFetch {
   const capturingFetch = wrappedFetch as CapturingFetch;
   capturingFetch.getCapturedResponse = () => capturedResponse;
   return capturingFetch;
+}
+
+/**
+ * Marks an error thrown by the transport (the `fetch` that sends the request) as a `network` failure
+ * (see `TokenFailureReason`). Only what the transport throws is marked, so an error raised while the SDK
+ * builds a request, or reads a key, is not taken for a network failure just because it is a `TypeError`.
+ *
+ * @internal
+ */
+export function tagNetworkFailures(transport: typeof fetch): typeof fetch {
+  return async (input: RequestInfo | URL, init?: RequestInit) => {
+    try {
+      return await transport(input, init);
+    } catch (e) {
+      tagTokenFailure(e, 'network');
+      throw e;
+    }
+  };
 }
 
 /**
@@ -136,7 +217,7 @@ export function composeRequestFetch(
   // When a per-request fetch is supplied it replaces the base transport but is
   // re-wrapped with telemetry so the Auth0-Client header is still sent. (If mTLS
   // is in use, a per-request fetch must itself be mTLS-capable.)
-  const base = perRequestFetch ? createTelemetryFetch(perRequestFetch, telemetryConfig) : baseFetch;
+  const base = perRequestFetch ? createTelemetryFetch(tagNetworkFailures(perRequestFetch), telemetryConfig) : baseFetch;
 
   if (!signal && !headers) {
     return base;

@@ -1,5 +1,5 @@
 import { extractHttpMetadata } from '../errors.js';
-import type { MfaRequirements } from '../errors.js';
+import type { MfaRequirements, TokenFailureDetails, TokenFailureReason } from '../errors.js';
 
 /**
  * Interface to represent a Passkey API error response.
@@ -157,9 +157,23 @@ export class PasskeyGetTokenError extends PasskeyError {
    */
   public readonly authSession?: string;
 
-  constructor(message: string, cause?: PasskeyGetTokenApiErrorResponse) {
+  /**
+   * Why the exchange failed when the failure is not an error reply from Auth0: `discovery`,
+   * `mtls_endpoint_aliases_missing`, `claim_mismatch` (see `claim`) or `network`. Absent otherwise.
+   * Branch on this instead of matching the message text.
+   */
+  public readonly reason?: TokenFailureReason;
+
+  /**
+   * The ID token claim (`iss` or `aud`) that did not match, when `reason` is `claim_mismatch`.
+   */
+  public readonly claim?: string;
+
+  constructor(message: string, cause?: PasskeyGetTokenApiErrorResponse, details?: TokenFailureDetails) {
     super('passkey_get_token_error', message, cause);
     this.name = 'PasskeyGetTokenError';
+    this.reason = details?.reason;
+    this.claim = details?.claim;
 
     // The base constructor intentionally drops `mfa_token` / `mfa_requirements`
     // (the challenge errors must not expose them). This error is the only one
