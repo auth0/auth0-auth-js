@@ -75,11 +75,12 @@ export interface AuthenticatorResponse {
   /** Optional friendly name */
   name?: string;
   /**
-   * Raw `oob_channels` value from the response, passed through as-is when present.
+   * Raw `oob_channels` value from the response, passed through as-is when present. The server can send an
+   * array or a single channel string, so check with `Array.isArray` before treating it as an array.
    *
    * @deprecated Use {@link AuthenticatorResponse.oobChannel} instead.
    */
-  oobChannels?: OobChannel[];
+  oobChannels?: OobChannel[] | OobChannel;
   /**
    * The single delivery channel of an OOB authenticator (for example `'auth0'` for a Guardian push
    * authenticator). Filled from `oob_channel`, or, when that is absent, from the first of `oob_channels`.
@@ -298,7 +299,7 @@ export interface AuthenticatorApiResponse {
   authenticator_type: AuthenticatorType;
   active: boolean;
   name?: string;
-  oob_channels?: OobChannel[];
+  oob_channels?: OobChannel[] | OobChannel;
   oob_channel?: OobChannel;
   type?: string;
   phone_number?: string;
