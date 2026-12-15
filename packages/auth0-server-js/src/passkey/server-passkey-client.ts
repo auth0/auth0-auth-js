@@ -479,7 +479,7 @@ export class ServerPasskeyClient<TStoreOptions = unknown> {
     // agent is saved there, so there is no session to write here.
     const poppy = await this.#options.completePoppyLogin?.(
       tokenEndpointResponse,
-      { audience: audienceLabel(audience), domain },
+      { audience: audienceLabel(audience), domain, requestedScope: scope },
       storeOptions
     );
 

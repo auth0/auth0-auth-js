@@ -1,3 +1,4 @@
+import { TokenForConnectionError } from '@auth0/auth0-auth-js';
 import { base64url } from 'jose';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
@@ -36,6 +37,8 @@ const CHALLENGE = base64url.encode('login-challenge-bytes');
 
 // The ID token that the fake Auth0 answers with. A test sets it for each login.
 let idToken: string | undefined;
+// The `grant_type` of every request to the token endpoint, so that a test sees which exchanges reached Auth0.
+let tokenGrants: string[] = [];
 
 const server = setupServer(
   http.get(`https://${POPPY_DOMAIN}/.well-known/openid-configuration`, () =>
@@ -59,16 +62,18 @@ const server = setupServer(
     })
   ),
   // Every grant gets the same answer: the access token and the refresh token of a login, and the ID token of the test.
-  http.post(`https://${POPPY_DOMAIN}/oauth/token`, () =>
-    HttpResponse.json({
+  http.post(`https://${POPPY_DOMAIN}/oauth/token`, async ({ request }) => {
+    tokenGrants.push(new URLSearchParams(await request.text()).get('grant_type') ?? '');
+
+    return HttpResponse.json({
       ...(idToken !== undefined && { id_token: idToken }),
       access_token: 'at_login',
       token_type: 'Bearer',
       expires_in: 3600,
       scope: 'openid profile',
       refresh_token: 'rt_login',
-    })
-  )
+    });
+  })
 );
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
@@ -76,6 +81,7 @@ afterAll(() => server.close());
 
 beforeEach(() => {
   idToken = undefined;
+  tokenGrants = [];
   // Only the clock is fake. The time has a fraction of a second, as the real time has.
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-11-10T10:00:00.400Z'));
@@ -153,6 +159,33 @@ async function joinSignedIn(app: App): Promise<void> {
   await app.client.completeInteractiveLogin(CALLBACK, app.browser);
 }
 
+// The browser joins as a signed-in agent, and its session then holds more than the join: a token set for a second audience
+// and a connection token. A person's login of the same user replaces the user, the `sid` and the token set of the
+// audience of the login whether or not the agent session is built on, but these two stay only when it is.
+const OTHER_AUDIENCE = 'https://zepto.example/api';
+
+async function joinSignedInWithMore(app: App): Promise<StateData> {
+  await joinSignedIn(app);
+  const joined = (await stateOf(app))!;
+  const at = now();
+  const agentSession: StateData = {
+    ...joined,
+    tokenSets: [
+      ...joined.tokenSets,
+      { audience: OTHER_AUDIENCE, accessToken: 'at_agent_api', scope: 'orders:read', expiresAt: at + 3600 },
+    ],
+    connectionTokenSets: [
+      { connection: 'google-oauth2', accessToken: 'ct_agent', scope: 'calendar.read', expiresAt: at + 3600 },
+    ],
+  };
+  await app.stateStore.set(STATE_ID, agentSession, false, app.browser);
+  // The premise: the stored session is the agent's, of the Session of the join, and it holds both.
+  expect((await app.client.getUser(app.browser))?.act?.poppy_sid).toBe(SESSION_ID);
+  expect((await stateOf(app))?.tokenSets.map((set) => set.audience)).toEqual(['default', OTHER_AUDIENCE]);
+
+  return agentSession;
+}
+
 // What a customer's own login leaves in the state store. It has a ceiling that ends later than the one of a login.
 function ownLogin(): StateData {
   const at = now();
@@ -191,11 +224,17 @@ interface Method {
   name: string;
   /** Logs the browser in with the method. The fake Auth0 answers with the current `idToken`. */
   run: (app: App) => Promise<unknown>;
+  /** The scope that the method asks for, when it asks for one. Auth0 grants less, so the session keeps it as the key. */
+  requestedScope?: string;
 }
+
+// The scope of the client, which a login asks for when the call sets none.
+const DEFAULT_SCOPE = 'openid profile email offline_access';
 
 const METHODS: Method[] = [
   {
     name: 'loginBackchannel',
+    requestedScope: DEFAULT_SCOPE,
     run: (app) => app.client.loginBackchannel({ loginHint: { sub: ANA }, bindingMessage: 'Sign in' }, app.browser),
   },
   {
@@ -206,6 +245,7 @@ const METHODS: Method[] = [
   },
   {
     name: 'passkey.complete',
+    requestedScope: DEFAULT_SCOPE,
     run: async (app) => {
       await app.client.passkey.startLogin(undefined, app.browser);
       await app.client.passkey.complete({ credential }, app.browser);
@@ -213,11 +253,18 @@ const METHODS: Method[] = [
   },
   {
     name: 'completePasswordless',
+    requestedScope: DEFAULT_SCOPE,
     run: (app) =>
       app.client.completePasswordless(
         { connection: 'email', email: 'ana@zepto.example', verificationCode: '123456' },
         app.browser
       ),
+  },
+  {
+    name: 'completePasswordlessDbConnection',
+    requestedScope: DEFAULT_SCOPE,
+    run: (app) =>
+      app.client.completePasswordlessDbConnection({ authSession: 'auth_session_1', otp: '123456' }, app.browser),
   },
   {
     name: 'completePasswordlessMagicLink',
@@ -231,6 +278,7 @@ const METHODS: Method[] = [
   },
   {
     name: 'loginWithCustomTokenExchange',
+    requestedScope: DEFAULT_SCOPE,
     run: (app) =>
       app.client.loginWithCustomTokenExchange(
         { subjectToken: 'external_token', subjectTokenType: 'urn:acme:legacy-token' },
@@ -270,14 +318,18 @@ describe.each(METHODS)('$name', (method) => {
       expect(JSON.stringify(state?.user)).not.toContain('poppy_');
       expect(await app.client.poppy.getContext(app.browser)).toStrictEqual(HUMAN);
       expect(state?.refreshToken).toBe('rt_login');
-      // One token set, the one of this login: none of the agent's join stays.
-      expect(state?.tokenSets).toHaveLength(1);
-      expect(state?.tokenSets[0]).toMatchObject({
-        audience: 'default',
-        accessToken: 'at_login',
-        scope: 'openid profile',
-        expiresAt: at + 3600,
-      });
+      // One token set, the one of this login: none of the agent's join stays. It is keyed on the scope that the method
+      // asked for, if it asked for one, because Auth0 granted less.
+      expect(state?.tokenSets).toStrictEqual([
+        {
+          audience: 'default',
+          accessToken: 'at_login',
+          scope: 'openid profile',
+          expiresAt: at + 3600,
+          tokenType: 'bearer',
+          ...(method.requestedScope && { requestedScope: method.requestedScope }),
+        },
+      ]);
       expect(state?.internal.createdAt).toBe(at);
       // The deadline of this login, and never the one of the agent session (3600 seconds after the join).
       expect(state?.sessionExpiresAt).toBe(at + 5000);
@@ -287,6 +339,19 @@ describe.each(METHODS)('$name', (method) => {
         expect(app.sessions.sessions.size).toBe(1);
         expect([...app.sessions.sessions.keys()]).not.toEqual(agentSessionIds);
       }
+    });
+
+    test('over an agent session, keeps none of its other token sets or connection tokens', async () => {
+      const app = createApp({ stateful });
+      await joinSignedInWithMore(app);
+      later(600);
+
+      await loginWith(app, method, now() + 5000);
+
+      const state = await stateOf(app);
+      expect(state?.user).not.toHaveProperty('act');
+      expect(state?.tokenSets.map((set) => set.accessToken)).toEqual(['at_login']);
+      expect(state).not.toHaveProperty('connectionTokenSets');
     });
 
     test('over the own login of a person, builds on it as any login does', async () => {
@@ -322,6 +387,19 @@ describe.each(METHODS)('$name', (method) => {
     });
   });
 
+  // The control of the test above: without the guard the login builds on the agent session, and both stay.
+  test('without the poppy option, a login over an agent session keeps its other tokens', async () => {
+    const app = createApp({ poppy: false });
+    const agentSession = await joinSignedInWithMore(app);
+    later(600);
+
+    await loginWith(app, method, now() + 5000);
+
+    const state = await stateOf(app);
+    expect(state?.tokenSets.map((set) => set.accessToken)).toEqual(['at_login', 'at_agent_api']);
+    expect(state?.connectionTokenSets).toStrictEqual(agentSession.connectionTokenSets);
+  });
+
   test('without the poppy option, a login over a stored session that holds an agent in act is a normal login', async () => {
     const app = createApp({ poppy: false });
     await joinSignedIn(app);
@@ -339,5 +417,51 @@ describe.each(METHODS)('$name', (method) => {
     expect(state?.internal.createdAt).toBe(at);
     expect(state?.internal.createdAt).not.toBe(first);
     expect(state?.refreshToken).toBe('rt_login');
+  });
+});
+
+// With the `poppy` option, an agent session holds only the tokens of its join, until its deadline. The exchange of its
+// access token for a connection token is refused: it would bring in tokens of another service, past what the join gave.
+describe('getAccessTokenForConnection with the access token as the subject', () => {
+  const ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token';
+  const exchange = (app: App) =>
+    app.client.getAccessTokenForConnection(
+      { connection: 'google-oauth2', subjectTokenType: ACCESS_TOKEN_TYPE },
+      app.browser
+    );
+
+  test('is refused for an agent session, and nothing is asked of Auth0 or written', async () => {
+    const app = createApp();
+    await joinSignedIn(app);
+    const before = await stateOf(app);
+    tokenGrants = [];
+
+    await expect(exchange(app)).rejects.toThrow(TokenForConnectionError);
+
+    expect(tokenGrants).toEqual([]);
+    expect(await stateOf(app)).toStrictEqual(before);
+    expect(before).not.toHaveProperty('connectionTokenSets');
+  });
+
+  test('works for an agent session without the poppy option, as before', async () => {
+    const app = createApp({ poppy: false });
+    await joinSignedIn(app);
+    tokenGrants = [];
+
+    await expect(exchange(app)).resolves.toMatchObject({ connection: 'google-oauth2', accessToken: 'at_login' });
+
+    expect(tokenGrants).toHaveLength(1);
+    expect((await stateOf(app))?.connectionTokenSets).toHaveLength(1);
+  });
+
+  test("works for a person's session with the poppy option, as before", async () => {
+    const app = createApp();
+    // A session with no connection token: the one of `ownLogin()` would be returned from the cache.
+    await app.stateStore.set(STATE_ID, { ...ownLogin(), connectionTokenSets: undefined }, false, app.browser);
+
+    await expect(exchange(app)).resolves.toMatchObject({ connection: 'google-oauth2', accessToken: 'at_login' });
+
+    expect(tokenGrants).toHaveLength(1);
+    expect((await stateOf(app))?.connectionTokenSets).toHaveLength(1);
   });
 });

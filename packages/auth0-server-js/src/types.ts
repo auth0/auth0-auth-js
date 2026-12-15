@@ -759,6 +759,9 @@ export interface CompleteInteractiveLoginOptions<TAppState = unknown> {
    *
    * Not called in Enterprise Connect mode (no session is saved), or when the login is rejected
    * with `SessionExpiredError` for a born-expired session.
+   *
+   * With the `poppy` option, not called for an agent's join either: a guest, or a signed-in agent, is saved by the Poppy
+   * guard and not by the login, so the hook cannot reject it or change its session. It runs for a person's login only.
    */
   beforeSessionSaved?: (
     stateData: StateData,
@@ -789,6 +792,9 @@ export interface CompleteLoginOptions {
    *
    * Not called when the login is rejected before the session is built, for example with
    * `SessionExpiredError` for a born-expired session.
+   *
+   * With the `poppy` option, not called for a signed-in agent either: its session is saved by the Poppy guard and not by
+   * the login, so the hook cannot reject it or change its session. It runs for a person's login only.
    */
   beforeSessionSaved?: (stateData: StateData, context: BeforeSessionSavedContext) => StateData | Promise<StateData>;
 }

@@ -43,7 +43,7 @@ export interface ServerPasskeyClientOptions<TStoreOptions = unknown> {
    */
   completePoppyLogin?: (
     response: TokenResponse,
-    input: { audience: string; domain: string },
+    input: { audience: string; domain: string; requestedScope?: string },
     storeOptions?: TStoreOptions
   ) => Promise<unknown>;
 }

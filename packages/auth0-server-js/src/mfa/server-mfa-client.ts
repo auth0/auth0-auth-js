@@ -159,20 +159,25 @@ export class ServerMfaClient<TStoreOptions = unknown> {
 
     // With the `poppy` option, the guard runs before anything is written. A login that it refuses throws, and a signed-in
     // agent is saved there, so there is no session to write here.
-    const poppy = await this.#options.completePoppyLogin?.(tokenResponse, { audience, domain }, storeOptions);
+    // Keyed on the scope the call that raised `mfa_required` asked for, as `getAccessToken()` computes it: merged with
+    // the configured scope, or alone with `mergeScopes: false`, so the key never claims a scope the token lacks. A
+    // signed-in agent session saved by the guard is keyed on it too.
+    const requestedScope = options.scope
+      ? options.mergeScopes === false
+        ? options.scope
+        : mergeScopes(this.#options.defaultScope, options.scope)
+      : undefined;
+    const poppy = await this.#options.completePoppyLogin?.(
+      tokenResponse,
+      { audience, domain, requestedScope },
+      storeOptions
+    );
 
     if (!poppy) {
       const builtStateData = updateStateData(audience, existingStateData, tokenResponse, {
         domain,
         login: options.origin === 'login',
-        // Keyed on the scope the call that raised `mfa_required` asked for, as `getAccessToken()` computes it:
-        // merged with the configured scope, or alone with `mergeScopes: false`, so the key never claims a scope the
-        // token lacks.
-        requestedScope: options.scope
-          ? options.mergeScopes === false
-            ? options.scope
-            : mergeScopes(this.#options.defaultScope, options.scope)
-          : undefined,
+        requestedScope,
         // A step-up refresh keeps the grant of the refresh token it was raised for, so the audience recorded for it
         // stays. A login records its own audience. Without `origin`, the step-up is only assumed, so the record is not
         // carried over: it is never a guess.
