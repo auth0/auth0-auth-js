@@ -395,7 +395,48 @@ const tokens = await authClient.passwordless.getTokenByPasswordlessDbConnection(
 
 Phone OTP is also supported via `challengeWithPhoneNumber`. See the [Passwordless OTP on Database Connections](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/passwordless.md#passwordless-otp-on-database-connections) examples for detailed error handling, MFA integration, and tenant prerequisites.
 
-### 11. More Examples
+### 11. Embedded Authorize
+
+Embedded Authorize lets your application show its own sign-in screens while Auth0 decides which steps the user takes (`POST /e/authorize`). There is no redirect to Universal Login. You start a flow, show the step Auth0 asks for, send the user's input, and exchange the final authorization code for tokens:
+
+```ts
+import { AuthClient, EMBEDDED_CAPABILITIES } from '@auth0/auth0-auth-js';
+
+const authClient = new AuthClient({
+  domain: '<AUTH0_DOMAIN>',
+  clientId: '<AUTH0_CLIENT_ID>',
+  clientSecret: '<AUTH0_CLIENT_SECRET>', // a confidential client is required
+});
+
+// 1. Start. Keep `codeVerifier` and the latest `authSession` on your server.
+let step = await authClient.embedded.authorize({
+  connection: 'Username-Password-Authentication',
+  capabilities: EMBEDDED_CAPABILITIES, // the actions your screens can show
+  scope: 'openid profile email',
+});
+const { codeVerifier } = step;
+
+// 2. Show `step.next`, then send what the user typed. Each call returns the next step.
+let result = await authClient.embedded.identify({
+  authSession: step.authSession,
+  identifier: 'user@example.com',
+  type: 'email',
+});
+// ...challengeEmail(), verifyOtp(), verifyPassword(), verifyPasskey(), and so on, following `result.next`
+
+// 3. When the flow is finished, Auth0 returns a code. Exchange it right away.
+if (result.status === 'code') {
+  const tokens = await authClient.embedded.getTokenByCode({ code: result.code, codeVerifier });
+}
+```
+
+> `authClient.embedded` is stateless: you keep the latest `authSession` (it changes with every step) and the `codeVerifier`. Both are credentials, so keep them on the server and never log them. The application must be a **first-party, confidential** application with Embedded Authorize turned on, on a tenant where the feature is enabled.
+>
+> Use `authClient.embedded.getTokenByCode()` to finish this flow. `authClient.getTokenByCode()` finishes a redirect login and needs a `redirect_uri`.
+
+See the [Embedded Authorize examples](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/embedded.md) for every step, the reasons and errors, and the security notes.
+
+### 12. More Examples
 
 A full overview of examples can be found in [EXAMPLES.md](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/EXAMPLES.md).
 
