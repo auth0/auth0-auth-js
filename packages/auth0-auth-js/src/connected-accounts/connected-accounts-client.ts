@@ -181,7 +181,7 @@ export class ConnectedAccountsClient {
     return {
       connectUrl,
       authSession: auth_session,
-      // Not every response is trusted to carry it: it is only given when it is a number.
+      // `expires_in` is not guaranteed to be there, or to be a number: `expiresIn` is then left out.
       expiresIn: typeof expires_in === 'number' && Number.isFinite(expires_in) ? expires_in : undefined,
       state,
       codeVerifier,
