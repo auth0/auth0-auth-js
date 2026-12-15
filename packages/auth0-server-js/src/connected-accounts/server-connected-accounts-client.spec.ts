@@ -161,6 +161,22 @@ describe('connectedAccounts.start', () => {
     expect(transactions.get('__a0_tx')).toBe(loginTransaction);
   });
 
+  test.each([
+    ['sends none', undefined],
+    ['sends 0', 0],
+    ['sends a lifetime longer than the longest', 24 * 3600],
+  ])('keeps the flow for at most an hour when Auth0 %s', async (_, expiresIn) => {
+    spyToken();
+    vi.spyOn(ConnectedAccountsClient.prototype, 'connect').mockResolvedValue({ ...connectResult, expiresIn });
+    const { serverClient, transactions } = setup();
+
+    await serverClient.connectedAccounts.start({ connection: 'google-oauth2' });
+
+    const expiresAt = transactions.get('__a0_connect_tx')!.expiresAt as number;
+    expect(expiresAt).toBeGreaterThanOrEqual(now() + 3599);
+    expect(expiresAt).toBeLessThanOrEqual(now() + 3601);
+  });
+
   test('uses the redirectUri of the call over the one of the client', async () => {
     spyToken();
     const connectSpy = spyConnect();
