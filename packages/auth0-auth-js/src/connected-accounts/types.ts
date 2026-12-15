@@ -113,8 +113,8 @@ export interface CompleteConnectAccountOptions {
 /**
  * A connected account.
  *
- * Only `id` and `connection` are always present: the My Account API does not guarantee the other fields. `list()` checks
- * that every account has them. `complete()` returns the account as Auth0 sent it, without that check.
+ * Only `id` and `connection` are required by the type. `list()` checks that every account has them. `complete()` maps the
+ * response without that check, so they can be `undefined` there. The other fields are optional.
  *
  * @category Connected Accounts
  */
@@ -128,7 +128,7 @@ export interface ConnectedAccount {
    */
   connection: string;
   /**
-   * The access type. Always `'offline'` for an account that was just connected.
+   * The access type, `'offline'` as far as nextjs-auth0 documents it.
    */
   accessType?: string;
   /**
