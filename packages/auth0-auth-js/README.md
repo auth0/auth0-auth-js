@@ -397,24 +397,24 @@ Phone OTP is also supported via `challengeWithPhoneNumber`. See the [Passwordles
 
 ### 11. Connected Accounts
 
-The SDK can connect an account of an external identity provider to the user, list the connected accounts and delete one, using the [My Account API](https://auth0.com/docs/manage-users/my-account-api). Every call takes an access token issued for the My Account API: ask for it with `audience: authClient.connectedAccounts.audience` and the scope of the call (`create:me:connected_accounts` for `connect()` and `complete()`, `read:` for `list()`, `delete:` for `delete()`). Connecting is a redirect-based flow of two separate requests: `connect()` returns the URL to send the user to, and `complete()` finishes it on your callback.
+The SDK can connect an account of an external identity provider to the user, list the connected accounts and delete one, using the [My Account API](https://auth0.com/docs/manage-users/my-account-api). Every call takes an access token issued for the My Account API: ask for it with `audience: authClient.connectedAccounts.audience` and the scope of the call (`create:me:connected_accounts` for `connect()` and `complete()`, `read:me:connected_accounts` for `list()`, `delete:me:connected_accounts` for `delete()`). Connecting is a redirect-based flow of two separate requests: `connect()` returns the URL to send the user to, and `complete()` finishes it on your callback.
 
 ```ts
 // Request 1: start. `accessToken` is a My Account API token with the `create:me:connected_accounts` scope.
 const { connectUrl, authSession, codeVerifier, state } = await authClient.connectedAccounts.connect({
   accessToken,
   connection: 'google-oauth2',
-  redirectUri: 'https://app.example.com/callback',
+  redirectUri: 'https://app.example.com/accounts/connect/callback',
 });
-// Keep authSession, codeVerifier and state on your server, then redirect the user to connectUrl.
+// Keep authSession, codeVerifier and state in the user's server-side session, then redirect the user to connectUrl.
 
-// Request 2: the callback. Check that its `state` is one you kept, then complete.
+// Request 2: the callback. Look up what you kept for the callback's `state` in the logged-in user's session.
 // `complete()` does not check the `state` for you.
 const account = await authClient.connectedAccounts.complete({
   accessToken,
   authSession,
   connectCode: '<connect_code from the callback URL>',
-  redirectUri: 'https://app.example.com/callback',
+  redirectUri: 'https://app.example.com/accounts/connect/callback',
   codeVerifier,
 });
 
@@ -422,7 +422,7 @@ const account = await authClient.connectedAccounts.complete({
 const accounts = await authClient.connectedAccounts.list({ accessToken });
 
 // Delete one (needs a token with the `delete:me:connected_accounts` scope).
-await authClient.connectedAccounts.delete({ accessToken, id: account.id });
+await authClient.connectedAccounts.delete({ accessToken, id: '<id of an account from list()>' });
 ```
 
 For the prerequisites, how to get the token, the callback, DPoP-bound tokens and error handling, see the [Connected Accounts examples](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/connected-accounts.md).
