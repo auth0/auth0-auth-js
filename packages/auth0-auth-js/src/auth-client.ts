@@ -416,8 +416,8 @@ export class AuthClient {
    */
   public mfa: MfaClient;
   /**
-   * Sub-client for the connected accounts of the Auth0 My Account API: connect an account, complete the connection
-   * and delete a connected account.
+   * Sub-client for the connected accounts of the Auth0 My Account API: connect an account, complete the connection,
+   * list the connected accounts and delete one.
    *
    * @category Connected Accounts
    */

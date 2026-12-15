@@ -14,7 +14,8 @@ export interface ConnectedAccountsApiErrorResponse {
   /**
    * The error of the failure. For a response with a `WWW-Authenticate` challenge, the `error` of the challenge, for
    * example `invalid_token`, `insufficient_scope` or `use_dpop_nonce`. For a request that could not be made or did not
-   * get a response, the name of the error that was thrown, for example `AbortError` or `TypeError`.
+   * get a response, the name of the error that was thrown, for example `ClientError` (an aborted request) or
+   * `TypeError` (a network failure).
    */
   error?: string;
   /**

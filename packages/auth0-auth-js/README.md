@@ -397,17 +397,19 @@ Phone OTP is also supported via `challengeWithPhoneNumber`. See the [Passwordles
 
 ### 11. Connected Accounts
 
-The SDK can connect an account of an external identity provider to the user, list the connected accounts and delete one, using the [My Account API](https://auth0.com/docs/manage-users/my-account-api). Connecting is a redirect-based flow: `connect()` returns the URL to send the user to, and `complete()` finishes it on your callback. Both take an access token for `authClient.connectedAccounts.audience` with the `create:me:connected_accounts` scope.
+The SDK can connect an account of an external identity provider to the user, list the connected accounts and delete one, using the [My Account API](https://auth0.com/docs/manage-users/my-account-api). Every call takes an access token issued for the My Account API: ask for it with `audience: authClient.connectedAccounts.audience` and the scope of the call (`create:me:connected_accounts` for `connect()` and `complete()`, `read:` for `list()`, `delete:` for `delete()`). Connecting is a redirect-based flow of two separate requests: `connect()` returns the URL to send the user to, and `complete()` finishes it on your callback.
 
 ```ts
+// Request 1: start. `accessToken` is a My Account API token with the `create:me:connected_accounts` scope.
 const { connectUrl, authSession, codeVerifier, state } = await authClient.connectedAccounts.connect({
   accessToken,
   connection: 'google-oauth2',
   redirectUri: 'https://app.example.com/callback',
 });
-// Keep authSession, codeVerifier and state, then redirect the user to connectUrl.
+// Keep authSession, codeVerifier and state on your server, then redirect the user to connectUrl.
 
-// On the callback:
+// Request 2: the callback. Check that its `state` is one you kept, then complete.
+// `complete()` does not check the `state` for you.
 const account = await authClient.connectedAccounts.complete({
   accessToken,
   authSession,
@@ -416,14 +418,14 @@ const account = await authClient.connectedAccounts.complete({
   codeVerifier,
 });
 
-// List the connected accounts (needs the `read:me:connected_accounts` scope).
+// List the connected accounts (needs a token with the `read:me:connected_accounts` scope).
 const accounts = await authClient.connectedAccounts.list({ accessToken });
 
-// Delete one (needs the `delete:me:connected_accounts` scope).
+// Delete one (needs a token with the `delete:me:connected_accounts` scope).
 await authClient.connectedAccounts.delete({ accessToken, id: account.id });
 ```
 
-For DPoP-bound tokens, scopes and error handling, see the [Connected Accounts examples](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/connected-accounts.md).
+For the prerequisites, how to get the token, the callback, DPoP-bound tokens and error handling, see the [Connected Accounts examples](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/connected-accounts.md).
 
 ### 12. More Examples
 

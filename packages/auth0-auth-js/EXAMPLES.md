@@ -77,6 +77,7 @@ Examples are split by feature. Each file below is self-contained.
 
 ## [Connected Accounts](./examples/connected-accounts.md)
 
+- [Prerequisites](./examples/connected-accounts.md#prerequisites)
 - [Getting an Access Token for the My Account API](./examples/connected-accounts.md#getting-an-access-token-for-the-my-account-api)
 - [Connecting an Account](./examples/connected-accounts.md#connecting-an-account)
 - [Completing the Connection](./examples/connected-accounts.md#completing-the-connection)

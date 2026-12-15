@@ -29,8 +29,8 @@ import type { RequestOptions } from '../types.js';
 const MY_ACCOUNT_PATH = '/me/v1/connected-accounts';
 
 /**
- * Sub-client for the Auth0 My Account API's connected accounts: connect an account, complete the connection and
- * delete a connected account.
+ * Sub-client for the Auth0 My Account API's connected accounts: connect an account, complete the connection, list the
+ * connected accounts and delete one.
  *
  * Each call takes an access token for the My Account API (see {@link ConnectedAccountsClient.audience}). Pass a
  * `dpopKeyPair` in the {@link RequestOptions} when that token is DPoP-bound: the request then carries a DPoP proof
@@ -125,8 +125,8 @@ export class ConnectedAccountsClient {
   /**
    * Starts connecting an account of a user to a connection.
    *
-   * Generates the PKCE code verifier (`S256`) and the `state`, unless they are supplied, and returns them with the
-   * URL to redirect the user to. Keep the `authSession` and the `codeVerifier` until the callback, then call
+   * Always generates the PKCE code verifier (its challenge is `S256`) and the `state`, and returns them with the URL to
+   * redirect the user to. Keep the `authSession` and the `codeVerifier` until the callback, then call
    * {@link ConnectedAccountsClient.complete}.
    *
    * @param options Options to connect the account.
