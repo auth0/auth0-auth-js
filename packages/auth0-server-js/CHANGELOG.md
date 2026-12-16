@@ -4,7 +4,13 @@
 [Full Changelog](https://github.com/auth0/auth0-auth-js/compare/auth0-server-js-v1.18.0...auth0-server-js-v1.19.0-beta.0)
 
 **Added**
-- chore: merge main into beta [\#424](https://github.com/auth0/auth0-auth-js/pull/424) ([Piyush-85](https://github.com/Piyush-85))
+- feat(auth0-server-js): keep personal agent protocol (POPPY) support on top of 1.18.0. This beta includes everything in 1.18.0, and POPPY's guard now covers every login path in it, including `completePasswordlessDbConnection` [\#424](https://github.com/auth0/auth0-auth-js/pull/424) ([Piyush-85](https://github.com/Piyush-85))
+
+**Changed**
+- chore(auth0-server-js): merge main (1.18.0) into beta [\#424](https://github.com/auth0/auth0-auth-js/pull/424) ([Piyush-85](https://github.com/Piyush-85))
+
+**Fixed**
+- fix(auth0-server-js): a signed-in agent session cannot exchange its access token for a connection token (`getAccessTokenForConnection` now throws `TokenForConnectionError`) [\#424](https://github.com/auth0/auth0-auth-js/pull/424) ([Piyush-85](https://github.com/Piyush-85))
 
 ## [auth0-server-js-v1.18.0](https://github.com/auth0/auth0-auth-js/tree/auth0-server-js-v1.18.0) (2026-12-14)
 [Full Changelog](https://github.com/auth0/auth0-auth-js/compare/auth0-server-js-v1.17.0...auth0-server-js-v1.18.0)
