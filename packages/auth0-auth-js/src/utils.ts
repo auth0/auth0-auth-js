@@ -31,7 +31,8 @@ export function filterSensitiveHeaders(source: Headers): Headers {
  * not a stale captured response from a previous poll.
  *
  * Falls back to the `captured` response argument when the error carries no `.response`
- * (e.g. a network-layer rejection before any HTTP exchange).
+ * (e.g. a network-layer rejection before any HTTP exchange), and then to a `Response` held in
+ * the error's `cause` (openid-client keeps it there when the error body is not a JSON error).
  *
  * Safe to call inside a catch block: all header operations are guarded by
  * `filterSensitiveHeaders`, which never throws.
@@ -44,7 +45,10 @@ export function attachHttpMetadata(
   captured?: Response
 ): void {
   const errObj = typeof e === 'object' && e !== null ? (e as Record<string, unknown>) : undefined;
-  const res: Response | undefined = (errObj?.response as Response | undefined) ?? captured;
+  // openid-client puts the raw `Response` in `cause` when the error body is not a JSON error
+  // (a 5xx, or a 4xx with another content type), so read it from there as a last resort.
+  const causeResponse = errObj?.cause instanceof Response ? errObj.cause : undefined;
+  const res: Response | undefined = (errObj?.response as Response | undefined) ?? captured ?? causeResponse;
   const status: number | undefined =
     typeof errObj?.status === 'number' ? (errObj.status as number) : res?.status;
   if (typeof status === 'number') err.statusCode = status;
@@ -54,12 +58,12 @@ export function attachHttpMetadata(
 }
 
 /**
- * Helper function that removes properties from an object when the value is undefined.
- * @returns The object, without the properties whose values are undefined.
+ * Helper function that removes properties from an object when the value is undefined or null.
+ * @returns The object, without the properties whose values are undefined or null.
  */
-export function stripUndefinedProperties<T extends object>(value: T): Partial<T> {
+export function stripNullishProperties<T extends object>(value: T): Partial<T> {
   return Object.entries(value)
-    .filter(([, value]) => typeof value !== 'undefined')
+    .filter(([, value]) => value !== undefined && value !== null)
     .reduce((acc, curr) => ({ ...acc, [curr[0]]: curr[1] }), {});
 }
 
@@ -84,9 +88,8 @@ export function assertValidOrganization(organization: string): void {
  * - any other value is matched case-insensitively against `org_name`.
  *
  * Validation only applies when an ID token was returned. If no ID token is present
- * (`claims` is undefined) there is nothing to validate and the function is a no-op —
- * for example, token-exchange flows that return only an access token. When an ID token
- * is present, a missing or mismatched organization claim throws.
+ * (`claims` is undefined) there is nothing to validate and the function is a no-op.
+ * When an ID token is present, a missing or mismatched organization claim throws.
  *
  * Assumes `organization` has already passed {@link assertValidOrganization}.
  *

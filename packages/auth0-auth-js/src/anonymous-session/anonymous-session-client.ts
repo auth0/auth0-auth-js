@@ -9,6 +9,11 @@ import type {
   GetAnonymousAccessTokenOptions,
 } from './types.js';
 
+/**
+ * Upper bound (seconds) for `expires_in` in an anonymous token response: 30 days, the maximum
+ * access token lifetime Auth0 allows for an API.
+ */
+const MAX_EXPIRES_IN = 2592000;
 
 /**
  * Parses an Auth0 token API response into an {@link AnonymousTokens} object.
@@ -21,6 +26,12 @@ function parseTokenResponse(apiResponse: AnonymousTokenApiResponse): AnonymousTo
   const expiresIn = apiResponse.expires_in;
   if (typeof expiresIn !== 'number' || !Number.isFinite(expiresIn)) {
     throw new AnonymousSessionError('server_error', 'expires_in missing or invalid in anonymous token response');
+  }
+  // A zero or negative lifetime would hand out a token that is already expired (and make every
+  // cached read renew it); an oversized one (e.g. milliseconds sent as seconds) would keep serving
+  // the token long after the JWT itself has expired.
+  if (expiresIn <= 0 || expiresIn > MAX_EXPIRES_IN) {
+    throw new AnonymousSessionError('server_error', `expires_in out of bounds in anonymous token response: ${expiresIn}`);
   }
   return {
     accessToken: apiResponse.access_token,
@@ -36,13 +47,16 @@ function parseTokenResponse(apiResponse: AnonymousTokenApiResponse): AnonymousTo
 
 /**
  * Reads and parses an error response body, falling back to a generic error shape
- * if the body cannot be parsed as JSON.
+ * if the body cannot be parsed as JSON or is not a JSON object (for example `null`).
  */
 async function parseErrorResponse(response: Response): Promise<AnonymousSessionApiErrorResponse> {
   const fallback = `Request failed with status ${response.status}`;
   let parsed: Record<string, unknown> = {};
   try {
-    parsed = (await response.json()) as Record<string, unknown>;
+    const body: unknown = await response.json();
+    if (typeof body === 'object' && body !== null) {
+      parsed = body as Record<string, unknown>;
+    }
   } catch {
     // ignore
   }
@@ -91,8 +105,8 @@ async function parseErrorResponse(response: Response): Promise<AnonymousSessionA
  * @category Sub-clients
  */
 export class AnonymousSessionClient {
-  readonly #domain: string;
   readonly #baseUrl: string;
+  readonly #resolveBaseUrl?: () => Promise<string>;
   readonly #clientId: string;
   readonly #clientSecret?: string;
   readonly #clientAssertionSigningKey?: string | CryptoKey;
@@ -104,8 +118,8 @@ export class AnonymousSessionClient {
    * @internal
    */
   constructor(options: AnonymousSessionClientOptions) {
-    this.#domain = options.domain;
-    this.#baseUrl = `https://${options.domain}`;
+    this.#baseUrl = options.baseUrl ?? `https://${options.domain}`;
+    this.#resolveBaseUrl = options.resolveBaseUrl;
     this.#clientId = options.clientId;
     this.#clientSecret = options.clientSecret;
     this.#clientAssertionSigningKey = options.clientAssertionSigningKey;
@@ -140,7 +154,8 @@ export class AnonymousSessionClient {
    * @param options.scope - Space-separated list of scopes to request
    * @param options.metadata - Up to 1 KB of key-value metadata (set-once)
    * @returns The newly created anonymous session
-   * @throws {AnonymousSessionError} When the request fails
+   * @throws {AnonymousSessionError} When the token endpoint returns an error response
+   * @throws The rejection of the configured `fetch`, unchanged, when the request fails before a response is received
    *
    * @example
    * ```typescript
@@ -188,20 +203,29 @@ export class AnonymousSessionClient {
    * token expiry and deciding when to call this method.
    *
    * Behaviour:
-   * 1. No `sessionToken` — creates a fresh anonymous session.
+   * 1. No `sessionToken` — requests a new anonymous session. The request sends
+   *    `credentials: 'include'`. In a browser, Auth0 treats the request as a renewal of an
+   *    existing session only when the browser sends the `auth0_anon` cookie. When the browser
+   *    omits the cookie, Auth0 creates a fresh session. That happens, for example, when the
+   *    request is cross-site and the browser blocks the cookie; an app and its Auth0 custom
+   *    domain that are same-site still send it, even with third-party cookies blocked.
    * 2. `sessionToken` provided — re-mints the access token for the existing session.
    * 3. If the session token has expired (`session_expired` or `invalid_session_token`)
    *    — throws an {@link AnonymousSessionError} so the calling SDK can recover using
    *    its own stored state (e.g. re-create with the original metadata).
-   * 4. For all other errors — throws an {@link AnonymousSessionError}.
+   * 4. For all other error responses from the token endpoint — throws an
+   *    {@link AnonymousSessionError}.
+   * 5. A request that fails before a response is received (for example a network error)
+   *    is not wrapped: the rejection from the configured `fetch` propagates unchanged.
    *
    * @param options - Options for the token request
    * @param options.sessionToken - The session token from an existing anonymous session.
-   *   Omit to create a new session.
+   *   Omit to request a new session (or, in a browser with an `auth0_anon` cookie, to renew it).
    * @param options.audience - The API audience to scope the access token to
    * @param options.scope - Space-separated list of scopes to request
    * @returns A valid anonymous session (newly created or renewed).
-   * @throws {AnonymousSessionError} On any error, including session expiry
+   * @throws {AnonymousSessionError} When the token endpoint returns an error response, including session expiry
+   * @throws The rejection of the configured `fetch`, unchanged, when the request fails before a response is received
    *
    * @example
    * ```typescript
@@ -269,7 +293,8 @@ export class AnonymousSessionClient {
    * Issued access tokens are not revoked and remain valid until natural expiry.
    *
    * @returns Promise that resolves when the logout request succeeds
-   * @throws {AnonymousSessionError} When the request fails
+   * @throws {AnonymousSessionError} When the logout endpoint returns an error response
+   * @throws The rejection of the configured `fetch`, unchanged, when the request fails before a response is received
    *
    * @example
    * ```typescript
@@ -277,7 +302,7 @@ export class AnonymousSessionClient {
    * ```
    */
   async logout(): Promise<void> {
-    const url = `${this.#baseUrl}/anonymous/logout`;
+    const url = `${await this.#getBaseUrl()}/anonymous/logout`;
 
     const body: Record<string, unknown> = {
       client_id: this.#clientId,
@@ -327,8 +352,6 @@ export class AnonymousSessionClient {
    * ```
    */
   async mintTransferToken(sessionToken: string): Promise<string | null> {
-    const url = `${this.#baseUrl}/anonymous/token`;
-
     const body: Record<string, unknown> = {
       client_id: this.#clientId,
       session_token: sessionToken,
@@ -336,6 +359,8 @@ export class AnonymousSessionClient {
     };
 
     try {
+      // Inside the `try`, so a base URL that cannot be resolved also returns `null`.
+      const url = `${await this.#getBaseUrl()}/anonymous/token`;
       const authFields = await buildClientAuthBody(
         {
           clientSecret: this.#clientSecret,
@@ -344,7 +369,7 @@ export class AnonymousSessionClient {
           useMtls: this.#useMtls,
         },
         this.#clientId,
-        this.#domain
+        this.#baseUrl
       );
       Object.assign(body, authFields);
 
@@ -365,10 +390,18 @@ export class AnonymousSessionClient {
   }
 
   /**
+   * The base URL for a request: resolved per request when a resolver is set (under mTLS, the origin of the
+   * mTLS token endpoint alias), otherwise the fixed one.
+   */
+  #getBaseUrl(): Promise<string> {
+    return this.#resolveBaseUrl ? this.#resolveBaseUrl() : Promise.resolve(this.#baseUrl);
+  }
+
+  /**
    * Shared helper that calls `POST /anonymous/token` and returns parsed tokens.
    */
   async #postAnonymousToken(body: Record<string, unknown>): Promise<AnonymousTokens> {
-    const url = `${this.#baseUrl}/anonymous/token`;
+    const url = `${await this.#getBaseUrl()}/anonymous/token`;
 
     const authFields = await buildClientAuthBody(
       {
@@ -378,7 +411,7 @@ export class AnonymousSessionClient {
         useMtls: this.#useMtls,
       },
       this.#clientId,
-      this.#domain
+      this.#baseUrl
     );
     Object.assign(body, authFields);
 

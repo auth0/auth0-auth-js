@@ -32,6 +32,11 @@ export interface CompleteAgentLoginInput<TStoreOptions> {
    * its token, whether or not the token has expired. From any other login it is refused while its token is valid.
    */
   silent?: boolean;
+  /**
+   * The scope the login asked for. A signed-in agent session stores it with its token set, as a normal login does, so
+   * that `getAccessToken()` finds the join token when Auth0 grants fewer scopes than asked.
+   */
+  requestedScope?: string;
   stateStore: StateStore<TStoreOptions>;
   stateStoreIdentifier: string;
   guestStore: PoppyGuestStore<TStoreOptions>;
@@ -145,6 +150,7 @@ export async function completeAgentLogin<TStoreOptions>(
     domain,
     callback,
     silent = false,
+    requestedScope,
     stateStore,
     stateStoreIdentifier,
     guestStore,
@@ -280,11 +286,12 @@ export async function completeAgentLogin<TStoreOptions>(
 
   // `undefined` as the existing state makes the session fresh: nothing of an earlier session is kept (their claims, token
   // sets or refresh token). The refresh token of this login is left out too, because nothing may extend the session past
-  // its deadline. `true` gives a stateful store a new session id, which stops session fixation.
+  // its deadline. `true` gives a stateful store a new session id, which stops session fixation. `login: true` is left
+  // off: it would record a refresh token audience for a session that has no refresh token.
   await stateStore.set(
     stateStoreIdentifier,
     {
-      ...updateStateData(audience, undefined, response, { domain }),
+      ...updateStateData(audience, undefined, response, { domain, requestedScope }),
       refreshToken: undefined,
       sessionExpiresAt: deadline,
     },

@@ -1,6 +1,6 @@
 {
     "name": "@auth0/auth0-auth-js",
-    "version": "1.18.0",
+    "version": "1.19.0",
     "description": "Auth0 Authentication Client for JavaScript runtimes.",
     "author": "Auth0",
     "license": "MIT",
@@ -29,8 +29,8 @@
         }
     },
     "dependencies": {
-        "jose": "^6.0.8",
-        "openid-client": "^6.8.0"
+        "jose": "^6.1.0",
+        "openid-client": "^6.9.1"
     },
     "devDependencies": {
         "@auth0/typescript-config": "*",

@@ -291,7 +291,12 @@ interface LoginPath {
   callback: boolean;
   /** Logs the browser in with the method. The fake Auth0 answers with the current `idToken`. */
   run: (app: App) => Promise<unknown>;
+  /** The scope that the method asks for, when it asks for one. Auth0 grants less, so a session keeps it as the key. */
+  requestedScope?: string;
 }
+
+// The scope of the client, which a login asks for when the call sets none.
+const DEFAULT_SCOPE = 'openid profile email offline_access';
 
 // Every method that writes a user session. A new one has to be added here.
 const PATHS: LoginPath[] = [
@@ -306,6 +311,7 @@ const PATHS: LoginPath[] = [
   {
     name: 'passkey.complete',
     callback: false,
+    requestedScope: DEFAULT_SCOPE,
     run: async (app) => {
       await app.client.passkey.startLogin(undefined, app.browser);
       await app.client.passkey.complete({ credential }, app.browser);
@@ -314,16 +320,25 @@ const PATHS: LoginPath[] = [
   {
     name: 'passkey.getToken',
     callback: false,
+    requestedScope: DEFAULT_SCOPE,
     run: (app) => app.client.passkey.getToken({ authSession: 'auth_session_1', credential }, app.browser),
   },
   {
     name: 'completePasswordless',
     callback: false,
+    requestedScope: DEFAULT_SCOPE,
     run: (app) =>
       app.client.completePasswordless(
         { connection: 'email', email: 'ana@zepto.example', verificationCode: '123456' },
         app.browser
       ),
+  },
+  {
+    name: 'completePasswordlessDbConnection',
+    callback: false,
+    requestedScope: DEFAULT_SCOPE,
+    run: (app) =>
+      app.client.completePasswordlessDbConnection({ authSession: 'auth_session_1', otp: '123456' }, app.browser),
   },
   {
     name: 'completePasswordlessMagicLink',
@@ -339,11 +354,13 @@ const PATHS: LoginPath[] = [
   {
     name: 'loginBackchannel',
     callback: false,
+    requestedScope: DEFAULT_SCOPE,
     run: (app) => app.client.loginBackchannel({ loginHint: { sub: ANA }, bindingMessage: 'Sign in' }, app.browser),
   },
   {
     name: 'loginWithCustomTokenExchange',
     callback: false,
+    requestedScope: DEFAULT_SCOPE,
     run: (app) =>
       app.client.loginWithCustomTokenExchange(
         { subjectToken: 'external_token', subjectTokenType: 'urn:acme:legacy-token' },
@@ -623,8 +640,16 @@ describe.each(NON_CALLBACK_PATHS)('$name | a signed-in agent', (path) => {
     expect(state?.user).not.toHaveProperty('name');
     expect(state?.refreshToken).toBeUndefined();
     expect(state).not.toHaveProperty('connectionTokenSets');
+    // Keyed on the scope that the login asked for, if it asked for one, as a person's login is: Auth0 granted less.
     expect(state?.tokenSets).toStrictEqual([
-      { audience: 'default', accessToken: 'at_login', scope: JOIN_SCOPE, expiresAt: at + 3600 },
+      {
+        audience: 'default',
+        accessToken: 'at_login',
+        scope: JOIN_SCOPE,
+        expiresAt: at + 3600,
+        tokenType: 'bearer',
+        ...(path.requestedScope && { requestedScope: path.requestedScope }),
+      },
     ]);
     expect(state?.sessionExpiresAt).toBe(at + 3600);
     expect(state?.domain).toBe(POPPY_DOMAIN);

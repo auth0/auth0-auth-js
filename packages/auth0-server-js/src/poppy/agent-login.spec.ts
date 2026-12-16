@@ -33,6 +33,7 @@ import {
 import type { AgentIdTokenOptions, Browser } from '../test-utils/poppy.js';
 import type { SessionStore, StateData, StateStore } from '../types.js';
 import { completeAgentLogin } from './agent-login.js';
+import { digestAnonymousSessionToken } from '../utils.js';
 import { ANONYMOUS_USER_PROFILE } from './constants.js';
 import { StatelessPoppyGuestStore } from './stateless-poppy-guest-store.js';
 import type { PoppyGuestData, PoppyGuestStore } from './types.js';
@@ -136,6 +137,8 @@ interface AppOptions {
   stateStore?: (cookies: BrowserCookieHandler) => StateStore<Browser>;
   /** The guest store. Default: `StatelessPoppyGuestStore`. */
   guestStore?: PoppyGuestStore<Browser>;
+  /** The scope of the client (`authorizationParams.scope`). Default: none, so the SDK's default. */
+  scope?: string;
 }
 
 function createApp(options: AppOptions = {}): App {
@@ -155,6 +158,7 @@ function createApp(options: AppOptions = {}): App {
     stateStore,
     anonymousStore,
     clearAnonymousSessionOnLogin: options.clearAnonymousSessionOnLogin,
+    ...(options.scope !== undefined && { authorizationParams: { scope: options.scope } }),
     poppy:
       options.poppy === false
         ? undefined
@@ -311,7 +315,7 @@ function expectFreshAgentSession(
   expect(state?.user).not.toHaveProperty('name');
   expect(state?.refreshToken).toBeUndefined();
   expect(state?.tokenSets).toStrictEqual([
-    { audience: 'default', accessToken: 'at_join', scope: 'openid profile', expiresAt: at + 3600 },
+    { audience: 'default', accessToken: 'at_join', scope: 'openid profile', expiresAt: at + 3600, tokenType: 'bearer' },
   ]);
   expect(state).not.toHaveProperty('connectionTokenSets');
   // The Session ends in an hour. That is earlier than the ID token (2 hours) and the longest session (2 hours).
@@ -614,6 +618,62 @@ describe('completeInteractiveLogin | what an agent join leaves in the stores', (
     expect(cookiesOf(app, ANONYMOUS_ID)).toEqual([]);
   });
 
+  // The session of a signed-in agent keeps the scope that the login asked for, as a person's does. Otherwise a join that
+  // Auth0 grants fewer scopes than asked would not be found, and `getAccessToken()` would need a refresh token.
+  test('a signed-in agent granted fewer scopes than asked gets its join token from getAccessToken()', async () => {
+    const app = createApp({ scope: 'openid profile email' });
+    tokenScope = 'openid profile';
+    idToken = await agentIdToken({ sub: ANA, act: agentAct() });
+    // The transaction that `startInteractiveLogin()` writes: it holds the scope that the login asks for.
+    await app.transactionStore.set(
+      TRANSACTION_ID,
+      { codeVerifier: 'cv', domain: POPPY_DOMAIN, scope: 'openid profile email' },
+      false,
+      app.browser
+    );
+
+    const result = await app.client.completeInteractiveLogin(CALLBACK, app.browser);
+
+    expect(result.poppy).toStrictEqual(agentContext('signed_in'));
+    expect((await stateOf(app))?.tokenSets[0]).toMatchObject({
+      accessToken: 'at_join',
+      scope: 'openid profile',
+      requestedScope: 'openid profile email',
+    });
+    await expect(app.client.getAccessToken({}, app.browser)).resolves.toMatchObject({ accessToken: 'at_join' });
+  });
+
+  // The guard clears the anonymous session after any agent join, so the result is the only place where the app learns
+  // whether the login had linked it.
+  test.each(KINDS)('a %s join returns anonymousSessionLinked, as a normal login does', async (kind) => {
+    const app = createApp();
+    await seedAnonymousSession(app);
+    idToken = await agentIdToken(joinToken(kind, { act: agentAct() }));
+    // The transaction that `startInteractiveLogin()` writes when it sends a transfer ticket for the anonymous session.
+    await app.transactionStore.set(
+      TRANSACTION_ID,
+      {
+        codeVerifier: 'cv',
+        domain: POPPY_DOMAIN,
+        anonymousSessionRef: await digestAnonymousSessionToken('<anon_session_token>'),
+      },
+      false,
+      app.browser
+    );
+
+    const linked = await app.client.completeInteractiveLogin(CALLBACK, app.browser);
+
+    expect(linked.poppy).toStrictEqual(agentContext(kind === 'guest' ? 'guest' : 'signed_in'));
+    expect(linked.anonymousSessionLinked).toBe(true);
+    expect(cookiesOf(app, ANONYMOUS_ID)).toEqual([]);
+
+    // A join with no transfer ticket did not link it.
+    const other = createApp();
+    await seedAnonymousSession(other);
+
+    expect((await joinAs(other, kind, { act: agentAct() })).anonymousSessionLinked).toBe(false);
+  });
+
   test('a normal login by the same user replaces an agent session. U is fresh, with no act', async () => {
     const app = createApp();
     await joinSignedIn(app, ANA, OTHER_SESSION_ID);
@@ -631,7 +691,7 @@ describe('completeInteractiveLogin | what an agent join leaves in the stores', (
     expect(state?.refreshToken).toBe('rt_join');
     expect(state?.sessionExpiresAt).toBeUndefined();
     expect(state?.tokenSets).toStrictEqual([
-      { audience: 'default', accessToken: 'at_join', scope: 'openid profile', expiresAt: at + 3600 },
+      { audience: 'default', accessToken: 'at_join', scope: 'openid profile', expiresAt: at + 3600, tokenType: 'bearer' },
     ]);
     expect(state?.internal.createdAt).toBe(at);
     expect(cookiesOf(app, GUEST_COOKIE)).toEqual([]);
@@ -1290,7 +1350,7 @@ describe('completeInteractiveLogin | without the poppy option', () => {
     expect(cookiesOf(app, GUEST_COOKIE)).toEqual([]);
   });
 
-  test('a normal login still builds on the stored session, even one that has an agent in act', async () => {
+  test('a normal login over a stored session that has an agent in act is a normal login', async () => {
     const app = createApp({ poppy: false });
     const stored: StateData = {
       ...ownLogin(ANA),
@@ -1305,10 +1365,12 @@ describe('completeInteractiveLogin | without the poppy option', () => {
 
     await loginNormally(app, ANA);
 
-    // Nothing changes without the option: the stored user and the time of its first login stay.
+    // Nothing Poppy-specific happens without the option, so the login is a normal one: the user and the time are the
+    // ones of this login, not the stored agent's.
     const state = await stateOf(app);
-    expect(state?.user?.act?.poppy_sid).toBe(OTHER_SESSION_ID);
-    expect(state?.internal.createdAt).toBe(stored.internal.createdAt);
+    expect(state?.user?.sub).toBe(ANA);
+    expect(state?.user).not.toHaveProperty('act');
+    expect(state?.internal.createdAt).not.toBe(stored.internal.createdAt);
     expect(state?.refreshToken).toBe('rt_join');
   });
 

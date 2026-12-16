@@ -745,6 +745,7 @@ describe('existing methods | a guest and a signed-in agent', () => {
       accessToken: 'at_join',
       scope: 'openid profile',
       expiresAt: at + 600,
+      tokenType: 'bearer',
     });
     // The session has no refresh token, so there is nothing to revoke.
     await expect(app.client.revokeRefreshToken({}, app.browser)).rejects.toBeInstanceOf(MissingSessionError);

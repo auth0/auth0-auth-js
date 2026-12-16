@@ -77,6 +77,18 @@ const tokenResponse = await authClient.getTokenByCode(url, {
 
 If the claim is missing or does not match, `getTokenByCode` throws an `OrganizationValidationError`.
 
+If the login was started with a `state`, pass the same value as `expectedState`. See [Passing `state`](./authorization-urls.md#passing-state).
+
+If the login was started with `max_age`, pass the same number of seconds as `maxAge`:
+
+```ts
+const tokenResponse = await authClient.getTokenByCode(url, { codeVerifier, maxAge: 300 });
+// The ID token's auth_time must be present and no older than maxAge seconds.
+// The clockTolerance option (30 seconds by default) applies, so an auth_time up to maxAge + clockTolerance seconds old is accepted.
+```
+
+Otherwise `getTokenByCode` throws a `TokenByCodeError` whose message names `auth_time` and `max_age`, and the user must log in again.
+
 ## Retrieving a Token using a Refresh Token
 
 When a Refresh Token is available, the SDK's `getTokenByRefreshToken` can be used to retrieve a new Access Token by providing it said Refresh token:
@@ -169,6 +181,9 @@ const tokenResponse = await authClient.getTokenByPassword({
   realm: 'Username-Password-Authentication',
 });
 ```
+
+> [!NOTE]
+> When `realm` is set, the SDK uses the `http://auth0.com/oauth/grant-type/password-realm` grant type, so your application's allowed grant types (`grant_types`) must include it. If it does not, Auth0 rejects the request with `unauthorized_client`, available as `error.cause.error` on the `TokenByPasswordError`. Without `realm`, the `password` grant type is used and Auth0 authenticates against your tenant's default directory.
 
 ### Specifying Audience and Scope
 
