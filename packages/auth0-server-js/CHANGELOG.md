@@ -1,5 +1,11 @@
 # Change Log
 
+## [auth0-server-js-v1.19.0-beta.0](https://github.com/auth0/auth0-auth-js/tree/auth0-server-js-v1.19.0-beta.0) (2026-12-16)
+[Full Changelog](https://github.com/auth0/auth0-auth-js/compare/auth0-server-js-v1.18.0...auth0-server-js-v1.19.0-beta.0)
+
+**Added**
+- chore: merge main into beta [\#424](https://github.com/auth0/auth0-auth-js/pull/424) ([Piyush-85](https://github.com/Piyush-85))
+
 ## [auth0-server-js-v1.18.0](https://github.com/auth0/auth0-auth-js/tree/auth0-server-js-v1.18.0) (2026-12-14)
 [Full Changelog](https://github.com/auth0/auth0-auth-js/compare/auth0-server-js-v1.17.0...auth0-server-js-v1.18.0)
 
