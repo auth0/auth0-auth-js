@@ -46,6 +46,8 @@ The `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, and `AUTH0_CLIENT_SECRET` can be obtained
 
 To put a time limit on each HTTP request the client makes to Auth0, set `httpTimeout` in milliseconds. It is not set by default. See [Configuring a request time limit](./examples/configuration.md#configuring-a-request-time-limit).
 
+If your server's clock differs from Auth0's, set `clockSkew` or `clockTolerance` (in seconds) so ID tokens near expiry are not refused. Neither is set by default. See [Configuring the clock options](./examples/configuration.md#configuring-the-clock-options).
+
 ### 3. Build the Authorization URL
 
 Build the URL to redirect the user-agent to to request authorization at Auth0.
@@ -404,7 +406,7 @@ A full overview of examples can be found in [EXAMPLES.md](https://github.com/aut
 We appreciate feedback and contribution to this repo! Before you get started, please read the following:
 
 - [Auth0's general contribution guidelines](https://github.com/auth0/open-source-template/blob/master/GENERAL-CONTRIBUTING.md)
-- [Auth0's code of conduct guidelines](https://github.com/auth0/open-source-template/blob/master/CODE-OF-CONDUCT.md)
+- [Auth0's code of conduct guidelines](https://github.com/auth0/auth0-auth-js/blob/main/CODE-OF-CONDUCT.md)
 - [This repo's contribution guide](https://github.com/auth0/auth0-auth-js/blob/main/CONTRIBUTING.md)
 
 ### Raise an issue

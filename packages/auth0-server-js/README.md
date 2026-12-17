@@ -59,6 +59,8 @@ For an issuer with a path, such as `https://myorg.okta.com/oauth2/default`, set 
 
 To put a time limit on each HTTP request the SDK makes to Auth0, set `httpTimeout` in milliseconds. It is not set by default. See [Configuring a request time limit](./EXAMPLES.md#configuring-a-request-time-limit).
 
+If your server's clock differs from Auth0's, set `clockSkew` or `clockTolerance` (in seconds) so ID tokens near expiry are not refused. Neither is set by default. See [Configuring the clock options](./EXAMPLES.md#configuring-the-clock-options).
+
 
 ### 3. Configuring the Store
 
@@ -249,6 +251,8 @@ fastify.get('/auth/callback', async (request, reply) => {
 });
 ```
 
+To change the session before it is saved, pass a `beforeSessionSaved` hook to `completeInteractiveLogin()`, to `getAccessToken()` or to any other method that saves a session. The hook receives the session and a context object. On a refresh (`getAccessToken()`, `requestSessionTransferToken()`, or an MFA step-up of the same session with `mfa.verify()`), the context also carries `previousStateData`: a copy of the session as it was stored before. It is `undefined` on every login, which builds a new session. See [Changing the session before it is saved](./EXAMPLES.md#changing-the-session-before-it-is-saved) and [Updating the session after a refresh](./EXAMPLES.md#updating-the-session-after-a-refresh).
+
 ### 5. Add logout to your application
 
 In order to log the user out of your application, as well as from Auth0, you can call the SDK's `logout()` method, and redirect the user to the returned URL.
@@ -335,7 +339,7 @@ const { accessToken } = await auth0.anonymous.getAccessToken({ audience: '<AUTH0
 
 The anonymous session is kept in its own store, so `getSession()` and `getUser()` keep returning `undefined` until the visitor really logs in.
 
-Call `createSession()` only once `auth0.anonymous.getSession()` shows the visitor has no session yet. `getAccessToken()` serves cached tokens and only calls Auth0 when there is no cached token for the requested audience and scope, or when the cached one has expired.
+Call `createSession()` only once `auth0.anonymous.getSession()` shows the visitor has no session yet. `getAccessToken()` serves cached tokens and only calls Auth0 when there is no cached token for the requested audience and scope, or when the cached one has expired or is within `tokenRefreshBuffer` seconds of expiring.
 
 Logging in and logging out both end the anonymous session for you. Every login method drops it once the user session is written, and `auth0.logout()` clears it as well. Read `auth0.anonymous.getSession()` **before** you complete the login when you need the anonymous `sub` to merge data into the user's account, or set `clearAnonymousSessionOnLogin: false` to keep the session and clear it yourself.
 
@@ -375,7 +379,7 @@ For the dashboard setup, identifier verification, error handling and how the two
 We appreciate feedback and contribution to this repo! Before you get started, please read the following:
 
 - [Auth0's general contribution guidelines](https://github.com/auth0/open-source-template/blob/master/GENERAL-CONTRIBUTING.md)
-- [Auth0's code of conduct guidelines](https://github.com/auth0/open-source-template/blob/master/CODE-OF-CONDUCT.md)
+- [Auth0's code of conduct guidelines](https://github.com/auth0/auth0-auth-js/blob/main/CODE-OF-CONDUCT.md)
 - [This repo's contribution guide](https://github.com/auth0/auth0-auth-js/blob/main/CONTRIBUTING.md)
 
 ### Raise an issue

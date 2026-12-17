@@ -21,7 +21,7 @@ import {
   MfaVerifyError,
   type MfaApiErrorResponse,
 } from './errors.js';
-import { MissingCapturedResponseError, toOAuth2Error } from '../errors.js';
+import { MissingCapturedResponseError, toOAuth2ErrorAsync } from '../errors.js';
 import { transformAuthenticatorResponse, transformEnrollmentResponse, transformChallengeResponse } from './utils.js';
 import { TokenResponse, type RequestOptions, type ApiResponse, type FullResponseOption } from '../types.js';
 import { composeRequestFetch, createCapturingFetch } from '../request-fetch.js';
@@ -68,6 +68,21 @@ export class MfaClient {
    */
   #fetchFor(requestOptions?: RequestOptions): typeof fetch {
     return composeRequestFetch(this.#customFetch, requestOptions, this.#telemetryConfig);
+  }
+
+  /**
+   * Builds the DPoP option to pass into the `openid-client` MFA-verify grant when
+   * the caller supplied a key pair (RFC 9449). Returns `{}` for the bearer-token
+   * case. The handle must bind to the SAME configuration performing the request.
+   */
+  #dpopOption(
+    configuration: client.Configuration,
+    requestOptions?: RequestOptions
+  ): { DPoP?: client.DPoPHandle } {
+    if (!requestOptions?.dpopKeyPair) {
+      return {};
+    }
+    return { DPoP: client.getDPoPHandle(configuration, requestOptions.dpopKeyPair) };
   }
 
   /**
@@ -449,7 +464,8 @@ export class MfaClient {
         const tokenEndpointResponse = await client.genericGrantRequest(
           captureConfiguration,
           GRANT_TYPE_MAP[options.factorType],
-          params
+          params,
+          this.#dpopOption(captureConfiguration, requestOptions)
         );
         const tokenResponse = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
 
@@ -465,7 +481,7 @@ export class MfaClient {
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
         if (e instanceof MfaVerifyError) throw e;
-        const oauthErr = toOAuth2Error(e);
+        const oauthErr = await toOAuth2ErrorAsync(e);
         const mfaErr = new MfaVerifyError(
           oauthErr.error_description || oauthErr.message || 'Failed to verify MFA challenge',
           {
@@ -485,7 +501,8 @@ export class MfaClient {
       const tokenEndpointResponse = await client.genericGrantRequest(
         configuration,
         GRANT_TYPE_MAP[options.factorType],
-        params
+        params,
+        this.#dpopOption(configuration, requestOptions)
       );
 
       const tokenResponse = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
@@ -499,7 +516,7 @@ export class MfaClient {
       if (e instanceof MfaVerifyError) {
         throw e;
       }
-      const oauthErr = toOAuth2Error(e);
+      const oauthErr = await toOAuth2ErrorAsync(e);
       const mfaErr = new MfaVerifyError(
         oauthErr.error_description || oauthErr.message || 'Failed to verify MFA challenge',
         {

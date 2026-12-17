@@ -1,5 +1,6 @@
 import { createTelemetryFetch, type TelemetryConfig } from './telemetry.js';
 import type { RequestOptions } from './types.js';
+import { tagTokenFailure } from './errors.js';
 
 /**
  * Combines a caller-supplied {@link AbortSignal} with a signal the SDK's
@@ -155,6 +156,9 @@ export function createCapturingFetch(baseFetch: typeof fetch): CapturingFetch {
     input: RequestInfo | URL,
     init?: RequestInit
   ): Promise<Response> => {
+    // Cleared before each request, so a request that fails without a response (a retry after `use_dpop_nonce`, for
+    // one) never leaves the response of an earlier attempt to be read as its own.
+    capturedResponse = undefined;
     const response = await baseFetch(input, init);
     // clone() gives caller a fresh body; openid-client consumes the original.
     capturedResponse = response.clone();
@@ -164,6 +168,24 @@ export function createCapturingFetch(baseFetch: typeof fetch): CapturingFetch {
   const capturingFetch = wrappedFetch as CapturingFetch;
   capturingFetch.getCapturedResponse = () => capturedResponse;
   return capturingFetch;
+}
+
+/**
+ * Marks an error thrown by the transport (the `fetch` that sends the request) as a `network` failure
+ * (see `TokenFailureReason`). Only what the transport throws is marked, so an error raised while the SDK
+ * builds a request, or reads a key, is not taken for a network failure just because it is a `TypeError`.
+ *
+ * @internal
+ */
+export function tagNetworkFailures(transport: typeof fetch): typeof fetch {
+  return async (input: RequestInfo | URL, init?: RequestInit) => {
+    try {
+      return await transport(input, init);
+    } catch (e) {
+      tagTokenFailure(e, 'network');
+      throw e;
+    }
+  };
 }
 
 /**
@@ -195,7 +217,7 @@ export function composeRequestFetch(
   // When a per-request fetch is supplied it replaces the base transport but is
   // re-wrapped with telemetry so the Auth0-Client header is still sent. (If mTLS
   // is in use, a per-request fetch must itself be mTLS-capable.)
-  const base = perRequestFetch ? createTelemetryFetch(perRequestFetch, telemetryConfig) : baseFetch;
+  const base = perRequestFetch ? createTelemetryFetch(tagNetworkFailures(perRequestFetch), telemetryConfig) : baseFetch;
 
   if (!signal && !headers) {
     return base;

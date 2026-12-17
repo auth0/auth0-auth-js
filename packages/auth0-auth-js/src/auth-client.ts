@@ -14,7 +14,8 @@ import {
   NotSupportedError,
   NotSupportedErrorCode,
   OAuth2Error,
-  toOAuth2Error,
+  toOAuth2ErrorAsync,
+  tagTokenFailure,
   TokenByClientCredentialsError,
   InvalidScopeError,
   TokenByCodeError,
@@ -33,7 +34,13 @@ import { isE164PhoneNumber } from './passwordless/utils.js';
 import { DatabaseClient } from './database/database-client.js';
 import { AnonymousSessionClient } from './anonymous-session/anonymous-session-client.js';
 import { createTelemetryFetch, getTelemetryConfig, type TelemetryConfig } from './telemetry.js';
-import { MAX_TIMER_MS, composeRequestFetch, createCapturingFetch, createTimeoutFetch } from './request-fetch.js';
+import {
+  MAX_TIMER_MS,
+  composeRequestFetch,
+  createCapturingFetch,
+  createTimeoutFetch,
+  tagNetworkFailures,
+} from './request-fetch.js';
 import {
   AuthClientOptions,
   BackchannelAuthenticationOptions,
@@ -240,12 +247,12 @@ function validateTokenType(name: 'subject_token_type' | 'actor_token_type', type
  * Returns a clear message when `e`, thrown by openid-client's `authorizationCodeGrant`, comes from
  * the `maxAge` check of the ID token `auth_time`, and `undefined` for any other error.
  */
-function maxAgeErrorMessage(e: unknown, maxAge: number | undefined): string | undefined {
+function maxAgeErrorMessage(e: unknown, maxAge: number | undefined, clockTolerance: number): string | undefined {
   if (maxAge === undefined || !(e instanceof client.ClientError)) return undefined;
   const inner = e.cause as { message?: unknown; cause?: { claim?: unknown } } | undefined;
   if (e.code === 'OAUTH_JWT_TIMESTAMP_CHECK_FAILED' && inner?.cause?.claim === 'auth_time') {
     return (
-      `The ID token auth_time is older than max_age (${maxAge} seconds, plus 30 seconds of clock tolerance). ` +
+      `The ID token auth_time is older than max_age (${maxAge} seconds, plus ${clockTolerance} seconds of clock tolerance). ` +
       'The user must log in again.'
     );
   }
@@ -443,6 +450,12 @@ export class AuthClient {
   /** @category Getting Started */
   constructor(options: AuthClientOptions) {
     this.#options = options;
+    if (options.clockSkew !== undefined && !Number.isFinite(options.clockSkew)) {
+      throw new TypeError('clockSkew must be a finite number of seconds.');
+    }
+    if (options.clockTolerance !== undefined && !(Number.isFinite(options.clockTolerance) && options.clockTolerance >= 0)) {
+      throw new TypeError('clockTolerance must be a finite, non-negative number of seconds.');
+    }
     // Validated first, so an unusable `domain` throws before anything else is set up.
     this.#server = resolveAuthorizationServer(options.domain, options.allowInsecureRequests);
 
@@ -456,7 +469,7 @@ export class AuthClient {
 
     this.#telemetryConfig = getTelemetryConfig(options.telemetry);
     const telemetryFetch = createTelemetryFetch(
-      options.customFetch ?? ((...args) => fetch(...args)),
+      tagNetworkFailures(options.customFetch ?? ((...args) => fetch(...args))),
       this.#telemetryConfig
     );
     // Every request (openid-client, jose, discovery and the sub-clients) goes through this one fetch,
@@ -520,7 +533,12 @@ export class AuthClient {
           const capturingFetch = createCapturingFetch(requestFetch);
           const configuration = await this.#createConfiguration(serverMetadata, capturingFetch);
           configuration[client.customFetch] = createPasskeyFetch(capturingFetch, grantType);
-          const tokenEndpointResponse = await client.genericGrantRequest(configuration, grantType, params);
+          const tokenEndpointResponse = await client.genericGrantRequest(
+            configuration,
+            grantType,
+            params,
+            this.#dpopOption(configuration, requestOptions)
+          );
           const data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
           const capturedResponse = capturingFetch.getCapturedResponse();
           if (!capturedResponse) {
@@ -532,7 +550,12 @@ export class AuthClient {
         const configuration = await this.#createConfiguration(serverMetadata);
         configuration[client.customFetch] = createPasskeyFetch(requestFetch, grantType);
 
-        const tokenEndpointResponse = await client.genericGrantRequest(configuration, grantType, params);
+        const tokenEndpointResponse = await client.genericGrantRequest(
+          configuration,
+          grantType,
+          params,
+          this.#dpopOption(configuration, requestOptions)
+        );
         return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
       }) as GrantRequestFn,
     });
@@ -564,7 +587,12 @@ export class AuthClient {
           const baseFetch = (configuration[client.customFetch] as typeof fetch) ?? this.#customFetch;
           const capturingFetch = createCapturingFetch(baseFetch);
           const captureConfig = await this.#createConfiguration(configuration.serverMetadata(), capturingFetch);
-          const tokenEndpointResponse = await client.genericGrantRequest(captureConfig, grantType, params);
+          const tokenEndpointResponse = await client.genericGrantRequest(
+            captureConfig,
+            grantType,
+            params,
+            this.#dpopOption(captureConfig, requestOptions)
+          );
           const data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
           const capturedResponse = capturingFetch.getCapturedResponse();
           if (!capturedResponse) {
@@ -573,22 +601,15 @@ export class AuthClient {
           return { data, response: capturedResponse };
         }
 
-        // Bare path: no fullResponse wrapping needed. attachHttpMetadata reads
-        // HTTP metadata from the thrown error's own `.response` field (set by
-        // oauth4webapi) so we do not need a capturingFetch on this path.
-        try {
-          const tokenEndpointResponse = await client.genericGrantRequest(configuration, grantType, params);
-          return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
-        } catch (e) {
-          // Annotate the raw error with HTTP metadata before re-throwing so the
-          // PasswordlessClient catch block can read it from the thrown value.
-          const annotated = e as { _statusCode?: number; _headers?: Headers };
-          const tmp: { statusCode?: number; headers?: Headers } = {};
-          attachHttpMetadata(tmp, e);
-          annotated._statusCode = tmp.statusCode;
-          annotated._headers = tmp.headers;
-          throw e;
-        }
+        // Bare path: no fullResponse wrapping needed. The callers read HTTP metadata from the
+        // thrown error's own `.response` field (set by oauth4webapi) via attachHttpMetadata.
+        const tokenEndpointResponse = await client.genericGrantRequest(
+          configuration,
+          grantType,
+          params,
+          this.#dpopOption(configuration, requestOptions)
+        );
+        return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
       }) as GrantRequestFn,
     });
 
@@ -652,6 +673,9 @@ export class AuthClient {
       {
         client_secret: this.#options.clientSecret,
         use_mtls_endpoint_aliases: this.#options.useMtls,
+        // Only set when configured, so openid-client keeps its own defaults otherwise.
+        ...(this.#options.clockSkew !== undefined && { [client.clockSkew]: this.#options.clockSkew }),
+        ...(this.#options.clockTolerance !== undefined && { [client.clockTolerance]: this.#options.clockTolerance }),
       },
       clientAuth
     );
@@ -677,6 +701,27 @@ export class AuthClient {
    */
   #buildRequestFetch(requestOptions?: RequestOptions): typeof fetch {
     return composeRequestFetch(this.#customFetch, requestOptions, this.#telemetryConfig);
+  }
+
+  /**
+   * Builds the DPoP option to pass into an `openid-client` grant call, when the
+   * caller supplied a key pair (RFC 9449). Returns `{}` for the bearer-token case
+   * so existing behavior is unchanged.
+   *
+   * The handle MUST bind to the SAME {@link client.Configuration} that performs
+   * the request — the per-invocation capture config, not the shared one. The
+   * handle keeps the server's DPoP nonce for the retry on `use_dpop_nonce`,
+   * which `openid-client` (6.9.1 and later) performs once, in its dedicated
+   * grant functions and in `genericGrantRequest`.
+   */
+  #dpopOption(
+    configuration: client.Configuration,
+    requestOptions?: RequestOptions
+  ): { DPoP?: client.DPoPHandle } {
+    if (!requestOptions?.dpopKeyPair) {
+      return {};
+    }
+    return { DPoP: client.getDPoPHandle(configuration, requestOptions.dpopKeyPair) };
   }
 
   /**
@@ -755,19 +800,27 @@ export class AuthClient {
     // document and never authenticates, so `None()` is sufficient and keeps this
     // fetch shareable between strict and optional callers.
     const discoveryPromise = (async () => {
-      const configuration = await client.discovery(
-        this.#server.issuer,
-        this.#options.clientId,
-        { use_mtls_endpoint_aliases: this.#options.useMtls },
-        client.None(),
-        {
-          [client.customFetch]: this.#customFetch,
-          ...(this.#options.allowInsecureRequests && { execute: [client.allowInsecureRequests] }),
-          ...(this.#options.httpTimeout !== undefined && {
-            timeout: openidClientTimeoutSeconds(this.#options.httpTimeout),
-          }),
-        }
-      );
+      let configuration: client.Configuration;
+      try {
+        configuration = await client.discovery(
+          this.#server.issuer,
+          this.#options.clientId,
+          { use_mtls_endpoint_aliases: this.#options.useMtls },
+          client.None(),
+          {
+            [client.customFetch]: this.#customFetch,
+            ...(this.#options.allowInsecureRequests && { execute: [client.allowInsecureRequests] }),
+            ...(this.#options.httpTimeout !== undefined && {
+              timeout: openidClientTimeoutSeconds(this.#options.httpTimeout),
+            }),
+          }
+        );
+      } catch (e) {
+        // Marked here, around the fetch of the discovery document only, so that a failure of client
+        // authentication setup (an unreadable signing key) is not reported as a discovery failure.
+        tagTokenFailure(e, 'discovery');
+        throw e;
+      }
 
       const serverMetadata = configuration.serverMetadata();
       this.#discoveryCache.set(cacheKey, { serverMetadata });
@@ -983,7 +1036,9 @@ export class AuthClient {
         const backchannelAuthenticationResponse = await client.initiateBackchannelAuthentication(configuration, params);
         const tokenEndpointResponse = await client.pollBackchannelAuthenticationGrant(
           captureConfig,
-          backchannelAuthenticationResponse
+          backchannelAuthenticationResponse,
+          undefined,
+          this.#dpopOption(captureConfig, requestOptions)
         );
         const capturedResponse = capturingFetch.getCapturedResponse();
         if (!capturedResponse) {
@@ -992,7 +1047,7 @@ export class AuthClient {
         return { data: TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse), response: capturedResponse };
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
-        const err = new BackchannelAuthenticationError(e as OAuth2Error);
+        const err = new BackchannelAuthenticationError(await toOAuth2ErrorAsync(e));
         attachHttpMetadata(err, e, capturingFetch.getCapturedResponse());
         throw err;
       }
@@ -1007,12 +1062,14 @@ export class AuthClient {
 
       const tokenEndpointResponse = await client.pollBackchannelAuthenticationGrant(
         captureConfig,
-        backchannelAuthenticationResponse
+        backchannelAuthenticationResponse,
+        undefined,
+        this.#dpopOption(captureConfig, requestOptions)
       );
 
       return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
-      const err = new BackchannelAuthenticationError(e as OAuth2Error);
+      const err = new BackchannelAuthenticationError(await toOAuth2ErrorAsync(e));
       attachHttpMetadata(err, e, capturingFetch.getCapturedResponse());
       throw err;
     }
@@ -1074,7 +1131,7 @@ export class AuthClient {
         interval: backchannelAuthenticationResponse.interval,
       };
     } catch (e) {
-      const err = new BackchannelAuthenticationError(e as OAuth2Error);
+      const err = new BackchannelAuthenticationError(await toOAuth2ErrorAsync(e));
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
       err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -1115,12 +1172,13 @@ export class AuthClient {
       const tokenEndpointResponse = await client.genericGrantRequest(
         captureConfig,
         'urn:openid:params:grant-type:ciba',
-        params
+        params,
+        this.#dpopOption(captureConfig, requestOptions)
       );
 
       return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
-      const err = new BackchannelAuthenticationError(e as OAuth2Error);
+      const err = new BackchannelAuthenticationError(await toOAuth2ErrorAsync(e));
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
       err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -1267,10 +1325,11 @@ export class AuthClient {
       const captureConfig = await this.#createConfiguration(configuration.serverMetadata(), capturingFetch);
       try {
         const tokenEndpointResponse = await client.genericGrantRequest(
-          captureConfig,
-          GRANT_TYPE_FEDERATED_CONNECTION_ACCESS_TOKEN,
-          tokenRequestParams
-        );
+              captureConfig,
+              GRANT_TYPE_FEDERATED_CONNECTION_ACCESS_TOKEN,
+              tokenRequestParams,
+              this.#dpopOption(captureConfig, requestOptions)
+            );
         const data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         const capturedResponse = capturingFetch.getCapturedResponse();
         if (!capturedResponse) {
@@ -1281,7 +1340,7 @@ export class AuthClient {
         if (e instanceof MissingCapturedResponseError) throw e;
         const err = new TokenExchangeError(
           `Failed to exchange token for connection '${options.connection}'.`,
-          toOAuth2Error(e)
+          await toOAuth2ErrorAsync(e)
         );
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
@@ -1296,16 +1355,17 @@ export class AuthClient {
     const captureConfig = await this.#createConfiguration(configuration.serverMetadata(), capturingFetch);
     try {
       const tokenEndpointResponse = await client.genericGrantRequest(
-        captureConfig,
-        GRANT_TYPE_FEDERATED_CONNECTION_ACCESS_TOKEN,
-        tokenRequestParams
-      );
+          captureConfig,
+          GRANT_TYPE_FEDERATED_CONNECTION_ACCESS_TOKEN,
+          tokenRequestParams,
+          this.#dpopOption(captureConfig, requestOptions)
+        );
 
       return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
       const err = new TokenExchangeError(
         `Failed to exchange token for connection '${options.connection}'.`,
-        toOAuth2Error(e)
+        await toOAuth2ErrorAsync(e)
       );
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
@@ -1424,7 +1484,8 @@ export class AuthClient {
         tokenEndpointResponse = await client.genericGrantRequest(
           captureConfig,
           TOKEN_EXCHANGE_GRANT_TYPE,
-          tokenRequestParams
+          tokenRequestParams,
+          this.#dpopOption(captureConfig, requestOptions)
         );
         data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         capturedResponse = capturingFetch.getCapturedResponse();
@@ -1435,7 +1496,7 @@ export class AuthClient {
         if (e instanceof MissingCapturedResponseError) throw e;
         const err = new TokenExchangeError(
           `Failed to exchange token of type '${options.subjectTokenType}'${options.audience ? ` for audience '${options.audience}'` : ''}.`,
-          toOAuth2Error(e)
+          await toOAuth2ErrorAsync(e)
         );
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
@@ -1456,14 +1517,15 @@ export class AuthClient {
       tokenEndpointResponse = await client.genericGrantRequest(
         captureConfig,
         TOKEN_EXCHANGE_GRANT_TYPE,
-        tokenRequestParams
+        tokenRequestParams,
+        this.#dpopOption(captureConfig, requestOptions)
       );
 
       tokenResponse = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
       const err = new TokenExchangeError(
         `Failed to exchange token of type '${options.subjectTokenType}'${options.audience ? ` for audience '${options.audience}'` : ''}.`,
-        toOAuth2Error(e)
+        await toOAuth2ErrorAsync(e)
       );
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
@@ -1572,6 +1634,19 @@ export class AuthClient {
     options: ExchangeProfileOptions & { fullResponse: true },
     requestOptions?: RequestOptions
   ): Promise<ApiResponse<TokenResponse>>;
+  /**
+   * @overload
+   * Exchanges an Auth0 token for an external provider's access token using Token Vault.
+   *
+   * This overload is used when you DO provide a `connection` parameter and `fullResponse: true`.
+   * It does not perform the custom token (profile) exchange described above.
+   *
+   * @param options Token Vault exchange configuration (with `connection` parameter)
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @returns Promise resolving to ApiResponse<TokenResponse> with the external provider's access token
+   * @throws {TokenExchangeError} When exchange fails or validation errors occur
+   * @throws {MissingClientAuthError} When client authentication is not configured
+   */
   public async exchangeToken(
     options: TokenVaultExchangeOptions & { fullResponse: true },
     requestOptions?: RequestOptions
@@ -1580,6 +1655,19 @@ export class AuthClient {
     options: ExchangeProfileOptions,
     requestOptions?: RequestOptions
   ): Promise<TokenResponse>;
+  /**
+   * @overload
+   * Exchanges an Auth0 token for an external provider's access token using Token Vault.
+   *
+   * This overload is used when you DO provide a `connection` parameter.
+   * It does not perform the custom token (profile) exchange described above.
+   *
+   * @param options Token Vault exchange configuration (with `connection` parameter)
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @returns Promise resolving to TokenResponse with the external provider's access token
+   * @throws {TokenExchangeError} When exchange fails or validation errors occur
+   * @throws {MissingClientAuthError} When client authentication is not configured
+   */
   public async exchangeToken(
     options: TokenVaultExchangeOptions,
     requestOptions?: RequestOptions
@@ -1638,12 +1726,18 @@ export class AuthClient {
       const captureConfig = await this.#createConfiguration(configuration.serverMetadata(), capturingFetch);
       let data, capturedResponse;
       try {
-        const tokenEndpointResponse = await client.authorizationCodeGrant(captureConfig, url, {
-          pkceCodeVerifier: options.codeVerifier,
-          maxAge: options.maxAge,
-          // An empty string is unset, as on the authorize side, which sends no `state` for it.
-          expectedState: options.expectedState || undefined,
-        });
+        const tokenEndpointResponse = await client.authorizationCodeGrant(
+          captureConfig,
+          url,
+          {
+            pkceCodeVerifier: options.codeVerifier,
+            maxAge: options.maxAge,
+            // An empty string is unset, as on the authorize side, which sends no `state` for it.
+            expectedState: options.expectedState || undefined,
+          },
+          undefined,
+          this.#dpopOption(captureConfig, requestOptions)
+        );
         data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         capturedResponse = capturingFetch.getCapturedResponse();
         if (!capturedResponse) {
@@ -1652,8 +1746,9 @@ export class AuthClient {
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
         const err = new TokenByCodeError(
-          maxAgeErrorMessage(e, options.maxAge) ?? 'There was an error while trying to request a token.',
-          toOAuth2Error(e)
+          maxAgeErrorMessage(e, options.maxAge, this.#options.clockTolerance ?? 30) ??
+            'There was an error while trying to request a token.',
+          await toOAuth2ErrorAsync(e)
         );
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
@@ -1674,18 +1769,25 @@ export class AuthClient {
     const bareCaptureConfig = await this.#createConfiguration(configuration.serverMetadata(), bareCapturingFetch);
     let tokenResponse: TokenResponse;
     try {
-      const tokenEndpointResponse = await client.authorizationCodeGrant(bareCaptureConfig, url, {
-        pkceCodeVerifier: options.codeVerifier,
-        maxAge: options.maxAge,
-        // An empty string is unset, as on the authorize side, which sends no `state` for it.
-        expectedState: options.expectedState || undefined,
-      });
+      const tokenEndpointResponse = await client.authorizationCodeGrant(
+        bareCaptureConfig,
+        url,
+        {
+          pkceCodeVerifier: options.codeVerifier,
+          maxAge: options.maxAge,
+          // An empty string is unset, as on the authorize side, which sends no `state` for it.
+          expectedState: options.expectedState || undefined,
+        },
+        undefined,
+        this.#dpopOption(bareCaptureConfig, requestOptions)
+      );
 
       tokenResponse = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
       const err = new TokenByCodeError(
-        maxAgeErrorMessage(e, options.maxAge) ?? 'There was an error while trying to request a token.',
-        toOAuth2Error(e)
+        maxAgeErrorMessage(e, options.maxAge, this.#options.clockTolerance ?? 30) ??
+          'There was an error while trying to request a token.',
+        await toOAuth2ErrorAsync(e)
       );
       const _bareCap = bareCapturingFetch.getCapturedResponse();
       err.statusCode = _bareCap?.status;
@@ -1708,15 +1810,20 @@ export class AuthClient {
    * `/passwordless/start` delivers the link but never registers a `code_challenge`, so presenting
    * a verifier at the exchange would be rejected with `invalid_grant`. The `pkceCodeVerifier` option
    * is intentionally omitted, which makes the underlying `openid-client` use its no-PKCE sentinel.
-   * The returned `state` is validated against `options.expectedState` (anti-forgery binding).
+   * The returned `state` is validated against `options.expectedState` (anti-forgery binding). Pass the
+   * `state` that was persisted when the magic link was sent, whenever that request had one, even if the
+   * callback arrives without a `state`: omitting `expectedState` makes the SDK expect no `state`, so a
+   * callback that carries one is rejected and a callback with the `state` stripped is accepted.
    *
    * This is the token-layer primitive used by the session layer's `completePasswordlessMagicLink`.
    * The PKCE-bound {@link AuthClient#getTokenByCode} remains the path for interactive logins.
    *
    * @param url The callback URL containing the authorization `code` and `state`.
-   * @param options Options for the exchange, including the expected `state`. When
-   * `options.expectedState` is omitted, state validation is skipped — the server
-   * layer is then responsible for checking `state` before calling this method.
+   * @param options Options for the exchange, including the expected `state`. Pass
+   * `options.expectedState` with the `state` persisted when the magic link was sent, whenever that
+   * request had one. Omit it only for a link that was sent without a `state`: the callback must then
+   * carry no `state`, otherwise the exchange fails with a `TokenByCodeError` before the token
+   * request is sent.
    *
    * @throws {TokenByCodeError} If state validation fails or the token exchange fails.
    *
@@ -1726,7 +1833,7 @@ export class AuthClient {
    * const tokenResponse = await authClient.getTokenByMagicLinkCode(callbackUrl, {
    *   expectedState: persistedState,
    * });
-   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the code exchange; with `dpopKeyPair` the exchange carries a DPoP proof.
    *
    * @category Passwordless
    */
@@ -1752,9 +1859,13 @@ export class AuthClient {
       const capturingFetch = createCapturingFetch(baseFetch);
       const captureConfig = await this.#createConfiguration(configuration.serverMetadata(), capturingFetch);
       try {
-        const tokenEndpointResponse = await client.authorizationCodeGrant(captureConfig, url, {
-          expectedState: options?.expectedState,
-        });
+        const tokenEndpointResponse = await client.authorizationCodeGrant(
+          captureConfig,
+          url,
+          { expectedState: options?.expectedState },
+          undefined,
+          this.#dpopOption(captureConfig, requestOptions)
+        );
         const data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         const capturedResponse = capturingFetch.getCapturedResponse();
         if (!capturedResponse) {
@@ -1764,7 +1875,7 @@ export class AuthClient {
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
         const message = e instanceof Error && e.message ? e.message : 'There was an error while trying to request a token.';
-        const err = new TokenByCodeError(message, e as OAuth2Error);
+        const err = new TokenByCodeError(message, await toOAuth2ErrorAsync(e));
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
         err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -1777,18 +1888,24 @@ export class AuthClient {
     const capturingFetch = createCapturingFetch(baseFetch);
     const captureConfig = await this.#createConfiguration(configuration.serverMetadata(), capturingFetch);
     try {
-      const tokenEndpointResponse = await client.authorizationCodeGrant(captureConfig, url, {
-        // `pkceCodeVerifier` intentionally omitted: openid-client substitutes its no-PKCE sentinel
-        // (oauth.nopkce). `expectedState` drives oauth.validateAuthResponse for anti-forgery binding.
-        expectedState: options?.expectedState,
-      });
+      const tokenEndpointResponse = await client.authorizationCodeGrant(
+        captureConfig,
+        url,
+        {
+          // `pkceCodeVerifier` intentionally omitted: openid-client substitutes its no-PKCE sentinel
+          // (oauth.nopkce). `expectedState` drives oauth.validateAuthResponse for anti-forgery binding.
+          expectedState: options?.expectedState,
+        },
+        undefined,
+        this.#dpopOption(captureConfig, requestOptions)
+      );
 
       return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
       // Surface the underlying message (e.g. openid-client state-mismatch) instead of a
       // generic string, so a non-token-endpoint failure is not mislabeled as one.
       const message = e instanceof Error && e.message ? e.message : 'There was an error while trying to request a token.';
-      const err = new TokenByCodeError(message, e as OAuth2Error);
+      const err = new TokenByCodeError(message, await toOAuth2ErrorAsync(e));
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
       err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -1843,7 +1960,8 @@ export class AuthClient {
         const tokenEndpointResponse = await client.refreshTokenGrant(
           captureConfig,
           options.refreshToken,
-          additionalParameters
+          additionalParameters,
+          this.#dpopOption(captureConfig, requestOptions)
         );
         const data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         const capturedResponse = capturingFetch.getCapturedResponse();
@@ -1855,7 +1973,7 @@ export class AuthClient {
         if (e instanceof MissingCapturedResponseError) throw e;
         const err = new TokenByRefreshTokenError(
           'The access token has expired and there was an error while trying to refresh it.',
-          toOAuth2Error(e)
+          await toOAuth2ErrorAsync(e)
         );
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
@@ -1872,14 +1990,15 @@ export class AuthClient {
       const tokenEndpointResponse = await client.refreshTokenGrant(
         captureConfig,
         options.refreshToken,
-        additionalParameters
+        additionalParameters,
+        this.#dpopOption(captureConfig, requestOptions)
       );
 
       return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
       const err = new TokenByRefreshTokenError(
         'The access token has expired and there was an error while trying to refresh it.',
-        toOAuth2Error(e)
+        await toOAuth2ErrorAsync(e)
       );
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
@@ -1913,7 +2032,7 @@ export class AuthClient {
     } catch (e) {
       const err = new TokenRevocationError(
         'An error occurred while trying to revoke the token.',
-        toOAuth2Error(e)
+        await toOAuth2ErrorAsync(e)
       );
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
@@ -1930,7 +2049,7 @@ export class AuthClient {
    *
    * @param options Options including the access token and optional expected subject
    *                for OIDC subject-consistency validation.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). With `dpopKeyPair`, the `/userinfo` request carries a DPoP proof, for a DPoP-bound access token.
    * @returns A Promise resolving to the user's profile claims.
    * @throws {UserInfoError} If the /userinfo request fails (HTTP 401/403, network error,
    *         subject mismatch if expectedSubject provided, or missing userinfo_endpoint).
@@ -1988,12 +2107,13 @@ export class AuthClient {
       return await client.fetchUserInfo(
         configuration,
         options.accessToken,
-        options.expectedSubject ?? client.skipSubjectCheck
+        options.expectedSubject ?? client.skipSubjectCheck,
+        this.#dpopOption(configuration, requestOptions)
       );
     } catch (e) {
       throw new UserInfoError(
         'There was an error while trying to retrieve the user info.',
-        toOAuth2Error(e)
+        await toOAuth2ErrorAsync(e)
       );
     }
   }
@@ -2004,7 +2124,7 @@ export class AuthClient {
    * When `options.realm` is set, the `http://auth0.com/oauth/grant-type/password-realm` grant type is used
    * and the application must have it enabled. Otherwise the `password` grant type is used.
    * @param options Options for authenticating with username and password.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). With `dpopKeyPair`, the token request carries a DPoP proof.
    *
    * @throws {TokenByPasswordError} If there was an issue requesting the access token.
    *
@@ -2082,7 +2202,12 @@ export class AuthClient {
       const capturingFetch = createCapturingFetch(baseFetch);
       const captureConfig = await this.#createConfiguration(requestConfig.serverMetadata(), capturingFetch);
       try {
-        const tokenEndpointResponse = await client.genericGrantRequest(captureConfig, grantType, params);
+        const tokenEndpointResponse = await client.genericGrantRequest(
+          captureConfig,
+          grantType,
+          params,
+          this.#dpopOption(captureConfig, requestOptions)
+        );
         const data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         const capturedResponse = capturingFetch.getCapturedResponse();
         if (!capturedResponse) {
@@ -2091,7 +2216,7 @@ export class AuthClient {
         return { data, response: capturedResponse };
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
-        const err = new TokenByPasswordError('There was an error while trying to request a token.', toOAuth2Error(e));
+        const err = new TokenByPasswordError('There was an error while trying to request a token.', await toOAuth2ErrorAsync(e));
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
         err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -2107,14 +2232,15 @@ export class AuthClient {
       const tokenEndpointResponse = await client.genericGrantRequest(
         captureConfig,
         grantType,
-        params
+        params,
+        this.#dpopOption(captureConfig, requestOptions)
       );
 
       return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
       const err = new TokenByPasswordError(
         'There was an error while trying to request a token.',
-        toOAuth2Error(e)
+        await toOAuth2ErrorAsync(e)
       );
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
@@ -2126,15 +2252,16 @@ export class AuthClient {
   /**
    * Exchanges a passwordless email one-time code for a token (OTP grant).
    *
-   * For the `send: 'code'` flow only. Magic links are completed through the standard
-   * authorization-code exchange ({@link AuthClient#getTokenByCode}) plus the redirect
-   * callback, not through this method.
+   * For the `send: 'code'` flow only. Magic links are completed on the redirect callback with
+   * {@link AuthClient#getTokenByMagicLinkCode}, not through this method. Pass it the `expectedState`
+   * persisted when the link was sent; `getTokenByCode` does not apply, because a magic link carries no
+   * PKCE challenge.
    *
    * Tenant prerequisites: a confidential application with the Passwordless OTP grant
    * enabled and an Identifier-First authentication profile.
    *
    * @param options Options containing the email, code, and optional audience/scope.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair).
    *
    * @throws {PasswordlessVerifyError} If the code is invalid, expired, or rate-limited.
    * @throws {PasswordlessVerifyError} On a failed exchange. When the connection requires MFA the
@@ -2187,7 +2314,7 @@ export class AuthClient {
    * Exchanges a passwordless SMS one-time code for a token (OTP grant).
    *
    * @param options Options containing the phone number (E.164), code, and optional audience/scope.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair).
    *
    * @throws {PasswordlessVerifyError} If the phone number is invalid, or the code is invalid,
    *   expired, or rate-limited.
@@ -2266,10 +2393,11 @@ export class AuthClient {
       );
       try {
         const tokenEndpointResponse = await client.genericGrantRequest(
-          captureConfig,
-          'http://auth0.com/oauth/grant-type/passwordless/otp',
-          params
-        );
+              captureConfig,
+              'http://auth0.com/oauth/grant-type/passwordless/otp',
+              params,
+              this.#dpopOption(captureConfig, requestOptions)
+            );
         const data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         const capturedResponse = capturingFetch.getCapturedResponse();
         if (!capturedResponse) {
@@ -2278,7 +2406,7 @@ export class AuthClient {
         return { data, response: capturedResponse };
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
-        const err = new PasswordlessVerifyError('There was an error while trying to request a token.', toOAuth2Error(e));
+        const err = new PasswordlessVerifyError('There was an error while trying to request a token.', await toOAuth2ErrorAsync(e));
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
         err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -2294,14 +2422,15 @@ export class AuthClient {
       const tokenEndpointResponse = await client.genericGrantRequest(
         captureConfig,
         'http://auth0.com/oauth/grant-type/passwordless/otp',
-        params
+        params,
+        this.#dpopOption(captureConfig, requestOptions)
       );
 
       return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
       // `toOAuth2Error` lifts `mfa_token` / `mfa_requirements` from the nested
       // openid-client `cause` so `isMfaRequiredError` can detect an MFA requirement.
-      const err = new PasswordlessVerifyError('There was an error while trying to request a token.', toOAuth2Error(e));
+      const err = new PasswordlessVerifyError('There was an error while trying to request a token.', await toOAuth2ErrorAsync(e));
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
       err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -2312,7 +2441,7 @@ export class AuthClient {
   /**
    * Retrieves a token by exchanging client credentials.
    * @param options Options for retrieving the token.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). With `dpopKeyPair`, the token request carries a DPoP proof.
    *
    * @throws {TokenByClientCredentialsError} If there was an issue requesting the access token.
    *
@@ -2352,7 +2481,11 @@ export class AuthClient {
       }
 
       try {
-        const tokenEndpointResponse = await client.clientCredentialsGrant(captureConfig, params);
+        const tokenEndpointResponse = await client.clientCredentialsGrant(
+          captureConfig,
+          params,
+          this.#dpopOption(captureConfig, requestOptions)
+        );
         const data = TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
         const capturedResponse = capturingFetch.getCapturedResponse();
         if (!capturedResponse) {
@@ -2361,7 +2494,7 @@ export class AuthClient {
         return { data, response: capturedResponse };
       } catch (e) {
         if (e instanceof MissingCapturedResponseError) throw e;
-        const err = new TokenByClientCredentialsError('There was an error while trying to request a token.', toOAuth2Error(e));
+        const err = new TokenByClientCredentialsError('There was an error while trying to request a token.', await toOAuth2ErrorAsync(e));
         const _cap = capturingFetch.getCapturedResponse();
         err.statusCode = _cap?.status;
         err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -2386,11 +2519,15 @@ export class AuthClient {
         params.append('scope', scope);
       }
 
-      const tokenEndpointResponse = await client.clientCredentialsGrant(captureConfig, params);
+      const tokenEndpointResponse = await client.clientCredentialsGrant(
+        captureConfig,
+        params,
+        this.#dpopOption(captureConfig, requestOptions)
+      );
 
       return TokenResponse.fromTokenEndpointResponse(tokenEndpointResponse);
     } catch (e) {
-      const err = new TokenByClientCredentialsError('There was an error while trying to request a token.', toOAuth2Error(e));
+      const err = new TokenByClientCredentialsError('There was an error while trying to request a token.', await toOAuth2ErrorAsync(e));
       const _cap = capturingFetch.getCapturedResponse();
       err.statusCode = _cap?.status;
       err.headers = _cap ? filterSensitiveHeaders(_cap.headers) : undefined;
@@ -2466,6 +2603,8 @@ export class AuthClient {
    *   does not use `https` and `allowInsecureRequests` is not set.
    *
    * @returns An object containing the `sid` and `sub` claims from the logout token, and `iss`, the verified issuer of the logout token.
+   *   A logout token needs at least one of `sid` and `sub`, so the other is `undefined` at runtime even though
+   *   both are typed as `string`; check which one is present.
    *
    * @category Backchannel Logout
    */

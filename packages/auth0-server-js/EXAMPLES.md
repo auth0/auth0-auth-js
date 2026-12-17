@@ -15,6 +15,7 @@
   - [Configuring a `customFetch` implementation](#configuring-a-customfetch-implementation)
   - [Configuring an issuer URL and local development over http](#configuring-an-issuer-url-and-local-development-over-http)
   - [Configuring a request time limit](#configuring-a-request-time-limit)
+  - [Configuring the clock options](#configuring-the-clock-options)
   - [Configuring discovery cache](#configuring-discovery-cache)
 - [Multiple Custom Domains (MCD)](#multiple-custom-domains-mcd)
   - [Dynamic Domain Resolver](#dynamic-domain-resolver)
@@ -43,6 +44,7 @@
   - [Using Pushed Authorization Requests and Rich Authorization Requests](#using-pushed-authorization-requests-and-rich-authorization-requests)
   - [Passing `StoreOptions`](#passing-storeoptions)
 - [Completing Interactive Login](#completing-interactive-login)
+  - [Logging in again without logging out](#logging-in-again-without-logging-out)
   - [Retrieving `appState`](#retrieving-appstate)
   - [Passing `StoreOptions`](#passing-storeoptions-1)
 - [Starting Link User](#starting-link-user)
@@ -78,12 +80,18 @@
   - [Target: redeeming the Session Transfer Token](#target-redeeming-the-session-transfer-token)
   - [Reading the `act` claim on the impersonation session](#reading-the-act-claim-on-the-impersonation-session)
 - [Retrieving the logged-in User](#retrieving-the-logged-in-user)
+  - [Keeping the user up to date](#keeping-the-user-up-to-date)
   - [Passing `StoreOptions`](#passing-storeoptions-8)
 - [Retrieving the Session Data](#retrieving-the-session-data)
   - [Passing `StoreOptions`](#passing-storeoptions-9)
 - [Retrieving an Access Token](#retrieving-an-access-token)
   - [Using Multi-Resource Refresh Tokens (MRRT)](#using-multi-resource-refresh-tokens-mrrt)
   - [Modifying Token Scopes](#modifying-token-scopes)
+  - [Granted scopes and the token cache](#granted-scopes-and-the-token-cache)
+  - [Updating the session after a refresh](#updating-the-session-after-a-refresh)
+  - [Forcing a refresh](#forcing-a-refresh)
+  - [Refreshing before expiry](#refreshing-before-expiry)
+  - [Choosing the authorization scheme](#choosing-the-authorization-scheme)
   - [Passing `StoreOptions`](#passing-storeoptions-10)
 - [Retrieving an Access Token for a Connection](#retrieving-an-access-token-for-a-connection)
   - [Passing `StoreOptions`](#passing-storeoptions-11)
@@ -109,6 +117,7 @@
   - [`logout()` applies `RequestOptions` to revocation only](#logout-applies-requestoptions-to-revocation-only)
   - [Sub-client argument shapes](#sub-client-argument-shapes)
   - [Methods that do not accept `RequestOptions`](#methods-that-do-not-accept-requestoptions)
+- [Using DPoP](#using-dpop)
 - [Enterprise Connect](#enterprise-connect)
   - [Domain Discovery](#enterprise-connect-domain-discovery)
   - [Handling the Callback](#enterprise-connect-callback)
@@ -659,6 +668,27 @@ const limitedFetch = config.httpTimeout === undefined ? fetch : createTimeoutFet
 
 `createTimeoutFetch` throws a `TypeError` if the limit is not valid.
 
+### Configuring the clock options
+
+The SDK checks the `exp` and `nbf` claims of the ID tokens it receives and, when `maxAge` is set, their `auth_time`. If your server's clock differs from Auth0's, those checks can refuse a valid token. Two options adjust them, both in seconds, and both passed to the underlying `AuthClient`:
+
+- `clockSkew`: the offset between your server's clock and Auth0's, positive when your clock is behind. It is also applied to the `iat` of the DPoP proofs the SDK creates. Defaults to `0`; must be a finite number.
+- `clockTolerance`: how far past `exp` (or before `nbf`) a token is still accepted. Defaults to 30; must be a finite number of 0 or more.
+
+```ts
+const serverClient = new ServerClient({
+  domain: '<AUTH0_DOMAIN>',
+  clientId: '<AUTH0_CLIENT_ID>',
+  clientSecret: '<AUTH0_CLIENT_SECRET>',
+  clockSkew: 5, // this server's clock is 5 seconds behind
+  clockTolerance: 60,
+  transactionStore,
+  stateStore,
+});
+```
+
+Any other value makes the constructor throw `InvalidConfigurationError`. `maxAge` is a security setting: a larger `clockTolerance` widens the accepted login age by the same amount. Fix the server clock (NTP) rather than raising the tolerance where you can.
+
 ### Configuring discovery cache
 
 By default, the SDK caches discovery metadata and JWKS in memory using an LRU cache
@@ -1019,6 +1049,21 @@ fastify.get('/auth/callback', async (request, reply) => {
 });
 ```
 
+After a login started with `startInteractiveLogin()`, the result of `completeInteractiveLogin()` also tells you whether the anonymous session you read is the one the login was started with. `anonymousSessionLinked` is `true` when a transfer ticket was sent for that anonymous session at login, and the anonymous session at the callback is still the same one. It is `false` when no ticket was sent, or when the anonymous session at the callback is missing, unreadable or a different one, for example because the anonymous cookie was replaced between the redirect and the callback. To merge only data that belongs to the browser that started the login, check it:
+
+```ts
+const { anonymousSessionLinked } = await serverClient.completeInteractiveLogin(
+  new URL(request.url, appBaseUrl),
+  storeOptions
+);
+
+if (anonymousSession?.sub && user && anonymousSessionLinked) {
+  await mergeCart(anonymousSession.sub, user.sub);
+}
+```
+
+The same value is passed to `beforeSessionSaved` as `context.anonymousSessionLinked`, while the anonymous session is still in the store. It means that the ticket was sent, not that Auth0 linked the session: Auth0 can discard an expired or replayed ticket. It is `undefined` when no `anonymousStore` is configured, and the logins that do not go through `/authorize` do not set it.
+
 This is a merge in your own application: your cart, your analytics, your database. Auth0 links the anonymous session to the login automatically when `startInteractiveLogin()` is used (see [Linking the anonymous session to the user created at login](#linking-the-anonymous-session-to-the-user-created-at-login)), but that linking does not merge your application data — moving guest data into the user's account is still your responsibility.
 
 `sub` is the only key you get, so store your anonymous data under it from the start. If you only ever mint tokens for audiences with token encryption enabled, `sub` will never be populated and this merge cannot work — make sure at least one of your audiences is non-encrypted if you need the anonymous identity.
@@ -1059,6 +1104,8 @@ try {
 `startInteractiveLogin()` links an active anonymous session to the user at login automatically. When `anonymousStore` is configured and a session is in the store, the SDK mints a **Session Transfer Ticket** before the redirect and appends it to the `/authorize` URL as `anon_transfer_token`. Auth0 redeems the ticket during authorization and makes the anonymous session available to Actions as `event.anonymous_session`.
 
 No extra configuration is required. The ticket is a short-lived (30-second) stateless JWE and is consumed once. If minting the ticket fails for any reason, login continues without it — the anonymous session is simply not linked on that attempt (fail-open). Auth0 also fails open if the ticket has expired by the time `/authorize` processes it, so a slow network or a delayed redirect does not block login.
+
+When the ticket is sent, the login transaction keeps a SHA-256 digest of the anonymous session token (never the token itself). At the callback, `completeInteractiveLogin()` compares it with the anonymous session it finds and reports the result as `anonymousSessionLinked`; see [Merging what the visitor did before they logged in](#merging-what-the-visitor-did-before-they-logged-in).
 
 The logins that do not go through `/authorize` cannot carry the ticket. `passkey.complete()`, `passkey.getToken()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `loginBackchannel()`, and `loginWithCustomTokenExchange()` take no anonymous session parameter, and Auth0 ignores any anonymous session on those endpoints. For those flows, do the merge in your own application as shown in [Merging what the visitor did before they logged in](#merging-what-the-visitor-did-before-they-logged-in).
 
@@ -1317,6 +1364,22 @@ await auth.completeInteractiveLogin(url);
 ```
 
 > The url passed to `completeInteractiveLogin` is the URL Auth0 redirects the user back to after successful authentication, and should contain `state` and either `code` or `error`.
+
+To change the session before it is saved, pass a `beforeSessionSaved` hook as the fourth argument; see [Changing the session before it is saved](#changing-the-session-before-it-is-saved).
+
+### Logging in again without logging out
+
+A login is a new authentication, so the session reflects the login that just happened. When a user who already has a session logs in again without logging out:
+
+- For the same user, `user`, the session ID (`sid`) and the session start time, which `absoluteDuration` counts from, come from the new login. Tokens for other audiences are kept.
+- The new token replaces every older token for its audience, whatever their scope. An older token was issued before this login, for example before a step-up, so it is not served any more. When the new token was granted every scope an older one had, a later `getAccessToken()` for the older one's scope is still served from the session. Otherwise that call asks Auth0 for a new token.
+- For another organization (`org_id`), or when the user leaves an organization, the session is replaced, so tokens issued in the previous organization are not carried over. The SDK compares the `org_id` of the new ID token with the `org_id` of the stored `user`:
+  - If a login `beforeSessionSaved` hook removes `org_id` from `user`, the SDK cannot see the organization of the session, so a later login without an organization keeps the tokens of the previous one. Keep `org_id` in `user` if you rely on this.
+  - `loginWithCustomTokenExchange()` does not get `org_id` in its ID token (Auth0 puts it only in the access token), so this rule does not cover it: an exchange that enters an organization, or moves to another one after an earlier exchange, keeps the tokens of the session. After an interactive login into an organization, an exchange starts a new session, also for the same organization.
+- For another domain (with a `domain` resolver), the session is replaced too, so tokens issued by the other domain are not carried over.
+- For another user, the session is replaced, as before.
+
+This applies to `completeInteractiveLogin()`, `completeLinkUser()`, `completeUnlinkUser()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `completePasswordlessDbConnection()`, `loginBackchannel()`, `loginWithCustomTokenExchange()`, `passkey.getToken()`, `passkey.complete()`, and `mfa.verify()` with `origin: 'login'`. A token refresh with `getAccessToken()` is not a login: it keeps the session ID and the session start time, and updates the user as described in [Keeping the user up to date](#keeping-the-user-up-to-date).
 
 ### Retrieving `appState`
 
@@ -1644,6 +1707,8 @@ await serverClient.passkey.complete({ credential, verification }, storeOptions);
 The SDK takes the `authSession`, `realm`, `organization` and domain from the stored flow, never from the request. In resolver mode, the tenant that started the flow is used.
 
 On success, the resulting session is persisted to the State Store, exactly like an interactive login. Afterwards, [`getUser()`](#retrieving-the-logged-in-user), [`getAccessToken()`](#retrieving-an-access-token) and [`logout()`](#logout) all work as usual.
+
+A passkey login is a new login. When a session already exists for the same user, `user`, `sid` and the session start time come from this login, and the tokens for other audiences are kept. A login into another organization replaces the session.
 
 When using Rich Authorization Requests (RAR), `passkey.complete()` returns the granted `authorizationDetails`:
 
@@ -2143,6 +2208,18 @@ By default the actor is the agent session's ID token, and the SDK refreshes it a
 
 - It gets the same `requestOptions` as the exchange, so `signal` cancels it and `headers`/`customFetch` apply to it.
 - When it fails, the `actor_unavailable` error carries the server's error as `cause`, with `error.statusCode`/`error.headers` as in `getAccessToken`. If the refresh needs MFA, `isMfaRequiredError(error)` narrows it and `error.cause.mfa_token` lets you continue with `serverClient.mfa`.
+- The refreshed session runs through `beforeSessionSaved`, when you pass one, before it is saved. As in `getAccessToken`, the SDK updates `user` from the new ID token before the hook runs; use the hook to change that or to add to the session:
+
+```ts
+const result = await serverClient.requestSessionTransferToken({
+  subjectToken,
+  subjectTokenType: 'urn:acme:customer-subject',
+  beforeSessionSaved: (stateData, { idTokenClaims }) =>
+    idTokenClaims
+      ? { ...stateData, user: { ...stateData.user, roles: idTokenClaims.roles } as StateData['user'] }
+      : stateData,
+});
+```
 
 To supply the acting party explicitly, pass `actor`. An explicit `actor` takes precedence and **the session is not read at all** — the SDK never touches the state store, so this also works where there is no logged-in agent:
 
@@ -2364,6 +2441,30 @@ await serverClient.completePasswordless(
 );
 ```
 
+### Changing the session before it is saved
+
+Every login that saves a session takes a fourth argument with a `beforeSessionSaved` hook: `completeInteractiveLogin()`, `completeLinkUser()`, `completeUnlinkUser()`, `loginBackchannel()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `completePasswordlessDbConnection()`, `loginWithCustomTokenExchange()`, `passkey.getToken()`, `passkey.complete()` and `mfa.verify()`. It runs once the session is built, before it is saved, and receives the session and `{ idTokenClaims, authorizationDetails }`. For `completeInteractiveLogin()`, `completeLinkUser()` and `completeUnlinkUser()` the second argument also has the `appState` of the login; the other logins have none.
+
+- The state it returns is saved exactly as returned.
+- If it throws, the error reaches you unchanged and nothing is saved: no session is written and the anonymous session is kept. The code, OTP, passkey assertion, MFA token, backchannel request or subject token is already spent, so the user has to start a new login.
+- It is not called when the login is rejected before the session is built, for example with `SessionExpiredError`.
+- It does not run on a refresh. A refresh writes the claims of the new ID token to `user`, so a claim the hook removed comes back. To keep the change, pass the same change as the `beforeSessionSaved` hook of `getAccessToken()` and `requestSessionTransferToken()`.
+
+```ts
+await serverClient.completePasswordless(
+  { connection: 'email', email: 'user@example.com', verificationCode: '123456' },
+  storeOptions,
+  undefined, // requestOptions
+  {
+    // Keep only the claims the app needs in the session.
+    beforeSessionSaved: (stateData, { idTokenClaims }) => ({
+      ...stateData,
+      user: stateData.user && { sub: stateData.user.sub, name: idTokenClaims?.name as string | undefined },
+    }),
+  }
+);
+```
+
 ## Retrieving the logged-in User
 
 The SDK's `getUser()` can be used to retrieve the current logged-in user:
@@ -2371,6 +2472,21 @@ The SDK's `getUser()` can be used to retrieve the current logged-in user:
 ```ts
 await serverClient.getUser();
 ```
+
+### Keeping the user up to date
+
+`getUser()` returns the claims of the ID token that the SDK received at login. When the SDK refreshes the tokens, which `getAccessToken()` does when it needs a new access token, each claim of the new ID token is written to the user. A change to the profile in Auth0, for example a new name, then shows up after the next refresh. The user does not need to log in again.
+
+A few things to know:
+
+- The claims about the login that started the session keep their values from that login: `sid`, `auth_time`, `amr`, `acr`, `nonce`, `session_expiry` and `act`. A refresh is not a new login, and Auth0 does not repeat all of these claims in the ID token of a refresh. A refresh never adds one that the login did not have.
+- `iat` and `exp` belong to the latest ID token, so they move forward with every refresh. Use `auth_time`, when it is present, for the time of the login.
+- A claim that the ID token of a refresh does not carry keeps its value in the user. The claims of an ID token follow the scope of the request: a refresh with `getAccessToken({ scope: 'openid', mergeScopes: false })` gets an ID token with `sub` only, because `profile` and `email` were not asked for. So a refresh for another `audience`, or for less scope than the login, updates the claims it carries and never removes one.
+- That also means a claim that is removed in Auth0, for example a custom claim that a Post-Login Action no longer sets or a profile field that was cleared, stays in `getUser()` until the user logs in again. A changed value does show up. In an Action, `event.transaction.protocol` is `oauth2-refresh-token` during a refresh, so an Action can set a custom claim on a refresh too.
+- What a login `beforeSessionSaved` hook did to `user` is not repeated on a refresh: a claim it removed comes back when the ID token of a refresh carries it. To keep that change, pass the same change as the `beforeSessionSaved` hook of `getAccessToken()` (see [Updating the session after a refresh](#updating-the-session-after-a-refresh)) and of `requestSessionTransferToken()`. A field the hook added that is not a claim of the ID token is kept.
+- A refresh normally happens only when the SDK needs a new access token, for example because the current one has expired. Until then the user does not change. There are two exceptions. `getAccessToken({ fullResponse: true })` skips the cache and refreshes, when the session can refresh (it throws first without a refresh token, or without an `audience` when the refresh token is known to belong to another API). And `requestSessionTransferToken()` refreshes the agent session when its ID token has expired, even while the access token is still valid, and the user follows that refresh too, so it can change before `getAccessToken()` needs a new access token. If Auth0 refuses the refresh, for example because the user is blocked, `getAccessToken()` throws and the user stays as it is.
+- When the refresh returns no ID token, which happens when the `openid` scope is not part of it, the user stays as it is.
+- To read the latest profile right away, call `getUserInfo()` with an access token (see [Retrieving User Information](#retrieving-user-information), and pass `expectedSubject: user.sub`), or log the user in again. A login takes the user from the new ID token, also when the user did not log out first (see [Logging in again without logging out](#logging-in-again-without-logging-out)).
 
 ### Passing `StoreOptions`
 
@@ -2416,7 +2532,20 @@ const accessToken = await serverClient.getAccessToken();
 
 The SDK will cache the token internally, and return it from the cache when not expired. When no token is found in the cache, or the token is expired, calling `getAccessToken()` will call Auth0 to retrieve a new token and update the cache.
 
+When the call refreshes, the user that `getUser()` returns is updated from the new ID token as well. Read more in [Keeping the user up to date](#keeping-the-user-up-to-date).
+
 In order to do this, the SDK needs access to a Refresh Token. By default, the SDK is configured to request the `offline_access` scope. If you override the scopes, ensure to always include `offline_access` if you want to be able to retrieve and refresh an access token.
+
+### Which token is returned without an `audience`
+
+Without an `audience`, `getAccessToken()` uses the audience of the latest login, even when that login asked for a different audience than the one configured on the client. The scope still applies: the latest login's token is returned only when it covers the `scope` you pass, or the configured scope. Otherwise it is refreshed, as below, as it is when it has expired.
+
+When that token has expired, the SDK refreshes it without requesting an audience, so Auth0 issues the new token for the audience of the session's refresh token. The SDK records that audience when a login returns a refresh token, so it knows whether the refresh will give the latest login's API a new token.
+
+> [!NOTE]
+> If the latest login returned no refresh token (for example, it did not request `offline_access`), the session keeps the refresh token of an earlier login, which Auth0 would refresh for that earlier login's audience. If the session records that audience and it differs from the latest login's, then once the latest login's token expires, `getAccessToken()` without an `audience` throws a `TokenByRefreshTokenError` without sending a refresh, as it does when the session has no refresh token at all. In that case it never returns a token for another API. Request `offline_access` on every login, or pass `audience` to get a token for a specific API, as below.
+>
+> A session saved by an earlier version of the SDK, or whose refresh token was replaced outside the SDK, has no recorded audience until the next login that returns a refresh token. Until then, the SDK cannot tell, so a refresh without an `audience` is sent and stored under the latest login's audience, as before. The recorded audience can also be wrong once, when a tenant moves from reusable to rotating refresh tokens and the first refresh after the move passes an `audience`: Auth0 then issues the new refresh token for that audience, and the SDK cannot tell.
 
 ### Using Multi-Resource Refresh Tokens (MRRT)
 
@@ -2439,30 +2568,139 @@ const accessToken = await serverClient.getAccessToken({
 
 ### Modifying Token Scopes
 
-When retrieving an access token for the same audience, you can modify the scopes by passing the `scope` parameter:
+When retrieving an access token, you can ask for more scopes by passing the `scope` parameter. The SDK merges it with the configured scope (`authorizationParams.scope`), without duplicates, and sends the merged scope to Auth0:
 
 ```ts
-// Downscope: Request fewer permissions than originally granted
-// If original access token had 'read:profile write:profile',
-// you can request only 'read:profile'
+// With authorizationParams.scope set to 'openid profile email offline_access read:profile',
+// this asks Auth0 for 'openid profile email offline_access read:profile delete:profile'
 const accessToken = await serverClient.getAccessToken({
-  scope: 'read:profile'
+  scope: 'delete:profile'
 });
 ```
 
-Depending on your application's refresh token policies, you can also request additional scopes beyond those in the original access token:
+Depending on your application's refresh token policies, Auth0 can grant scopes beyond those in the original access token.
+
+Without a `scope`, a refresh sends no scope at all, also when you pass an `audience` or `refresh: true`. Auth0 then answers with the scope of the grant, so a login that asked for more than `authorizationParams.scope` is not narrowed down to it. The configured scope is still what the SDK looks the token up by.
+
+To ask for fewer permissions than configured (downscoping), pass `mergeScopes: false`. The SDK then asks for, and sends, the `scope` you pass and nothing else:
 
 ```ts
-// Request additional scopes (e.g., adding 'delete:profile')
-// If original access token had 'read:profile write:profile',
-// you can request 'delete:profile' if allowed by your refresh token policies
+// Downscope: if the original access token had 'read:profile write:profile',
+// you can request only 'read:profile'
 const accessToken = await serverClient.getAccessToken({
-  scope: 'read:profile write:profile delete:profile'
+  scope: 'read:profile',
+  mergeScopes: false
 });
 ```
 
 > [!NOTE]
 > Downscoping (requesting fewer permissions) is always permitted. However, requesting scopes beyond those in the original grant depends on your application's refresh token policies.
+
+`mergeScopes: false` changes what the SDK sends to Auth0, not what a cached token carries. A token that is still valid and was saved for a wider scope than the one you pass covers it, so it is returned without a request, and it can carry more scopes than you asked for. Check `tokenSet.scope`, or pass `refresh: true` to ask Auth0 for a new token with exactly the scope you pass.
+
+### Granted scopes and the token cache
+
+Auth0 can grant fewer scopes than were asked for without returning an error. For example, it leaves out `offline_access` for an API that does not allow offline access. The `scope` of the returned token set is always what Auth0 granted, so check it before using the token:
+
+```ts
+const tokenSet = await serverClient.getAccessToken({ scope: 'write:profile' });
+
+if (!tokenSet.scope?.split(' ').includes('write:profile')) {
+  // Auth0 did not grant write:profile
+}
+```
+
+The SDK caches each token under the scope it asked for, not only under the scope Auth0 granted. A later call that asks for the same scopes, or for fewer, is served from the cache until the token expires, even when the granted scope lacks some of them. Changes to what Auth0 would grant (permissions, Actions, API settings) are picked up when the token is next refreshed.
+
+### Updating the session after a refresh
+
+`getAccessToken` accepts a fourth argument with a `beforeSessionSaved` hook. It runs only when the SDK called Auth0 for a new token: after the new tokens are merged into the session and before it is saved. The state it returns is saved exactly as returned. It is not called when a cached token is served.
+
+The SDK already writes the claims of the new ID token to `user` (see [Keeping the user up to date](#keeping-the-user-up-to-date)). Use the hook to change that, for example to repeat what a login `beforeSessionSaved` hook does, or to remove a claim. For example, to copy a claim of the new ID token into `user` under another name:
+
+```ts
+import type { StateData } from '@auth0/auth0-server-js';
+
+const tokenSet = await serverClient.getAccessToken({ audience: 'https://api.example.com' }, storeOptions, undefined, {
+  beforeSessionSaved: (stateData, { idTokenClaims }) =>
+    // `idTokenClaims` is `undefined` when the refresh returned no ID token.
+    idTokenClaims
+      ? { ...stateData, user: { ...stateData.user, roles: idTokenClaims.roles } as StateData['user'] }
+      : stateData,
+});
+```
+
+The context also carries `previousStateData`: the session as it was stored before the refresh. It is a copy, so changing it changes nothing. Use it to compare with the new state, or to carry over a value the new state should keep:
+
+```ts
+const tokenSet = await serverClient.getAccessToken({ audience: 'https://api.example.com' }, storeOptions, undefined, {
+  beforeSessionSaved: (stateData, { previousStateData }) => {
+    // Keep a value your login hook added to `user`, which the claims of the new ID token do not carry.
+    const tenant = previousStateData?.user?.tenant;
+    return tenant && stateData.user ? { ...stateData, user: { ...stateData.user, tenant } } : stateData;
+  },
+});
+```
+
+`previousStateData` is also set for `requestSessionTransferToken()` and for an MFA step-up of the same session (`mfa.verify()` with `origin: 'refresh'`). It is `undefined` on every login, which builds a new session.
+
+> [!WARNING]
+> If the hook throws, the error reaches the caller and nothing is saved. With refresh token rotation, Auth0 has already issued a new refresh token at that point, and it is lost. The next refresh uses the old refresh token, which Auth0 can reject, so the user may have to log in again. Avoid throwing from this hook unless you also end the session.
+
+The hook can be async. If the session changes while it runs, for example a logout or a login in another tab, or another refresh that rotated the refresh token, the SDK does not save the state the hook returned, so the logout is not undone and the newer session is not replaced. `getAccessToken` still returns the new token.
+
+### Forcing a refresh
+
+Pass `refresh: true` to skip the cache and get a new access token from Auth0, even when the cached one is still valid. Use it when an API rejects the token (revoked, permissions changed), or to pick up new claims:
+
+```ts
+const tokenSet = await serverClient.getAccessToken({
+  audience: 'https://api.example.com',
+  refresh: true,
+});
+```
+
+A refresh token is required; without one, `getAccessToken` throws `TokenByRefreshTokenError`.
+
+> [!WARNING]
+> Do not run forced refreshes in parallel for one session. Each call sends the same refresh token, and with refresh token rotation (and no reuse interval) the second one is answered with `invalid_grant`, Auth0 revokes the token family, and the user has to log in again.
+
+### Refreshing before expiry
+
+By default, a cached access token is served until it expires, so a token with one second left can still be returned and then fail at the API. Set `tokenRefreshBuffer` to refresh it that many seconds early:
+
+```ts
+const serverClient = new ServerClient({
+  domain: '<AUTH0_DOMAIN>',
+  clientId: '<AUTH0_CLIENT_ID>',
+  clientSecret: '<AUTH0_CLIENT_SECRET>',
+  // Treat a cached token as expired 60 seconds before its `expiresAt`.
+  tokenRefreshBuffer: 60,
+  transactionStore,
+  stateStore,
+});
+```
+
+The buffer applies to `getAccessToken`, `getAccessTokenForConnection` and `anonymous.getAccessToken`. It defaults to `0` and must be a finite number >= 0; any other value makes the constructor throw `InvalidConfigurationError`. Keep it well below your access token lifetime, otherwise every call refreshes.
+
+The buffer only moves a renewal earlier, so it applies only when there is something to renew with. When the session has no refresh token, or a call without an `audience` cannot use the session's refresh token because it belongs to another API, `getAccessToken` serves a cached token until it expires. When there is no token to exchange (no refresh token, or with the access token subject no valid access token), `getAccessTokenForConnection` does the same with a cached connection token. `anonymous.getAccessToken` always applies it, because it renews with the anonymous session token.
+### Choosing the authorization scheme
+
+The token set carries the `tokenType` returned by Auth0, lowercased: `'bearer'` or `'dpop'`. Use it to build the `Authorization` header, instead of assuming `Bearer`. Even with DPoP enabled, the server can decline to bind a token and return a Bearer token:
+
+```ts
+// Pass the same key used at login, so a refresh sends a DPoP proof.
+const tokenSet = await serverClient.getAccessToken({ audience: 'https://api.example.com' }, undefined, { dpopKeyPair });
+
+const scheme = tokenSet.tokenType?.toLowerCase() === 'dpop' ? 'DPoP' : 'Bearer';
+const headers: Record<string, string> = { Authorization: `${scheme} ${tokenSet.accessToken}` };
+```
+
+Pass the same `dpopKeyPair` you used at login. Without it, a refresh sends no DPoP proof, so Auth0 returns a Bearer token that replaces the DPoP token, with no error. The key only matters when a refresh happens: a cached token that is still valid is returned without any request.
+
+For a DPoP token, each request to your API also needs a `DPoP` header: an ES256 JWT (`typ: dpop+jwt`, with the public key in the `jwk` header) signed with the same key, whose claims are `jti`, `iat`, `htm` (the HTTP method), `htu` (the URL without query or fragment) and `ath` (the base64url SHA-256 of the access token), as described in [RFC 9449](https://www.rfc-editor.org/rfc/rfc9449).
+
+`tokenType` is `undefined` for tokens stored before this field existed, until their next refresh. It is never set on anonymous tokens (`anonymous.createSession()` / `anonymous.getAccessToken()`), which are always Bearer.
 
 ### Passing `StoreOptions`
 
@@ -2503,6 +2741,8 @@ const accessTokenForGoogle = await serverClient.getAccessTokenForConnection({ co
 The SDK will cache the token internally, and return it from the cache when not expired. When no token is found in the cache, or the token is expired, calling `getAccessTokenForConnection()` will call Auth0 to retrieve a new token and update the cache.
 
 In order to do this, the SDK needs access to a Refresh Token. By default, the SDK is configured to request the `offline_access` scope. If you override the scopes, ensure to always include `offline_access` if you want to be able to retrieve and refresh an access token for a connection.
+
+To exchange the session's access token instead, pass `subjectTokenType: 'urn:ietf:params:oauth:token-type:access_token'`. The SDK then sends a valid access token of the configured `audience`, and needs no refresh token. Auth0 accepts an access token as the subject only when the client that makes the request is the one linked to that token's API. The SDK always uses the configured client, so this works only when your app's client is that client; otherwise Auth0 answers with `invalid_request` ("This client is not a resource server and cannot exchange access tokens"), and you should use the default refresh token subject.
 
 ### Passing `StoreOptions`
 
@@ -2597,6 +2837,8 @@ No configuration or code change is required. When the claim is present, the SDK:
 - caps the session cookie lifetime at the ceiling as a defense-in-depth backstop.
 
 `getAccessTokenForConnection()` is **not** capped by the ceiling: connection (Token Vault) tokens are the upstream IdP's own tokens, governed by that IdP's `expires_in` rather than the Auth0 session, so they keep working past the ceiling.
+
+Every login reads the claim, not only `completeInteractiveLogin()`: `loginBackchannel()`, `completePasswordless()`, `completePasswordlessMagicLink()`, `completePasswordlessDbConnection()`, `loginWithCustomTokenExchange()`, `passkey.getToken()`, `passkey.complete()` and `mfa.verify()` do too. Each one sets `sessionExpiresAt` from its own ID token, so logging in again replaces the ceiling of the earlier login, or clears it when the new login has none. A login whose ceiling is already in the past throws `SessionExpiredError` and saves nothing.
 
 This is layered **on top of** your existing idle and absolute session timeouts — it does not replace them. The session ends at whichever limit is reached first.
 
@@ -2713,7 +2955,7 @@ const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:3000',
 // The URL carries `id_token_hint`, so Auth0 doesn't ask the user to confirm
 ```
 
-The specification says the server should accept an expired ID token here, so the SDK doesn't refresh it first. As `auth0-auth-js` recommends, the SDK only sends an ID token that has a `sid` claim, which names the Auth0 session it belongs to, and that was issued to your application. Not every ID token has a `sid`. Otherwise, the SDK sends the session's `sid` as `logout_hint` when it knows it. When it knows no `sid` at all, as after a passkey or passwordless login, it sends no hint, because an ID token without a `sid` names no session, and Auth0 asks the user. With no session, it adds no hint either.
+The specification says the server should accept an expired ID token here, so the SDK doesn't refresh it first. The SDK sends the ID token when it was issued to your application, also when it has no `sid` claim, as after a passkey or passwordless login. Auth0 accepts such a token, skips the page and ends the session of its own cookie. Auth0 refuses an ID token issued to another application, so the SDK then sends the session's `sid` as `logout_hint` when it knows it. With no session, it adds no hint.
 
 Use the `hint` option to choose what the SDK sends:
 
@@ -3327,3 +3569,42 @@ await serverClient.database.signUp(
 - `startInteractiveLogin`, `startLinkUser` and `startUnlinkUser` build a redirect URL through the underlying auth-js URL builders, which do not accept `RequestOptions`. (They may still trigger a one-time OIDC discovery fetch on a cold cache.)
 - `buildSessionTransferRedirect` is a pure URL builder and performs no request at all.
 - `handleBackchannelLogout` is excluded because the auth-js method it delegates to, `verifyLogoutToken`, takes no `requestOptions`. Its JWKS fetch therefore always uses the client's configured `customFetch` and cannot be given a per-request `signal`. A future auth-js minor may close this gap.
+
+## Using DPoP
+
+[DPoP](https://www.rfc-editor.org/rfc/rfc9449) (RFC 9449) binds the access token to a key pair that your server holds. Pass the key pair as `dpopKeyPair` in the `RequestOptions` argument of the calls that need it.
+
+Use one stable ES256 (P-256) key pair for the whole application. The session does not store the key, so your application must keep it and pass it again on every call. Generate it once as extractable, store the JWKs (encrypted, in your secret store), and import them at start-up. A key that lives only in one process breaks after a restart or on a second instance: the cached DPoP token is still served, but the next proof uses a different key, so `getUserInfo()` fails with a 401. `jose` is a dependency of this SDK, not of your app: install it (`npm install jose`) to use it in the sample. A token refresh without it sends no proof, and Auth0 silently returns a Bearer token that replaces the stored DPoP token, with no error.
+
+```ts
+import { calculateJwkThumbprint } from 'jose';
+
+// First run only: generate an extractable P-256 (ES256) key and store both JWKs securely.
+const generated = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+const privateJwk = await crypto.subtle.exportKey('jwk', generated.privateKey);
+const publicJwk = await crypto.subtle.exportKey('jwk', generated.publicKey);
+
+// Every start-up: import the stored JWKs, so every instance and every restart uses the same key.
+const algorithm = { name: 'ECDSA', namedCurve: 'P-256' };
+const dpopKeyPair: CryptoKeyPair = {
+  privateKey: await crypto.subtle.importKey('jwk', privateJwk, algorithm, false, ['sign']),
+  publicKey: await crypto.subtle.importKey('jwk', publicJwk, algorithm, true, ['verify']),
+};
+const jkt = await calculateJwkThumbprint(publicJwk);
+
+// 1. Bind the authorization code to the key.
+const authorizationUrl = await serverClient.startInteractiveLogin(
+  { authorizationParams: { dpop_jkt: jkt } },
+  storeOptions
+);
+
+// 2. Send the proof with the code exchange.
+await serverClient.completeInteractiveLogin(callbackUrl, storeOptions, { dpopKeyPair });
+
+// 3. Send the proof with every refresh.
+const tokenSet = await serverClient.getAccessToken({ audience: 'https://api.example.com' }, storeOptions, { dpopKeyPair });
+```
+
+- Pass the same key at the callback and on every `getAccessToken()` call, and on the other token requests that accept `RequestOptions`.
+- `getUserInfo()` always uses the `DPoP` scheme when given a key, and a Bearer token sent that way is rejected (401). Auth0 returns a Bearer token when the API does not have DPoP enabled, so pass `dpopKeyPair` to `getUserInfo()` only when the token is DPoP-bound.
+- The SDK sends proofs only to Auth0. Proofs for your own APIs are your responsibility: create them with the same key pair and send the access token with the `DPoP` scheme.

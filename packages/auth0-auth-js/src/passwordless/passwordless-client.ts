@@ -5,11 +5,11 @@ import {
   type PasswordlessApiErrorResponse,
   type ChallengeApiErrorResponse,
 } from './errors.js';
-import { toOAuth2Error, MissingCapturedResponseError } from '../errors.js';
+import { toOAuth2Error, toOAuth2ErrorAsync, classifyTokenFailure, MissingCapturedResponseError } from '../errors.js';
 import type { TokenResponse, RequestOptions, ApiResponse, FullResponseOption } from '../types.js';
-import { composeRequestFetch } from '../request-fetch.js';
+import { composeRequestFetch, tagNetworkFailures } from '../request-fetch.js';
 import { getTelemetryConfig, type TelemetryConfig } from '../telemetry.js';
-import { filterSensitiveHeaders } from '../utils.js';
+import { filterSensitiveHeaders, attachHttpMetadata } from '../utils.js';
 import type {
   PasswordlessClientOptions,
   SendEmailOptions,
@@ -63,7 +63,7 @@ export class PasswordlessClient {
   constructor(options: PasswordlessClientOptions) {
     this.#baseUrl = options.baseUrl ?? `https://${options.domain}`;
     this.#clientId = options.clientId;
-    this.#customFetch = options.customFetch ?? ((...args) => fetch(...args));
+    this.#customFetch = options.customFetch ?? tagNetworkFailures((...args) => fetch(...args));
     this.#telemetryConfig = options.telemetryConfig ?? getTelemetryConfig();
     this.#clientAuthOptions = {
       clientSecret: options.clientSecret,
@@ -277,8 +277,13 @@ export class PasswordlessClient {
         },
         body: JSON.stringify(finalBody),
       });
-    } catch {
-      throw new PasswordlessStartError(`${failureMessage}: a network error occurred.`);
+    } catch (e) {
+      const reason = classifyTokenFailure(e)?.reason === 'network' ? 'network' : undefined;
+      throw new PasswordlessStartError(
+        `${failureMessage}: ${reason ? 'a network error occurred' : 'the request could not be sent'}.`,
+        undefined,
+        reason
+      );
     }
 
     if (response.ok) {
@@ -345,13 +350,16 @@ export class PasswordlessClient {
         },
         body: JSON.stringify(finalBody),
       });
-    } catch {
-      // Network error (fetch threw)
+    } catch (e) {
+      // The fetch threw: a network error, or a request that could not be sent at all
+      const reason = classifyTokenFailure(e)?.reason === 'network' ? 'network' : undefined;
       throw new PasswordlessChallengeError(
-        'challenge error: a network error occurred.',
+        `challenge error: ${reason ? 'a network error occurred' : 'the request could not be sent'}.`,
         0,
         undefined,
-        undefined
+        undefined,
+        undefined,
+        reason
       );
     }
 
@@ -480,14 +488,15 @@ export class PasswordlessClient {
       if (e instanceof MissingCapturedResponseError) throw e;
       // `toOAuth2Error` lifts `mfa_token` / `mfa_requirements` from the nested
       // openid-client `cause` so `isMfaRequiredError` can detect an MFA requirement.
-      const err = new PasswordlessDbGetTokenError('There was an error while trying to request a token.', toOAuth2Error(e));
-      // The grantRequest closure reads HTTP metadata from the oauth4webapi error's own
-      // `.response` field via attachHttpMetadata (Set-Cookie already stripped) and
-      // annotates the raw thrown value with _statusCode/_headers so we can surface it
-      // here without changing GrantRequestFn's return type.
-      const annotated = e as { _statusCode?: number; _headers?: Headers };
-      err.statusCode = annotated._statusCode;
-      err.headers = annotated._headers;
+      const err = new PasswordlessDbGetTokenError(
+        'There was an error while trying to request a token.',
+        await toOAuth2ErrorAsync(e),
+        classifyTokenFailure(e)
+      );
+      // Status and headers come from the oauth4webapi error's own `.response` (or the `Response` in its
+      // `cause`), with Set-Cookie already stripped. Only what is found is assigned, so what the error
+      // constructor read from the cause is kept on the `fullResponse` path too.
+      attachHttpMetadata(err, e);
       throw err;
     }
   }

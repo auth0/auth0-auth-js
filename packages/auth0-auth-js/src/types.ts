@@ -63,12 +63,28 @@ export interface AuthClientOptions {
    * The limit applies to every individual request, not to a whole operation, so a retried request (for
    * example a DPoP nonce retry) gets a new limit. A per-request `customFetch` gets it only on token endpoint and
    * other openid-client requests, as `init.signal`, so it applies only if that fetch passes the signal on; other
-   * API requests made with a per-request `customFetch` get no limit. Must be a positive integer.
+   * API requests made with a per-request `customFetch` get no limit. For the openid-client requests on that
+   * path the limit is rounded up to whole seconds, so `500` becomes 1000 ms there, while the client's default fetch
+   * applies the exact value. Must be a positive integer.
    *
    * On runtimes without `AbortSignal.any` (Node before 18.17 or 20.3), the limit covers the time until the
    * response headers arrive, not reading the body.
    */
   httpTimeout?: number;
+
+  /**
+   * Optional offset, in seconds, between this server's clock and Auth0's (positive when this clock is
+   * behind). Applied when `openid-client` checks the `exp`, `nbf` and, when `maxAge` is set, `auth_time`
+   * claims of ID tokens in token responses. Defaults to `0`. Must be a finite number.
+   */
+  clockSkew?: number;
+
+  /**
+   * Optional tolerance, in seconds, for the `exp`, `nbf` and, when `maxAge` is set, `auth_time` claims of ID
+   * tokens in token responses. Defaults to 30 (`openid-client`'s default). `maxAge` is a security setting: a
+   * larger tolerance widens the accepted login age by the same amount. Must be a finite, non-negative number.
+   */
+  clockTolerance?: number;
 
   /**
    * Optional cache configuration for discovery and JWKS lookups.
@@ -102,16 +118,19 @@ export interface AuthClientOptions {
 }
 
 /**
- * Per-request options accepted as an optional trailing argument by every
- * network-performing method on `AuthClient` and its sub-clients
- * (`mfa`, `passkey`, `passwordless`, `database`).
+ * Per-request options accepted as an optional trailing argument by the
+ * network-performing methods on {@link AuthClient} and its sub-clients
+ * (`mfa`, `passkey`, `passwordless`, `database`) whose signatures declare it.
+ *
+ * Methods that do not accept `RequestOptions`: `getServerMetadata`, `verifyLogoutToken`, and every method of
+ * the `anonymous` sub-client (`AnonymousSessionClient`), which takes its own `customFetch` at construction.
  *
  * These apply to a single call only and never mutate the client's shared
  * configuration, so they are safe to use across concurrent requests.
  *
  * This shape is intended to grow. Additional optional fields (for example a
- * per-request timeout, or DPoP state) may be added later without a breaking
- * change; treat it as an open, additive object rather than exactly these keys.
+ * per-request timeout) may be added later without a breaking change; treat it
+ * as an open, additive object rather than exactly these keys.
  *
  * Note: the URL builders (`buildAuthorizationUrl`, `buildLinkUserUrl`,
  * `buildUnlinkUserUrl`, `buildLogoutUrl`) do not perform a token-endpoint request
@@ -154,6 +173,44 @@ export interface RequestOptions {
    * mTLS-capable.
    */
   customFetch?: typeof fetch;
+  /**
+   * A DPoP key pair (RFC 9449). When supplied to a method that uses it, this call requests a
+   * sender-constrained token: the SDK builds a DPoP handle against the
+   * configuration used for the request, attaches the proof, and retries once
+   * when the server answers `use_dpop_nonce`. Omit for bearer tokens.
+   *
+   * Only the methods that send a token-endpoint grant (for example `getTokenByCode`,
+   * `getTokenByMagicLinkCode`, `getTokenByRefreshToken`, `getTokenByPassword`,
+   * `getTokenByPasswordlessEmail`, `getTokenByPasswordlessSms`, `getTokenByClientCredentials`,
+   * `exchangeToken`, `backchannelAuthentication`, and `mfa.verify`) and `getUserInfo` use it.
+   * Other methods that accept `RequestOptions`, such as `revokeToken`, ignore it and send no DPoP proof.
+   *
+   * Reuse the same key pair for the code exchange and every later refresh or
+   * token exchange, so the tokens stay bound to one key. One key pair for the
+   * whole application is enough; a per-session key is not required.
+   *
+   * Use an ES256 (P-256) key, for example from `openid-client`'s
+   * `randomDPoPKeyPair()` or
+   * `crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])`.
+   * Auth0 accepts ES256 keys only and the SDK does not check the algorithm, so
+   * a key of another algorithm is rejected by the server with
+   * `invalid_dpop_proof`. Keys are non-extractable by default; to store a key
+   * outside the process, generate it as extractable (for example
+   * `randomDPoPKeyPair('ES256', { extractable: true })`).
+   *
+   * Note: this binds the token at the token endpoint. `getUserInfo` also sends
+   * a proof (with the `ath` claim) to `/userinfo` when it is given a key pair,
+   * and then always uses the `DPoP` authorization scheme. The server may still
+   * issue a Bearer token (for example when the API/audience does not have DPoP
+   * enabled), and a Bearer token sent with the `DPoP` scheme is rejected (401).
+   * So check `tokenType` on the token response and pass `dpopKeyPair` to
+   * `getUserInfo` only when it is `'dpop'`. The matching `dpop_jkt` (JWK
+   * thumbprint) on the authorize request is passed via `authorizationParams`,
+   * and proofs for your own resource servers remain the caller's responsibility.
+   *
+   * @see {@link https://www.rfc-editor.org/rfc/rfc9449 RFC 9449 - OAuth 2.0 DPoP}
+   */
+  dpopKeyPair?: CryptoKeyPair;
 }
 
 /**
@@ -185,6 +242,12 @@ export interface DiscoveryCacheOptions {
  * This applies to the parameters you provide only: the SDK adds its own, such as `client_id`, afterwards, so
  * they cannot be removed this way. At runtime `null` has the same effect as `undefined`, but the type of the
  * named properties, such as `scope`, accepts `undefined` only.
+ *
+ * The named properties below are declared as optional `string`s, so in TypeScript an explicit `undefined`
+ * clears a value (for example `{ audience: undefined }`), unless `exactOptionalPropertyTypes` is on: then an
+ * explicit `undefined` does not type-check either, and clearing a value from TypeScript needs a type assertion.
+ * `null` is handled the same way at runtime, which matters for JavaScript callers, but it does not type-check
+ * under `strictNullChecks` for `scope`, `audience`, `redirect_uri` and `anon_transfer_token`.
  *
  * The exception is `scope`. Without one, the SDK sends its default, `openid profile email offline_access`, which
  * includes `offline_access`. Setting `scope` to `undefined` (or, at runtime, `null`) therefore does not leave it
@@ -337,10 +400,11 @@ export interface TokenByClientCredentialsOptions {
    * `TokenResponse.scope` for what was actually granted.
    *
    * Omit the property to send no `scope` parameter. `null` is treated as
-   * omitted. The value is split on whitespace and rejoined with single
+   * omitted: it does not throw, and the request proceeds without a `scope`
+   * parameter. The value is split on whitespace and rejoined with single
    * spaces before sending. A blank (empty or whitespace only) or non-string
-   * value throws an `InvalidScopeError`, because Auth0 treats an empty
-   * `scope` as omitted and would silently return the full grant.
+   * value other than `null` throws an `InvalidScopeError`, because Auth0 treats
+   * an empty `scope` as omitted and would silently return the full grant.
    *
    * @example "read:data write:data"
    */
@@ -487,10 +551,10 @@ export interface TokenByCodeOptions {
    * the ID token's `auth_time` claim must be present and no older than `maxAge` seconds, or the
    * exchange is rejected with {@link TokenByCodeError}. Must be provided whenever `max_age` was sent.
    *
-   * The check allows the same 30 second clock tolerance as the other time claims of the ID token
-   * (openid-client's default), so that a small difference between this server's clock and the
+   * The check allows the same clock tolerance as the other time claims of the ID token (the configured
+   * `clockTolerance`, default 30 seconds), so that a small difference between this server's clock and the
    * authorization server's does not reject a login that just happened, `maxAge: 0` included. An
-   * authentication up to `maxAge` + 30 seconds old is therefore accepted.
+   * authentication up to `maxAge` + `clockTolerance` seconds old is therefore accepted.
    *
    * When this check fails, the error message names `auth_time` and `max_age` (too old, or the claim
    * is missing). `cause` holds the normalized error: `cause.message` is openid-client's original
@@ -519,7 +583,10 @@ export interface TokenByMagicLinkCodeOptions {
   /**
    * The expected `state` value, originally generated and persisted by the SDK when the
    * magic link was sent. It is validated against the `state` returned on the callback URL
-   * to bind the callback to the start request. When omitted, no state check is performed.
+   * to bind the callback to the start request. Pass the `state` persisted when the magic link was sent, whenever
+   * that request had one, even if the callback arrives without a `state`. When this is omitted the SDK expects
+   * no `state`: a callback that carries one is rejected, and a callback with the `state` stripped is accepted.
+   * Omit it only for a link that was sent without a `state`.
    */
   expectedState?: string;
 }
@@ -814,9 +881,10 @@ export interface BuildLogoutUrlOptions {
   federated?: boolean;
   /**
    * The user's ID token, sent as `id_token_hint`, so Auth0 can skip the logout confirmation prompt.
-   * Only send one that has a `sid` claim. When the hint belongs to the browser's current Auth0 session,
-   * Auth0 ends it without asking the user. A hint for another session still shows the confirmation prompt.
-   * Make sure only the user can trigger the route that redirects to this URL.
+   * When the ID token has a `sid` claim that belongs to the browser's current Auth0 session, Auth0 ends it
+   * without asking the user, and a `sid` of another session still shows the confirmation prompt. An ID token
+   * without a `sid`, as after a passkey or passwordless login, is accepted too: Auth0 skips the prompt and ends
+   * the session of its own cookie. Make sure only the user can trigger the route that redirects to this URL.
    * Ignored for the `/v2/logout` endpoint.
    *
    * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
@@ -856,10 +924,18 @@ export interface VerifyLogoutTokenOptions {
 export interface VerifyLogoutTokenResult {
   /**
    * The sid claim of the logout token.
+   *
+   * A logout token must carry `sid`, `sub` or both. This is declared as `string` for backward
+   * compatibility, but it is `undefined` at runtime when the token has only `sub`, so check it
+   * before use. It will be typed as optional in the next major version.
    */
   sid: string;
   /**
    * The sub claim of the logout token.
+   *
+   * A logout token must carry `sid`, `sub` or both. This is declared as `string` for backward
+   * compatibility, but it is `undefined` at runtime when the token has only `sid`, so check it
+   * before use. It will be typed as optional in the next major version.
    */
   sub: string;
   /**
@@ -952,7 +1028,7 @@ export class TokenResponse {
   authorizationDetails?: AuthorizationDetails[];
 
   /**
-   * The type of the token (typically "Bearer").
+   * The type of the token, lowercased: typically `'bearer'` or `'dpop'`. A session transfer token exchange returns `'n_a'`.
    */
   tokenType?: string;
 

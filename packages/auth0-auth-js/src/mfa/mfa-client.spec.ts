@@ -281,6 +281,49 @@ describe('MfaClient', () => {
       ]);
     });
 
+    test('should return phone_number, created_at and last_auth as phoneNumber, createdAt and lastAuthenticatedAt', async () => {
+      server.use(
+        http.get(`https://${domain}/mfa/authenticators`, () =>
+          HttpResponse.json([
+            {
+              id: 'sms|dev_1',
+              authenticator_type: 'oob',
+              active: true,
+              oob_channel: 'sms',
+              name: '+XXXXXXXX1234',
+              phone_number: '+XXXXXXXX1234',
+              created_at: '2024-01-02T03:04:05.000Z',
+              last_auth: '2024-02-03T04:05:06.000Z',
+            },
+          ])
+        )
+      );
+      const client = new MfaClient({ domain, clientId });
+
+      const authenticators = await client.listAuthenticators({ mfaToken });
+
+      expect(authenticators[0]).toMatchObject({
+        phoneNumber: '+XXXXXXXX1234',
+        createdAt: '2024-01-02T03:04:05.000Z',
+        lastAuthenticatedAt: '2024-02-03T04:05:06.000Z',
+      });
+    });
+
+    test('should leave the three fields out when the response does not carry them', async () => {
+      server.use(
+        http.get(`https://${domain}/mfa/authenticators`, () =>
+          HttpResponse.json([{ id: 'totp|dev_1', authenticator_type: 'otp', active: true }])
+        )
+      );
+      const client = new MfaClient({ domain, clientId });
+
+      const [authenticator] = await client.listAuthenticators({ mfaToken });
+
+      expect(authenticator).not.toHaveProperty('phoneNumber');
+      expect(authenticator).not.toHaveProperty('createdAt');
+      expect(authenticator).not.toHaveProperty('lastAuthenticatedAt');
+    });
+
     test('should throw MfaListAuthenticatorsError on invalid token', async () => {
       const client = new MfaClient({ domain, clientId });
 
@@ -840,6 +883,41 @@ describe('MfaClient', () => {
           expect(err.cause?.mfa_token).toBeUndefined();
           expect(err.cause?.mfa_requirements).toBeUndefined();
         }
+      });
+    });
+
+    describe('DPoP (RFC 9449)', () => {
+      test('attaches a DPoP proof header when a dpopKeyPair is supplied', async () => {
+        let dpopHeader: string | null = null;
+        server.use(
+          http.post(`https://${domain}/oauth/token`, async ({ request }) => {
+            dpopHeader = request.headers.get('dpop');
+            return HttpResponse.json({ access_token: 'dpop-at', token_type: 'DPoP', expires_in: 86400 });
+          })
+        );
+
+        const dpopKeyPair = await oidcClient.randomDPoPKeyPair();
+        const client = new MfaClient({ domain, clientId, getConfiguration: makeGetConfiguration(domain, clientId) });
+        const result = await client.verify({ mfaToken, factorType: 'otp', otp: '123456' }, { dpopKeyPair });
+
+        expect(result.accessToken).toBe('dpop-at');
+        expect(dpopHeader).toBeTypeOf('string');
+        expect((dpopHeader as unknown as string).split('.')).toHaveLength(3);
+      });
+
+      test('regression: no DPoP header is sent when dpopKeyPair is absent', async () => {
+        let dpopHeader: string | null = 'sentinel';
+        server.use(
+          http.post(`https://${domain}/oauth/token`, async ({ request }) => {
+            dpopHeader = request.headers.get('dpop');
+            return HttpResponse.json({ access_token: 'plain-at', token_type: 'Bearer', expires_in: 86400 });
+          })
+        );
+
+        const client = new MfaClient({ domain, clientId, getConfiguration: makeGetConfiguration(domain, clientId) });
+        await client.verify({ mfaToken, factorType: 'otp', otp: '123456' });
+
+        expect(dpopHeader).toBeNull();
       });
     });
 

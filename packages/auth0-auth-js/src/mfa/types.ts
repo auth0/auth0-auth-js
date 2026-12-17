@@ -81,11 +81,12 @@ export interface AuthenticatorResponse {
   /** Optional friendly name */
   name?: string;
   /**
-   * Raw `oob_channels` value from the response, passed through as-is when present.
+   * Raw `oob_channels` value from the response, passed through as-is when present. The server can send an
+   * array or a single channel string, so check with `Array.isArray` before treating it as an array.
    *
    * @deprecated Use {@link AuthenticatorResponse.oobChannel} instead.
    */
-  oobChannels?: OobChannel[];
+  oobChannels?: OobChannel[] | OobChannel;
   /**
    * The single delivery channel of an OOB authenticator (for example `'auth0'` for a Guardian push
    * authenticator). Filled from `oob_channel`, or, when that is absent, from the first of `oob_channels`.
@@ -93,6 +94,21 @@ export interface AuthenticatorResponse {
   oobChannel?: OobChannel;
   /** Additional type information */
   type?: string;
+  /**
+   * The masked phone number of an SMS or voice authenticator (for example `+XXXXXXXX1234`). Optional: copied from
+   * `phone_number` only when the `/mfa/authenticators` response includes it, otherwise `undefined`.
+   */
+  phoneNumber?: string;
+  /**
+   * When the authenticator was created, as an ISO 8601 string. Optional: copied from `created_at` only when the
+   * `/mfa/authenticators` response includes it, otherwise `undefined`.
+   */
+  createdAt?: string;
+  /**
+   * When the authenticator was last used to authenticate, as an ISO 8601 string. Optional: copied from `last_auth`
+   * only when the `/mfa/authenticators` response includes it, otherwise `undefined`.
+   */
+  lastAuthenticatedAt?: string;
 }
 
 /**
@@ -319,9 +335,12 @@ export interface AuthenticatorApiResponse {
   authenticator_type: AuthenticatorType;
   active: boolean;
   name?: string;
-  oob_channels?: OobChannel[];
+  oob_channels?: OobChannel[] | OobChannel;
   oob_channel?: OobChannel;
   type?: string;
+  phone_number?: string;
+  created_at?: string;
+  last_auth?: string;
 }
 
 /**

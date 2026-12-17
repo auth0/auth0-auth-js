@@ -36,6 +36,10 @@ export function transformAuthenticatorResponse(api: AuthenticatorApiResponse): A
     oobChannels: api.oob_channels,
     oobChannel: resolveOobChannel(api),
     type: api.type,
+    // Added only when present, so the shape for a response without them is unchanged.
+    ...(api.phone_number !== undefined && { phoneNumber: api.phone_number }),
+    ...(api.created_at !== undefined && { createdAt: api.created_at }),
+    ...(api.last_auth !== undefined && { lastAuthenticatedAt: api.last_auth }),
   };
 }
 
