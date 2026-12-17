@@ -29,7 +29,7 @@
         }
     },
     "dependencies": {
-        "jose": "^6.0.8",
+        "jose": "^6.1.0",
         "openid-client": "^6.8.0"
     },
     "devDependencies": {

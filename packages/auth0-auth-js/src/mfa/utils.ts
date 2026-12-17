@@ -5,7 +5,23 @@ import type {
   EnrollmentApiResponse,
   ChallengeResponse,
   ChallengeApiResponse,
+  OobChannel,
 } from './types.js';
+
+/**
+ * Resolves the single delivery channel of a listed authenticator.
+ * Uses `oob_channel` when present, otherwise the first of `oob_channels`
+ * (accepted as an array or a plain string, since both shapes are documented/observed).
+ * @internal
+ */
+function resolveOobChannel(api: AuthenticatorApiResponse): OobChannel | undefined {
+  if (api.oob_channel !== undefined) {
+    return api.oob_channel;
+  }
+
+  const channels: OobChannel[] | OobChannel | undefined = api.oob_channels;
+  return Array.isArray(channels) ? channels[0] : channels;
+}
 
 /**
  * Transforms API authenticator response (snake_case) to SDK format (camelCase).
@@ -18,6 +34,7 @@ export function transformAuthenticatorResponse(api: AuthenticatorApiResponse): A
     active: api.active,
     name: api.name,
     oobChannels: api.oob_channels,
+    oobChannel: resolveOobChannel(api),
     type: api.type,
   };
 }

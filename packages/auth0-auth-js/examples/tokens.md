@@ -79,6 +79,16 @@ If the claim is missing or does not match, `getTokenByCode` throws an `Organizat
 
 If the login was started with a `state`, pass the same value as `expectedState`. See [Passing `state`](./authorization-urls.md#passing-state).
 
+If the login was started with `max_age`, pass the same number of seconds as `maxAge`:
+
+```ts
+const tokenResponse = await authClient.getTokenByCode(url, { codeVerifier, maxAge: 300 });
+// The ID token's auth_time must be present and no older than maxAge seconds.
+// A 30 second clock tolerance applies, so an auth_time up to maxAge + 30 seconds old is accepted.
+```
+
+Otherwise `getTokenByCode` throws a `TokenByCodeError` whose message names `auth_time` and `max_age`, and the user must log in again.
+
 ## Retrieving a Token using a Refresh Token
 
 When a Refresh Token is available, the SDK's `getTokenByRefreshToken` can be used to retrieve a new Access Token by providing it said Refresh token:

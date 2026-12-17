@@ -8,6 +8,8 @@
     - [Configuring mTLS (Mutual TLS)](#configuring-mtls-mutual-tls)
     - [Configuring the `authorizationParams` globally](#configuring-the-authorizationparams-globally)
     - [Configuring a `customFetch` implementation](#configuring-a-customfetch-implementation)
+    - [Configuring an issuer URL and local development over http](#configuring-an-issuer-url-and-local-development-over-http)
+    - [Configuring a request time limit](#configuring-a-request-time-limit)
     - [Configuring discovery cache](#configuring-discovery-cache)
 
 ## Configuration
@@ -86,7 +88,7 @@ const tokenResponse = await auth0.getTokenByClientCredentials({
 **Key points for mTLS configuration:**
 
 - **Client Certificate**: Your application must have a valid client certificate issued by a Certificate Authority (CA) that Auth0 trusts.
-- **Domain Configuration**: Your Auth0 tenant must be configured to support mTLS endpoints.
+- **Domain Configuration**: Your Auth0 tenant must be configured to support mTLS endpoints, and its discovery document must advertise `mtls_endpoint_aliases.token_endpoint`. Without it, the SDK throws a `NotSupportedError` with the code `mtls_endpoint_aliases_missing` at the first call that needs the discovery document, and sends nothing to the token endpoint. The exception is `anonymous.mintTransferToken()`, which returns `null` instead of throwing. The anonymous session requests also go to the origin of that alias, which must use `https`.
 - **No Additional Auth**: When `useMtls: true`, you don't need `clientSecret` or `clientAssertionSigningKey`. The one exception is `passkey.register()` / `passkey.challenge()`, which are not served on the mTLS endpoint aliases and accept only a `clientSecret`. See [Using Passkeys](./passkeys.md).
 - **Custom Fetch Required**: You must provide a `customFetch` implementation that includes the client certificate in the TLS handshake.
 
@@ -129,6 +131,75 @@ const auth0 = new AuthClient({
   },
 });
 ```
+
+### Configuring an issuer URL and local development over http
+
+`domain` is usually a host, such as `example.auth0.com`. It can also be an issuer URL. A URL keeps its port and its path, for an issuer that is not at the root of its host, such as an Okta custom authorization server. Discovery then uses `<issuer>/.well-known/openid-configuration`. A path is kept as given, because the issuer in the discovery document must match it exactly.
+
+```ts
+const authClient = new AuthClient({
+  domain: 'https://myorg.okta.com/oauth2/default',
+  clientId: '<AUTH0_CLIENT_ID>',
+  clientSecret: '<AUTH0_CLIENT_SECRET>',
+});
+```
+
+The Auth0-specific endpoints, such as `/v2/logout`, MFA, passkeys and passwordless, stay at the root of the host.
+
+For local development and tests against a mock server over `http`, set `allowInsecureRequests`. Every request to the authorization server is then allowed over `http`, including the JWKS fetch made by `verifyLogoutToken` (whose `jwks_uri` must otherwise use `https`). It is meant for local development and tests only; do not enable it in production.
+
+```ts
+const authClient = new AuthClient({
+  domain: 'http://localhost:3000',
+  clientId: '<AUTH0_CLIENT_ID>',
+  clientSecret: '<AUTH0_CLIENT_SECRET>',
+  allowInsecureRequests: true,
+});
+```
+
+`domain` is trimmed of surrounding whitespace. The constructor throws a `DomainValidationError` for a URL that uses `http` without `allowInsecureRequests` or uses another scheme, and for a host or URL that contains a query, a fragment, credentials or `/.well-known/`. Pass the issuer, such as `https://myorg.okta.com/oauth2/default`, not its metadata URL.
+
+### Configuring a request time limit
+
+Set `httpTimeout` to put a time limit, in milliseconds, on each HTTP request the client makes to Auth0. A request that takes longer is aborted, and the method that made it rejects the same way as when a per-request `signal` aborts it.
+
+```ts
+const auth0 = new AuthClient({
+  domain: '<AUTH0_DOMAIN>',
+  clientId: '<AUTH0_CLIENT_ID>',
+  clientSecret: '<AUTH0_CLIENT_SECRET>',
+  httpTimeout: 10_000, // 10 seconds
+});
+```
+
+How it works:
+- It covers every request the client makes: discovery, the token endpoint and the other Auth0 APIs (MFA, passkeys, passwordless, database connections, anonymous sessions), and the JWKS fetch used by `verifyLogoutToken`. Requests made through the client-level `customFetch` are covered too.
+- It applies to each request on its own, not to a whole method call. A method that makes more than one request (for example discovery and then the token request, or a DPoP nonce retry) gives each request the full limit.
+- It works alongside a per-request `signal`: the request is aborted when either one fires.
+- A per-request `customFetch` replaces the client's fetch for that call. On token endpoint requests and the other requests made through openid-client, the limit reaches it as an abort signal (`init.signal`), so it applies only if your fetch passes that signal on. Requests to the other Auth0 APIs (MFA, passkeys, passwordless, database connections) get no limit when they use a per-request `customFetch`.
+- When it is not set, the SDK adds no limit. The underlying libraries keep their own limits: openid-client puts a default limit of 30 seconds on its requests (on all of them from openid-client 6.8.8, before that only on discovery), and jose puts 5 seconds on the JWKS fetch. The other requests (MFA, passkeys, passwordless, database connections and anonymous sessions) have no limit. When it is set, it replaces those limits, so it can be shorter or longer than them.
+- It must be a positive integer; anything else throws a `TypeError` when the client is created.
+- On runtimes without `AbortSignal.any` (Node before 18.17 or 20.3), the limit covers the time until the response headers arrive, not reading the body.
+
+`isFederatedDomain` does not use the client, so it takes its own `httpTimeout` option. See [Enterprise Connect](./enterprise-connect.md).
+
+For framework SDK authors: the rule and the wrapper are exported, so an SDK built on this one can validate its own `httpTimeout` setting the same way and put the same limit on requests it makes itself. Policy, such as a default or a minimum, stays in your SDK.
+
+```ts
+import { AuthClient, createTimeoutFetch, isValidHttpTimeout } from '@auth0/auth0-auth-js';
+
+// Validate your own setting with the same rule, and raise your own error type.
+if (config.httpTimeout !== undefined && !isValidHttpTimeout(config.httpTimeout)) {
+  throw new MyConfigError('httpTimeout must be a positive integer (milliseconds)');
+}
+
+const client = new AuthClient({ /* ... */ httpTimeout: config.httpTimeout });
+
+// For requests your SDK makes itself:
+const limitedFetch = config.httpTimeout === undefined ? fetch : createTimeoutFetch(fetch, config.httpTimeout);
+```
+
+`createTimeoutFetch` throws a `TypeError` if the limit is not valid.
 
 ### Configuring discovery cache
 

@@ -6,7 +6,7 @@ import { generateToken, jwks } from '../test-utils/tokens.js';
 import { DefaultStateStore } from '../test-utils/default-state-store.js';
 import { DefaultTransactionStore } from '../test-utils/default-transaction-store.js';
 import { DefaultAnonymousStore } from '../test-utils/default-anonymous-store.js';
-import { InvalidConfigurationError, SessionExpiredError } from '../errors.js';
+import { SessionExpiredError } from '../errors.js';
 import {
   MfaListAuthenticatorsError,
   MfaEnrollmentError,
@@ -614,6 +614,42 @@ describe('ServerMfaClient', () => {
       }
     });
 
+    test('static mode merges a response without an ID token into a session stored under another domain', async () => {
+      const stateStore = new DefaultStateStore({ secret: 'test-secret-that-is-at-least-32-chars' });
+      const client = new ServerClient({
+        domain,
+        clientId,
+        clientSecret,
+        transactionStore: new DefaultTransactionStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+        stateStore,
+      });
+      // A session written while the app was on another (canonical) domain. Static mode has one
+      // tenant, so it must still be merged, and re-stamped with the configured domain.
+      await stateStore.set('__a0_session', {
+        domain: 'old.example.com',
+        user: { sub: 'user|123' },
+        idToken,
+        refreshToken: 'stored_refresh_token',
+        tokenSets: [
+          { audience: 'default', scope: 'openid', accessToken: 'stored_access_token', expiresAt: 9999999999 },
+        ],
+        internal: { sid: 'sid', createdAt: Math.floor(Date.now() / 1000) },
+      });
+      server.use(
+        http.post(`https://${domain}/custom/token`, () =>
+          HttpResponse.json({ access_token: 'access_only', token_type: 'Bearer', expires_in: 86400, scope: 'read:x' })
+        )
+      );
+
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' });
+
+      const stored = await stateStore.get('__a0_session');
+      expect(stored!.user!.sub).toBe('user|123');
+      expect(stored!.refreshToken).toBe('stored_refresh_token');
+      expect(stored!.tokenSets.map((t) => t.accessToken)).toEqual(['stored_access_token', 'access_only']);
+      expect(stored!.domain).toBe(domain);
+    });
+
     test('should handle verify response without id_token', async () => {
       server.use(
         http.post(`https://${domain}/custom/token`, async () => {
@@ -808,17 +844,236 @@ describe('ServerMfaClient', () => {
     });
   });
 
-  describe('mfa getter in resolver mode', () => {
-    test('should throw InvalidConfigurationError when domain is a resolver function', () => {
-      const resolverClient = new ServerClient({
-        domain: async () => domain,
+  describe('mfa in resolver mode', () => {
+    const makeResolverClient = (resolver: (storeOptions?: unknown) => Promise<string>) =>
+      new ServerClient({
+        domain: resolver,
         clientId,
         clientSecret,
         transactionStore: new DefaultTransactionStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
         stateStore: new DefaultStateStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
       });
 
-      expect(() => resolverClient.mfa).toThrow(InvalidConfigurationError);
+    test('mfa getter no longer throws when domain is a resolver function', () => {
+      const resolverClient = makeResolverClient(async () => domain);
+
+      expect(() => resolverClient.mfa).not.toThrow();
+      expect(resolverClient.mfa).toBeDefined();
+    });
+
+    test('listAuthenticators resolves the domain per call with storeOptions', async () => {
+      const resolver = vi.fn(async () => domain);
+      const client = makeResolverClient(resolver);
+      const storeOptions = { req: 'list-req' };
+
+      const authenticators = await client.mfa.listAuthenticators({ mfaToken }, undefined, storeOptions);
+
+      expect(authenticators).toHaveLength(2);
+      expect(resolver).toHaveBeenCalledWith(storeOptions);
+    });
+
+    test('enrollAuthenticator resolves the domain per call with storeOptions', async () => {
+      const resolver = vi.fn(async () => domain);
+      const client = makeResolverClient(resolver);
+      const storeOptions = { req: 'enroll-req' };
+
+      const response = await client.mfa.enrollAuthenticator(
+        { authenticatorTypes: ['otp'], mfaToken },
+        undefined,
+        storeOptions
+      );
+
+      expect(response).toHaveProperty('authenticatorType', 'otp');
+      expect(resolver).toHaveBeenCalledWith(storeOptions);
+    });
+
+    test('challengeAuthenticator resolves the domain per call with storeOptions', async () => {
+      const resolver = vi.fn(async () => domain);
+      const client = makeResolverClient(resolver);
+      const storeOptions = { req: 'challenge-req' };
+
+      const response = await client.mfa.challengeAuthenticator(
+        { challengeType: 'otp', mfaToken },
+        undefined,
+        storeOptions
+      );
+
+      expect(response).toHaveProperty('challengeType', 'otp');
+      expect(resolver).toHaveBeenCalledWith(storeOptions);
+    });
+
+    test('verify resolves the domain per call and persists state stamped with the resolved domain', async () => {
+      const resolver = vi.fn(async () => domain);
+      const client = makeResolverClient(resolver);
+      const storeOptions = { req: 'verify-req' };
+
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, storeOptions);
+
+      expect(resolver).toHaveBeenCalledWith(storeOptions);
+
+      // getSession in resolver mode validates the stamped domain against the resolved current
+      // domain; returning a valid session proves the resolved string (not the resolver function)
+      // was stamped into state.
+      const session = await client.getSession(storeOptions);
+      expect(session).toBeDefined();
+      expect(session!.user!.sub).toBe('user|123');
+      expect(session!.domain).toBe(domain);
+    });
+
+    describe('with two tenants', () => {
+      const otherDomain = 'other.auth0.local';
+      const byTenant = async (storeOptions?: unknown) =>
+        (storeOptions as { tenant?: string } | undefined)?.tenant === 'other' ? otherDomain : domain;
+
+      // A second tenant with its own discovery document, keys, authenticators and token endpoint, so a
+      // request that reaches the wrong tenant returns different data (or fails) instead of passing.
+      const useOtherTenant = async () => {
+        const otherIdToken = await generateToken(otherDomain, 'user|other', clientId);
+        server.use(
+          http.get(`https://${otherDomain}/.well-known/openid-configuration`, () =>
+            HttpResponse.json(buildOpenIdConfiguration(otherDomain))
+          ),
+          http.get(`https://${otherDomain}/.well-known/jwks.json`, () => HttpResponse.json({ keys: jwks })),
+          http.get(`https://${otherDomain}/mfa/authenticators`, ({ request }) =>
+            request.headers.get('Authorization') === `Bearer ${mfaToken}`
+              ? HttpResponse.json([
+                  { id: 'totp|other', authenticator_type: 'otp', active: true, name: 'Other tenant authenticator' },
+                ])
+              : HttpResponse.json({ error: 'invalid_token' }, { status: 401 })
+          ),
+          http.post(`https://${otherDomain}/custom/token`, () =>
+            HttpResponse.json({
+              access_token: 'other_access_token',
+              id_token: otherIdToken,
+              refresh_token: 'other_refresh_token',
+              token_type: 'Bearer',
+              expires_in: 86400,
+              scope: 'openid profile email',
+            })
+          )
+        );
+      };
+
+      test('listAuthenticators reaches the tenant that storeOptions resolves to', async () => {
+        await useOtherTenant();
+        const client = makeResolverClient(byTenant);
+
+        const fromOther = await client.mfa.listAuthenticators({ mfaToken }, undefined, { tenant: 'other' });
+        const fromDefault = await client.mfa.listAuthenticators({ mfaToken }, undefined, { tenant: 'default' });
+
+        expect(fromOther.map((a) => a.id)).toEqual(['totp|other']);
+        expect(fromDefault).toHaveLength(2);
+      });
+
+      test('verify exchanges at the resolved tenant and stamps that tenant on the session', async () => {
+        await useOtherTenant();
+        const client = makeResolverClient(byTenant);
+        const storeOptions = { tenant: 'other' };
+
+        await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, storeOptions);
+
+        const session = await client.getSession(storeOptions);
+        expect(session).toBeDefined();
+        expect(session!.domain).toBe(otherDomain);
+        expect(session!.user!.sub).toBe('user|other');
+        expect(session!.tokenSets[0]!.accessToken).toBe('other_access_token');
+      });
+
+      // A response without an ID token gives `updateStateData` no `iss`/`sub` to compare.
+      const respondWithoutIdToken = (tenantDomain: string, accessToken: string) =>
+        server.use(
+          http.post(`https://${tenantDomain}/custom/token`, () =>
+            HttpResponse.json({ access_token: accessToken, token_type: 'Bearer', expires_in: 86400, scope: 'read:x' })
+          )
+        );
+
+      test("verify without an ID token does not carry another tenant's session into this tenant", async () => {
+        await useOtherTenant();
+        const stateStore = new DefaultStateStore({ secret: 'test-secret-that-is-at-least-32-chars' });
+        const client = new ServerClient({
+          domain: byTenant,
+          clientId,
+          clientSecret,
+          transactionStore: new DefaultTransactionStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+          stateStore,
+        });
+
+        await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, { tenant: 'default' });
+        expect((await stateStore.get('__a0_session'))!.user!.sub).toBe('user|123');
+
+        respondWithoutIdToken(otherDomain, 'other_access_only');
+        await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, { tenant: 'other' });
+
+        const stored = await stateStore.get('__a0_session');
+        expect(stored!.domain).toBe(otherDomain);
+        expect(stored!.user).toBeUndefined();
+        expect(stored!.idToken).toBeUndefined();
+        expect(stored!.refreshToken).toBeUndefined();
+        expect(stored!.tokenSets.map((t) => t.accessToken)).toEqual(['other_access_only']);
+        // The default tenant no longer sees a session either: the record now belongs to the other tenant.
+        expect(await client.getSession({ tenant: 'default' })).toBeUndefined();
+      });
+
+      test('verify without an ID token still merges into the same tenant session (step-up)', async () => {
+        await useOtherTenant();
+        const stateStore = new DefaultStateStore({ secret: 'test-secret-that-is-at-least-32-chars' });
+        const client = new ServerClient({
+          domain: byTenant,
+          clientId,
+          clientSecret,
+          transactionStore: new DefaultTransactionStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+          stateStore,
+        });
+
+        await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, { tenant: 'other' });
+
+        respondWithoutIdToken(otherDomain, 'step_up_access_token');
+        await client.mfa.verify(
+          { mfaToken, factorType: 'otp', otp: '123456', audience: 'https://api.example.com' },
+          { tenant: 'other' }
+        );
+
+        const stored = await stateStore.get('__a0_session');
+        expect(stored!.domain).toBe(otherDomain);
+        expect(stored!.user!.sub).toBe('user|other');
+        expect(stored!.refreshToken).toBe('other_refresh_token');
+        expect(stored!.tokenSets.map((t) => t.accessToken)).toEqual(['other_access_token', 'step_up_access_token']);
+      });
+
+      test('a failing resolver surfaces its error and no request is made', async () => {
+        const client = makeResolverClient(async () => {
+          throw new Error('no tenant for this request');
+        });
+
+        await expect(client.mfa.listAuthenticators({ mfaToken }, undefined, { tenant: 'x' })).rejects.toThrow(
+          'no tenant for this request'
+        );
+        await expect(
+          client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, { tenant: 'x' })
+        ).rejects.toThrow('no tenant for this request');
+      });
+    });
+
+    test('verify clears the anonymous session in resolver mode too', async () => {
+      const anonymousStore = new DefaultAnonymousStore({ secret: 'test-secret-that-is-at-least-32-chars' });
+      await anonymousStore.set('__a0_anon', {
+        sessionToken: '<anon_session_token>',
+        createdAt: Math.floor(Date.now() / 1000),
+        tokenSets: [],
+        domain,
+      });
+      const client = new ServerClient({
+        domain: async () => domain,
+        clientId,
+        clientSecret,
+        transactionStore: new DefaultTransactionStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+        stateStore: new DefaultStateStore({ secret: 'test-secret-that-is-at-least-32-chars' }),
+        anonymousStore,
+      });
+
+      await client.mfa.verify({ mfaToken, factorType: 'otp', otp: '123456' }, { req: 'verify-req' });
+
+      expect(await anonymousStore.get('__a0_anon')).toBeUndefined();
     });
   });
 

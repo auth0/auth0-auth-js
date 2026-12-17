@@ -13,6 +13,8 @@
   - [Configuring mTLS (Mutual TLS)](#configuring-mtls-mutual-tls)
   - [Configuring the `authorizationParams` globally](#configuring-the-authorizationparams-globally)
   - [Configuring a `customFetch` implementation](#configuring-a-customfetch-implementation)
+  - [Configuring an issuer URL and local development over http](#configuring-an-issuer-url-and-local-development-over-http)
+  - [Configuring a request time limit](#configuring-a-request-time-limit)
   - [Configuring discovery cache](#configuring-discovery-cache)
 - [Multiple Custom Domains (MCD)](#multiple-custom-domains-mcd)
   - [Dynamic Domain Resolver](#dynamic-domain-resolver)
@@ -33,6 +35,7 @@
   - [Passing `StoreOptions` to the anonymous methods](#passing-storeoptions-to-the-anonymous-methods)
 - [Starting Interactive Login](#starting-interactive-login)
   - [Passing `authorizationParams`](#passing-authorization-params)
+  - [Requiring a recent login with `max_age`](#requiring-a-recent-login-with-max_age)
   - [Passing `appState` to track state during login](#passing-appstate-to-track-state-during-login)
   - [Logging in to an Organization](#logging-in-to-an-organization)
   - [Using Experiment Center](#using-experiment-center)
@@ -51,6 +54,7 @@
   - [Passing `StoreOptions`](#passing-storeoptions-3)
 - [Login using Client-Initiated Backchannel Authentication](#login-using-client-initiated-backchannel-authentication)
 - [Passwordless Authentication](#passwordless-authentication)
+  - [Database-Connection Passwordless (Email or Phone OTP)](#database-connection-passwordless-email-or-phone-otp)
   - [Using Rich Authorization Requests](#using-rich-authorization-requests)
   - [Passing `StoreOptions`](#passing-storeoptions-4)
 - [Login and Signup using Passkeys](#login-and-signup-using-passkeys)
@@ -308,8 +312,11 @@ class PostgresSessionStore implements SessionStore<StoreOptions> {
     await this.pool.query('DELETE FROM sessions WHERE id = $1', [identifier]);
   }
 
-  // A logout token carries `sid`, `sub` or both (and `iss` in resolver mode). Delete the sessions that
-  // match every claim it carries: only `sub` logs the user out of all their sessions.
+  // A logout token carries `sid`, `sub` or both, and the SDK passes its verified `iss` in both static and
+  // resolver mode. Delete the sessions that match every claim it carries: only `sub` logs the user out of
+  // all their sessions. `iss` is the full issuer URL, `https://<domain>/` (the same form as `user.iss`),
+  // not the bare host kept in the session's `domain`: compare it with `user.iss` as below, or normalise
+  // before comparing it with `domain`, otherwise nothing matches and no session is deleted.
   async deleteByLogoutToken(claims: LogoutTokenClaims): Promise<void> {
     if (!claims.sid && !claims.sub) {
       return; // Never run the DELETE without a filter.
@@ -539,7 +546,7 @@ const authorizationUrl = await serverClient.startInteractiveLogin();
 **Key points for mTLS configuration:**
 
 - **Client Certificate**: Your application must have a valid client certificate issued by a Certificate Authority (CA) that Auth0 trusts.
-- **Domain Configuration**: Your Auth0 tenant must be configured to support mTLS endpoints.
+- **Domain Configuration**: Your Auth0 tenant must be configured to support mTLS endpoints, and its discovery document must advertise `mtls_endpoint_aliases.token_endpoint`. Without it, the SDK throws a `NotSupportedError` with the code `mtls_endpoint_aliases_missing` at the first call that needs the discovery document, and sends nothing to the token endpoint. The anonymous session requests also go to the origin of that alias.
 - **No Additional Auth**: When `useMtls: true`, you don't need `clientSecret` or `clientAssertionSigningKey`. The one exception is `passkey.startSignup()` / `passkey.startLogin()` (and the lower-level `passkey.register()` / `passkey.challenge()`), which are not served on the mTLS endpoint aliases and accept only a `clientSecret`. See [Login and Signup using Passkeys](#login-and-signup-using-passkeys).
 - **Custom Fetch Required**: You must provide a `customFetch` implementation that includes the client certificate in the TLS handshake.
 - **Store Configuration**: mTLS works with both stateless and stateful store configurations.
@@ -583,6 +590,74 @@ const serverClient = new ServerClient({
   },
 });
 ```
+
+### Configuring an issuer URL and local development over http
+
+For an issuer that is not at the root of its host, such as an Okta custom authorization server, pass it as `domain` and set `keepDomainPath`. Discovery then uses `<issuer>/.well-known/openid-configuration`. The path is kept as given, because the issuer in the discovery document must match it exactly, and it is part of the session's domain, so two issuers on one host keep separate sessions. Without `keepDomainPath`, the path of a `domain` URL is ignored, as before.
+
+```ts
+const serverClient = new ServerClient({
+  domain: 'https://myorg.okta.com/oauth2/default',
+  keepDomainPath: true,
+  // ...
+});
+```
+
+For local development and tests against a mock server over `http`, pass an `http` URL and set `allowInsecureRequests`. Every request to the authorization server is then allowed over `http`. This includes `http` endpoints listed in the discovery document, even when `domain` uses `https`. The one exception is the Enterprise Connect domain lookup (WebFinger), which always uses `https`, so with a plain-`http` mock server `startEnterpriseLogin` returns `null`. It is meant for local development and tests only; do not enable it in production. Without it, an `http` URL is sent to `https`, as before.
+
+```ts
+const serverClient = new ServerClient({
+  domain: 'http://localhost:3000',
+  allowInsecureRequests: true,
+  // ...
+});
+```
+
+`allowInsecureRequests` applies to a static `domain` only. A value returned by a domain resolver always uses `https`, so a value derived from a request cannot switch the SDK to `http`.
+
+An invalid `domain`, such as a `/.well-known/` metadata URL with `keepDomainPath`, is refused with the `DomainValidationError` of `@auth0/auth0-auth-js`. Backchannel logout requires a `jwks_uri` that uses `https`; an `http` `jwks_uri` is accepted only in static mode with `allowInsecureRequests`.
+
+### Configuring a request time limit
+
+Set `httpTimeout` to put a time limit, in milliseconds, on each HTTP request the SDK makes to Auth0. A request that takes longer is aborted, and the method that made it rejects the same way as when a per-request `signal` aborts it.
+
+```ts
+const serverClient = new ServerClient({
+  domain: '<AUTH0_DOMAIN>',
+  clientId: '<AUTH0_CLIENT_ID>',
+  clientSecret: '<AUTH0_CLIENT_SECRET>',
+  httpTimeout: 10_000, // 10 seconds
+  // ...stores and other options
+});
+```
+
+How it works:
+- It covers every request the SDK makes: discovery, the token endpoint (login, refresh, token exchange) and the other Auth0 APIs, the JWKS fetch used to verify logout tokens, and the Enterprise Connect domain lookup. Requests made through the client-level `customFetch` are covered too. It works the same in static-domain and resolver mode.
+- It applies to each request on its own, not to a whole method call. A method that makes more than one request (for example discovery and then the token request, or a DPoP nonce retry) gives each request the full limit.
+- It works alongside a per-request `signal`: the request is aborted when either one fires.
+- On runtimes without `AbortSignal.any` (Node before 18.17 or 20.3), both the timeout and the per-request `signal` stop applying once the response headers arrive, so they do not cancel reading the body.
+- A per-request `customFetch` replaces the SDK's fetch for that call. On token endpoint requests and the other requests made through openid-client (logins, token refresh and exchanges, backchannel, revocation, userinfo, and the MFA `verify` and passkey `getToken` exchanges), the limit reaches it as an abort signal (`init.signal`), so it applies only if your fetch passes that signal on. The other Auth0 API requests (MFA list/enroll/challenge, passkey `register`/`challenge`, `startPasswordless`, and database `signUp`/`changePassword`) get no limit when they use a per-request `customFetch`.
+- When it is not set, the SDK adds no limit. The underlying libraries keep their own limits: openid-client puts a default limit of 30 seconds on its requests (on all of them from openid-client 6.8.8, before that only on discovery), and jose puts 5 seconds on the JWKS fetch. The other requests have no limit. When it is set, it replaces those limits, so it can be shorter or longer than them.
+- In Enterprise Connect, a domain lookup that takes longer than the limit counts as not federated, so `startEnterpriseLogin` returns `null`.
+- It must be a positive integer; anything else throws an `InvalidConfigurationError` when the client is created.
+
+For framework SDK authors: the rule and the wrapper are exported, so an SDK built on this one can validate its own `httpTimeout` setting the same way and put the same limit on requests it makes itself. Policy, such as a default or a minimum, stays in your SDK.
+
+```ts
+import { ServerClient, createTimeoutFetch, isValidHttpTimeout } from '@auth0/auth0-server-js';
+
+// Validate your own setting with the same rule, and raise your own error type.
+if (config.httpTimeout !== undefined && !isValidHttpTimeout(config.httpTimeout)) {
+  throw new MyConfigError('httpTimeout must be a positive integer (milliseconds)');
+}
+
+const client = new ServerClient({ /* ... */ httpTimeout: config.httpTimeout });
+
+// For requests your SDK makes itself:
+const limitedFetch = config.httpTimeout === undefined ? fetch : createTimeoutFetch(fetch, config.httpTimeout);
+```
+
+`createTimeoutFetch` throws a `TypeError` if the limit is not valid.
 
 ### Configuring discovery cache
 
@@ -1063,6 +1138,18 @@ await serverClient.startInteractiveLogin({
 
 Keep in mind that, any `authorizationParams` property specified when calling `startInteractiveLogin`, will override the same, statically configured, `authorizationParams` property on `ServerClient`.
 
+### Requiring a recent login with `max_age`
+
+Set `max_age`, in seconds, in `authorizationParams` to make Auth0 ask the user to log in again when their last login is older:
+
+```ts
+await serverClient.startInteractiveLogin({ authorizationParams: { max_age: 300 } });
+```
+
+The SDK keeps the value with the login and checks it in `completeInteractiveLogin()`: the ID token must have an `auth_time` claim that is no older than `max_age` seconds, with a 30 second clock tolerance (so with `max_age: 0` a login up to 30 seconds old is accepted). Otherwise `completeInteractiveLogin()` throws a `TokenByCodeError` and no session is saved. A value passed to `startInteractiveLogin()` wins over the one in the `ServerClient` options.
+
+Only logins started with `startInteractiveLogin()` (or `startEnterpriseLogin()`) are checked. `startLinkUser()` and `startUnlinkUser()` also send a `max_age` set in the `ServerClient` options, but their callbacks do not check `auth_time`.
+
 ### Passing `appState` to track state during login
 
 The `appState` parameter, passed to `startInteractiveLogin()`, can be used to track state which you want to get back after calling `completeInteractiveLogin`.
@@ -1115,6 +1202,8 @@ await serverClient.startInteractiveLogin({
   invitation: 'inv_ticket_789',
 });
 ```
+
+If only `invitation` is given, it is sent as is. The organization claim of the returned ID token is then validated only when an organization resolves from another source: the per-login `authorizationParams.organization`, or the client-wide `organization` or `authorizationParams.organization`. A client-wide default is sent with the invitation, and validated. When no organization resolves from any source, none is requested and no claim is validated. Forward both parameters from the invitation link to have it validated.
 
 When `organization` is provided, the organization claim of the returned ID token is validated during `completeInteractiveLogin`:
 
@@ -2028,8 +2117,13 @@ const result = await serverClient.requestSessionTransferToken(
     // The SDK never produces this; you supply it in whatever form your Action expects.
     subjectToken,
     subjectTokenType: 'urn:acme:customer-subject',
-    // Optional: forward custom context to your Action (e.g. an audited reason).
-    extra: { reason: 'Investigating TCK-4821' },
+    // Optional: an audited reason, readable by your Action as `event.request.body.reason`.
+    // Include it in `setActor(...)` in your Action for it to appear as `act.reason`.
+    // Keep it short: at most 64 characters if your Action puts it in `setActor(...)`
+    // (a longer value makes the exchange fail with `invalid_request`).
+    reason: 'Investigating TCK-4821',
+    // Optional: any other custom context for your Action.
+    extra: { ticketSystem: 'zendesk' },
   },
   storeOptions
 );
@@ -2043,7 +2137,14 @@ const url = serverClient.buildSessionTransferRedirect('https://app.example.com/a
 > [!IMPORTANT]
 > An **actor is mandatory** for an STT — that is what makes this auditable impersonation ("X acting as Y") rather than a silent takeover. If no explicit `actor` is passed and no usable session ID token can be resolved (no logged-in agent, or an expired ID token with no refresh token), the SDK throws a `TokenExchangeError` with code `actor_unavailable` **before any network call**.
 
-By default the actor is the agent session's ID token, and the SDK refreshes it automatically when it has expired and a refresh token is available. To supply the acting party explicitly, pass `actor`. An explicit `actor` takes precedence and **the session is not read at all** — the SDK never touches the state store, so this also works where there is no logged-in agent:
+The SDK checks that Auth0 actually issued a Session Transfer Token: if the response's `issued_token_type` is missing or is not `urn:auth0:params:oauth:token-type:session_transfer_token`, it throws a `TokenExchangeError` with code `unexpected_issued_token_type` rather than return another kind of token for you to put in a URL.
+
+By default the actor is the agent session's ID token, and the SDK refreshes it automatically when it has expired and a refresh token is available. That refresh works like the one in `getAccessToken`:
+
+- It gets the same `requestOptions` as the exchange, so `signal` cancels it and `headers`/`customFetch` apply to it.
+- When it fails, the `actor_unavailable` error carries the server's error as `cause`, with `error.statusCode`/`error.headers` as in `getAccessToken`. If the refresh needs MFA, `isMfaRequiredError(error)` narrows it and `error.cause.mfa_token` lets you continue with `serverClient.mfa`.
+
+To supply the acting party explicitly, pass `actor`. An explicit `actor` takes precedence and **the session is not read at all** — the SDK never touches the state store, so this also works where there is no logged-in agent:
 
 ```ts
 const result = await serverClient.requestSessionTransferToken(
@@ -2225,6 +2326,30 @@ const result = await serverClient.completePasswordlessMagicLink(
 >   --data '{"universal_login":{"passwordless":{"allow_magiclink_verify_without_session":true}}}'
 > ```
 
+### Database-Connection Passwordless (Email or Phone OTP)
+
+For a **database connection** configured with `email_otp` or `phone_otp` (rather than the Email/SMS passwordless connections above), use the two-step embedded flow. `challengePasswordlessDbConnection` sends the one-time code and returns an opaque `authSession`; `completePasswordlessDbConnection` submits that `authSession` together with the code the user entered, and persists the resulting session.
+
+```ts
+// Step 1: send the code. Pass `email` or `phoneNumber` (E.164), plus the database connection name.
+const { authSession } = await serverClient.challengePasswordlessDbConnection({
+  email: 'user@example.com',
+  connection: 'my-db',
+});
+// await serverClient.challengePasswordlessDbConnection({ phoneNumber: '+14155550100', connection: 'my-db' });
+
+// Step 2: exchange the code the user received. Keep `authSession` server-side between the two calls.
+await serverClient.completePasswordlessDbConnection({ authSession, otp: '123456' });
+```
+
+`challengePasswordlessDbConnection` writes no session. `completePasswordlessDbConnection` writes a fresh session and returns `{ authorizationDetails }` (set when Rich Authorization Requests were used).
+
+- `openid` is always added to the requested `scope` (and a missing `scope` requests `openid profile email offline_access`), so the response always carries an ID token for the session's `user`.
+- Pass `audience` to request a token for a specific API. The token is stored under that audience, and under `authorizationParams.audience` (or `default`) when you omit it.
+- Both methods resolve the domain per call, so they work in [Resolver Mode](#resolver-mode) when you pass `storeOptions`.
+- When the tenant requires a further factor, `completePasswordlessDbConnection` throws a `PasswordlessDbGetTokenError` that you can narrow with `isMfaRequiredError(error)`; read `error.cause.mfa_token` and continue with `serverClient.mfa`.
+- If the tenant enforces a session-expiry policy, the ceiling is stamped on the session at login, as with the other login methods. A login whose `session_expiry` has already passed throws `SessionExpiredError` and persists nothing.
+
 ### Passing `StoreOptions`
 
 Like other methods, all passwordless methods accept a second argument forwarded to the configured stores (and to the domain resolver in [Resolver Mode](#resolver-mode)):
@@ -2372,6 +2497,9 @@ const accessTokenForGoogle = await serverClient.getAccessTokenForConnection({ co
 - `connection`: The connection for which an access token should be retrieved, e.g. `google-oauth2` for Google.
 - `loginHint`: Optional login hint to inform which connection account to use, can be useful when multiple accounts for the connection exist for the same user.
 
+> [!NOTE]
+> The cache is kept per `connection` and `loginHint`. A call without `loginHint` does not reuse a token cached for a hint, so an app that passes `loginHint` in one place and not in another gets two cached tokens and makes one more exchange.
+
 The SDK will cache the token internally, and return it from the cache when not expired. When no token is found in the cache, or the token is expired, calling `getAccessTokenForConnection()` will call Auth0 to retrieve a new token and update the cache.
 
 In order to do this, the SDK needs access to a Refresh Token. By default, the SDK is configured to request the `offline_access` scope. If you override the scopes, ensure to always include `offline_access` if you want to be able to retrieve and refresh an access token for a connection.
@@ -2391,11 +2519,12 @@ Read more above in [Configuring the Store](#configuring-the-store)
 
 ## Accessing the full HTTP response
 
-When you need access to the raw HTTP response from the token endpoint (for example, to inspect custom headers, rate-limit headers, or debug unexpected behavior), you can pass `fullResponse: true` to any of the six server-js token methods:
+When you need access to the raw HTTP response from the token endpoint (for example, to inspect custom headers, rate-limit headers, or debug unexpected behavior), you can pass `fullResponse: true` to any of the seven server-js token methods:
 
 - `getAccessToken`
 - `loginBackchannel`
 - `completePasswordless`
+- `completePasswordlessDbConnection`
 - `getAccessTokenForConnection`
 - `loginWithCustomTokenExchange`
 - `customTokenExchange`
@@ -2707,7 +2836,7 @@ Setting `enterpriseConnect: true` on `ServerClient` switches the SDK into EC mod
 
 - A `NullStateStore` is installed internally — no Auth0 session is ever written.
 - `getSession`, `getUser`, `getAccessToken`, and other session-dependent methods throw `EnterpriseConnectNotSupportedError` at call time.
-- `startEnterpriseLogin` performs WebFinger domain discovery and returns a `URL | null`.
+- `startEnterpriseLogin` performs WebFinger domain discovery and returns a `URL | null`. The WebFinger lookup always uses `https`, even with [`allowInsecureRequests`](#configuring-an-issuer-url-and-local-development-over-http).
 - `completeInteractiveLogin` returns `{ user, idTokenClaims, idToken, tokenSet, sessionExpiresAt, appState, authorizationDetails }` with raw OIDC claims and the issued tokens; it does not persist anything.
 - A login whose [`session_expiry`](#session-expiry-from-upstream-idp-ipsie-session_expiry) is already in the past makes `completeInteractiveLogin` throw `SessionExpiredError`, as outside EC mode.
 
@@ -3075,12 +3204,14 @@ The methods on `ServerClient` that accept it, all in the `(…, storeOptions?, r
 | `startPasswordless` | The `/passwordless/start` request (email or SMS) |
 | `completePasswordless` | The passwordless token request |
 | `completePasswordlessMagicLink` | The magic-link code exchange |
+| `challengePasswordlessDbConnection` | The `/otp/challenge` request (email or phone) |
+| `completePasswordlessDbConnection` | The database-connection OTP token request |
 | `getAccessToken` | The refresh-token exchange, on a cache miss only |
 | `getAccessTokenForConnection` | The Token Vault exchange, on a cache miss only |
 | `revokeRefreshToken` | The token revocation request |
 | `logout` | The token revocation only |
 | `loginWithCustomTokenExchange` / `customTokenExchange` | The RFC 8693 token exchange |
-| `requestSessionTransferToken` | The Session Transfer Token exchange |
+| `requestSessionTransferToken` | The Session Transfer Token exchange, and the refresh of an expired agent ID token used as the actor |
 
 > **Note:** `getAccessToken` exposes `requestOptions` on its options-form overload only — `getAccessToken(options, storeOptions?, requestOptions?)`. The legacy store-options-only overload, `getAccessToken(storeOptions?)`, is slated for removal in the next major and was not extended, so `getAccessToken(undefined, { signal })` does not compile. Use the options form.
 
@@ -3144,13 +3275,13 @@ const logoutUrl = await serverClient.logout({ returnTo: 'http://localhost:3000' 
 
 ### Sub-client argument shapes
 
-The `database`, `passkey` and `mfa` sub-clients accept `requestOptions` too, but their argument shapes are not all the same. The three MFA methods that never touch the state store take `requestOptions` as their *second* argument, because they have no `storeOptions` to take:
+The `database`, `passkey` and `mfa` sub-clients accept `requestOptions` too, but their argument shapes are not all the same. The three MFA methods that never touch the state store take `requestOptions` as their *second* argument. Their optional `storeOptions` comes *third*, and is only used to resolve the tenant in [Resolver Mode](#resolver-mode):
 
 | Method | Shape |
 |--------|-------|
-| `mfa.listAuthenticators` | `(options, requestOptions?)` |
-| `mfa.enrollAuthenticator` | `(options, requestOptions?)` |
-| `mfa.challengeAuthenticator` | `(options, requestOptions?)` |
+| `mfa.listAuthenticators` | `(options, requestOptions?, storeOptions?)` |
+| `mfa.enrollAuthenticator` | `(options, requestOptions?, storeOptions?)` |
+| `mfa.challengeAuthenticator` | `(options, requestOptions?, storeOptions?)` |
 | `mfa.verify` | `(options, storeOptions?, requestOptions?)` |
 | `passkey.startSignup` | `(options, storeOptions?, requestOptions?)` |
 | `passkey.startLogin` | `(options?, storeOptions?, requestOptions?)` |
@@ -3161,14 +3292,17 @@ The `database`, `passkey` and `mfa` sub-clients accept `requestOptions` too, but
 | `database.signUp` | `(options, storeOptions?, requestOptions?)` |
 | `database.changePassword` | `(options, storeOptions?, requestOptions?)` |
 
-So `requestOptions` is the last argument everywhere, matching `ServerClient`'s own methods, but its position shifts:
+So `requestOptions` is the last argument everywhere except on those three MFA methods, where `storeOptions` follows it:
 
 ```ts
-// Second argument: no storeOptions on this method.
+// Second argument: requestOptions. storeOptions, if you need one, is the third.
 await serverClient.mfa.challengeAuthenticator(
   { mfaToken, challengeType: 'otp' },
   { signal: controller.signal }
 );
+
+// Resolver mode, no per-request options: pass `undefined` before storeOptions.
+await serverClient.mfa.challengeAuthenticator({ mfaToken, challengeType: 'otp' }, undefined, storeOptions);
 
 // Third argument: mfa.verify writes the session, so it takes storeOptions.
 await serverClient.mfa.verify(
@@ -3185,7 +3319,7 @@ await serverClient.database.signUp(
 );
 ```
 
-This mirrors `@auth0/auth0-auth-js`, where the same three MFA methods take `(options, requestOptions?)`. The asymmetry is intentional: a `storeOptions` parameter on a method that neither reads nor writes the store would be dead weight.
+`requestOptions` stays second on these three methods because that is where they have taken it since MFA was released, and where the same methods take it in `@auth0/auth0-auth-js`; moving it would silently turn an existing second argument into `storeOptions`. `storeOptions` is appended third because, in resolver mode, it selects the tenant. In static mode it has no effect, so most callers never pass it. `mfa.verify` writes the session, so it takes `storeOptions` second like the other session methods.
 
 ### Methods that do not accept `RequestOptions`
 
