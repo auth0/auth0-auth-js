@@ -165,6 +165,8 @@ export interface SendSmsOptions {
  *
  * Initiates a challenge for a database connection configured with `email_otp`.
  * The challenge returns an opaque `auth_session` token for subsequent OTP verification.
+ *
+ * @category Passwordless
  */
 export interface ChallengeWithEmailOptions {
   /**
@@ -189,6 +191,8 @@ export interface ChallengeWithEmailOptions {
  *
  * Initiates a challenge for a database connection configured with `phone_otp`.
  * The challenge returns an opaque `auth_session` token for subsequent OTP verification.
+ *
+ * @category Passwordless
  */
 export interface ChallengeWithPhoneNumberOptions {
   /**
@@ -222,6 +226,8 @@ export interface ChallengeWithPhoneNumberOptions {
  * The `authSession` is an opaque token that must be passed to the subsequent
  * token exchange ({@link TokenByPasswordlessDbConnectionOptions}). Never parse,
  * decode, log, or inspect it.
+ *
+ * @category Passwordless
  */
 export interface PasswordlessChallenge {
   /**
@@ -241,6 +247,8 @@ export interface PasswordlessChallenge {
  * {@link ChallengeWithEmailOptions}/{@link ChallengeWithPhoneNumberOptions} together
  * with the user-entered `otp`. Sent to `/oauth/token` with grant type
  * `http://auth0.com/oauth/grant-type/passwordless/otp`.
+ *
+ * @category Passwordless
  */
 export interface TokenByPasswordlessDbConnectionOptions {
   /**
