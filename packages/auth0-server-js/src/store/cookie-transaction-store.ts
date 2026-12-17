@@ -50,6 +50,15 @@ export class CookieTransactionStore<TStoreOptions> extends AbstractTransactionSt
     this.#cookieHandler = cookieHandler;
   }
 
+  /**
+   * Writes the transaction to a cookie. An existing cookie with the same name is overwritten, and
+   * `removeIfExists` is ignored.
+   *
+   * @param identifier The cookie name.
+   * @param transactionData The transaction to store.
+   * @param removeIfExists Ignored: this store always overwrites.
+   * @param options Optional options used by the cookie handler.
+   */
   async set(
     identifier: string,
     transactionData: TransactionData,

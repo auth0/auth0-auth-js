@@ -982,7 +982,10 @@ export interface CompletePasswordlessEmailOptions {
   email: string;
   /** The one-time code entered by the user. */
   verificationCode: string;
-  /** Authorization parameters for this login. They override the ones set on the client. */
+  /**
+   * Authorization parameters for this login. They override the ones set on the client.
+   * Only `audience` and `scope` are used here, any other parameter is ignored.
+   */
   authorizationParams?: AuthorizationParameters;
 }
 
@@ -998,7 +1001,10 @@ export interface CompletePasswordlessSmsOptions {
   phoneNumber: string;
   /** The one-time code entered by the user. */
   verificationCode: string;
-  /** Authorization parameters for this login. They override the ones set on the client. */
+  /**
+   * Authorization parameters for this login. They override the ones set on the client.
+   * Only `audience` and `scope` are used here, any other parameter is ignored.
+   */
   authorizationParams?: AuthorizationParameters;
 }
 

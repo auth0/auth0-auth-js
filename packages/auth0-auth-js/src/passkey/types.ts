@@ -79,6 +79,9 @@ export interface PasskeyClientOptions {
 /**
  * Public key credential creation options returned by signup challenges.
  *
+ * `challenge` and `user.id` are base64url strings. Convert them to buffers before calling
+ * `navigator.credentials.create()`, for example with `PublicKeyCredential.parseCreationOptionsFromJSON()`.
+ *
  * @category Passkeys
  */
 export interface PasskeyCreationOptions {
@@ -101,6 +104,9 @@ export interface PasskeyCreationOptions {
 
 /**
  * Public key credential request options returned by login challenges (rpId, timeout, userVerification).
+ *
+ * `challenge` is a base64url string. Convert it to a buffer before calling `navigator.credentials.get()`,
+ * for example with `PublicKeyCredential.parseRequestOptionsFromJSON()`.
  *
  * @remarks
  * This interface describes WebAuthn challenge parameters and is unrelated to

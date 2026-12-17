@@ -1835,8 +1835,9 @@ export class ServerClient<TStoreOptions = unknown> {
   /**
    * Retrieves an access token and returns it together with the raw HTTP response of the token endpoint.
    *
-   * The cache is bypassed, because the response can only come from a live call. See the options form below
-   * for the lookup and refresh behavior.
+   * The cache is bypassed, because the response can only come from a live call. The session therefore needs a
+   * refresh token: without one this throws a `TokenByRefreshTokenError`, even when a valid access token is stored.
+   * See the options form below for the lookup and refresh behavior.
    *
    * @param options The audience and scope to request, with `fullResponse: true`.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.

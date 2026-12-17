@@ -85,7 +85,7 @@ export interface ChangePasswordOptions {
 export interface SignUpResult {
   /** Normalized user identifier (from `id`, `_id`, or `user_id`). May be undefined when the server response omits an identifier. */
   id?: string;
-  /** The email address of the new user. */
+  /** The email address of the new user. An empty string when the sign-up response omits it, so check for it before use. */
   email: string;
   /** Whether the email address has been verified. New users start unverified. */
   emailVerified: boolean;

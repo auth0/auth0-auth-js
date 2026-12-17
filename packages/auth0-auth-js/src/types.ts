@@ -1059,9 +1059,12 @@ export interface BackchannelAuthenticationOptions {
 }
 
 /**
- * Envelope returned when a token method is called with `fullResponse: true`.
- * Contains the parsed token data alongside the raw HTTP `Response` from
- * the token endpoint, enabling callers to inspect status, headers, and body.
+ * Envelope returned when a method is called with `fullResponse: true`.
+ * Contains the operation result alongside the raw HTTP `Response` of the
+ * request, enabling callers to inspect status, headers, and body. The result
+ * is token data for the token methods, the created user for `signUp`, a
+ * confirmation message for `changePassword`, and `undefined` for the
+ * passwordless send methods.
  *
  * The `response` field is a clone of the `Response` object the runtime
  * produced — so callers can read headers, clone the body, or check `ok` via
@@ -1072,9 +1075,9 @@ export interface BackchannelAuthenticationOptions {
  */
 // Must stay in sync with @auth0/auth0-server-js types.ts ApiResponse<T> — same name chosen for Option-B rename-free evolution.
 export interface ApiResponse<T> {
-  /** The parsed token data. */
+  /** The result of the operation, parsed from the response. */
   data: T;
-  /** The raw HTTP response from the token endpoint. */
+  /** The raw HTTP response of the request. */
   response: Response;
 }
 
@@ -1165,7 +1168,7 @@ export interface UserInfoResponse {
   website?: string;
   /** The gender of the user. */
   gender?: string;
-  /** The birthdate of the user, as `YYYY-MM-DD`. */
+  /** The birthdate of the user, as `YYYY-MM-DD`. The year can be `0000` when unknown, and `YYYY` alone is also valid (OpenID Connect Core 1.0). */
   birthdate?: string;
   /** The time zone of the user, for example `Europe/Paris`. */
   zoneinfo?: string;
