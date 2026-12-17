@@ -180,12 +180,15 @@ export interface DiscoveryCacheOptions {
 }
 
 /**
- * Parameters sent with the authorization request. A parameter set to `undefined` or `null` is not sent.
+ * Parameters sent with the authorization request. A parameter set to `undefined` is not sent.
  * Set in the parameters of a call, it also removes the value set in the client's `authorizationParams`.
+ * This applies to the parameters you provide only: the SDK adds its own, such as `client_id`, afterwards, so
+ * they cannot be removed this way. At runtime `null` has the same effect as `undefined`, but the type of the
+ * named properties, such as `scope`, accepts `undefined` only.
  *
  * The exception is `scope`. Without one, the SDK sends its default, `openid profile email offline_access`, which
- * includes `offline_access`. Setting `scope` to `undefined` or `null` therefore does not leave it out, and in a call
- * it replaces the client's `scope` with that default.
+ * includes `offline_access`. Setting `scope` to `undefined` (or, at runtime, `null`) therefore does not leave it
+ * out, and in a call it replaces the client's `scope` with that default.
  *
  * @category Login & Logout
  */
@@ -811,8 +814,9 @@ export interface BuildLogoutUrlOptions {
   federated?: boolean;
   /**
    * The user's ID token, sent as `id_token_hint`, so Auth0 can skip the logout confirmation prompt.
-   * Only send one that has a `sid` claim. With a hint, Auth0 ends the session without asking the user,
-   * so make sure only the user can trigger the route that redirects to this URL.
+   * Only send one that has a `sid` claim. When the hint belongs to the browser's current Auth0 session,
+   * Auth0 ends it without asking the user. A hint for another session still shows the confirmation prompt.
+   * Make sure only the user can trigger the route that redirects to this URL.
    * Ignored for the `/v2/logout` endpoint.
    *
    * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
@@ -820,7 +824,8 @@ export interface BuildLogoutUrlOptions {
   idTokenHint?: string;
   /**
    * The `sid` of the user's Auth0 session, sent as `logout_hint`. Use it instead of `idTokenHint` to
-   * keep the ID token out of the URL. Ignored for the `/v2/logout` endpoint.
+   * keep the ID token out of the URL. Auth0 skips the confirmation prompt only when it equals the `sid` of the
+   * browser's current session, and asks the user otherwise. Ignored for the `/v2/logout` endpoint.
    *
    * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
    */

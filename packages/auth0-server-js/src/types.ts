@@ -160,10 +160,11 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
    * carry no `state` and keep using `transactionIdentifier` as is.
    *
    * With the flag on, every interactive login sends a random `state`, which replaces any
-   * `authorizationParams.state`, and checks it on the callback. `CookieTransactionStore` keeps the
-   * state-scoped cookies of one `transactionIdentifier` under 3,500 bytes, deleting the oldest first, and
-   * a failed callback deletes its transaction. A transaction started before the flag was turned on still
-   * completes. With the flag off, logins behave as before: no `state` is generated, and a failed callback
+   * `authorizationParams.state`, and checks it on the callback. `CookieTransactionStore` deletes the
+   * oldest state-scoped cookies of one `transactionIdentifier` first, until their total with the new cookie is
+   * under 3,500 bytes. That is a threshold, not a limit: the cookie being written is never deleted, so the total
+   * can stay above it when that cookie alone is larger. A failed callback deletes its transaction. A transaction
+   * started before the flag was turned on still completes. With the flag off, logins behave as before: no `state` is generated, and a failed callback
    * leaves its transaction.
    *
    * @default false
@@ -345,7 +346,9 @@ export interface UserClaims {
 }
 
 /**
- * Parameters sent to Auth0's `/authorize` endpoint. Any other parameter you add is sent as is.
+ * Parameters sent to Auth0's `/authorize` endpoint. Any other parameter you add is sent as is, except those the
+ * SDK sets itself: `client_id`, and `state` when `enableParallelTransactions` is on, which replaces `state` here.
+ * To carry your own data through the login, use `appState`.
  *
  * @category Login & Logout
  */
@@ -1111,8 +1114,9 @@ export interface LogoutOptions extends Pick<BuildLogoutUrlOptions, 'returnTo' | 
    * Hints are only used by the RP-Initiated Logout endpoint (`/oidc/logout`), not by `/v2/logout`. Enterprise
    * Connect keeps no session in the SDK, so it sends no hint either.
    *
-   * With a hint, Auth0 ends its session without asking the user, so make sure only the user can trigger the route
-   * that redirects to the logout URL.
+   * When the hint belongs to the browser's current Auth0 session, Auth0 ends it without asking the user. A hint for
+   * another session still shows the confirmation prompt. Make sure only the user can trigger the route that
+   * redirects to the logout URL.
    *
    * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-server-js/EXAMPLES.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
    * @default 'none'
@@ -1187,7 +1191,7 @@ export interface SessionConfiguration {
    * When enabled, the session will continue to be extended as long as it is used within the inactivity duration.
    * Once the upper bound, set via the `absoluteDuration`, has been reached, the session will no longer be extended.
    *
-   * Default: `true`, when `rolling` is `undefined`. A `null` turns rolling sessions off.
+   * Default: `true`, when `rolling` is `undefined`. Set it to `false` to turn rolling sessions off. A `null` from a caller that is not type-checked also turns them off.
    */
   rolling?: boolean;
   /**

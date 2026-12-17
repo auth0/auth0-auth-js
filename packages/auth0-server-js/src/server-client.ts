@@ -1491,7 +1491,8 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * Loads the transaction persisted by {@link ServerClient#startPasswordless} (magic-link mode), validates the
    * `state` returned on the callback URL against the stored `state` (anti-forgery binding), exchanges
-   * the authorization code WITHOUT PKCE, writes the session, and deletes the transaction. The existing
+   * the authorization code WITHOUT PKCE, writes the session, and deletes the transaction (best effort: a store that
+   * fails to delete it does not fail the login, and the transaction stays until it expires). The existing
    * interactive login path ({@link ServerClient#completeInteractiveLogin}) is not used.
    *
    * @param url The callback URL containing the authorization `code` and `state`.
@@ -1504,7 +1505,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {PasswordlessVerifyError} If the returned `state` is missing or does not match the stored one. With
    *   `enableParallelTransactions` on, only when a transaction was found under the fixed identifier.
    * @throws {TokenByCodeError} If the token exchange fails. With `enableParallelTransactions`, the transaction is
-   *   then deleted.
+   *   then deleted, best effort: if the store fails to delete it, the transaction can remain and this error is still thrown.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. The spent transaction is deleted
    *   first.
    *
@@ -2234,14 +2235,15 @@ export class ServerClient<TStoreOptions = unknown> {
    * By default the returned URL carries no hint, so Auth0 asks the user to confirm the logout. Set
    * `hint` to `'id_token_hint'` to send the session's ID token, when it has a `sid` claim and was
    * issued to this application, or else the session's `sid` as `logout_hint`. Set it to
-   * `'logout_hint'` to always send the `sid`. When no `sid` is known, no hint is sent. With a hint,
-   * the SDK reads the session before it clears it, because the hint comes from it, and revokes the
-   * refresh token from that same read. In single domain mode a session that can't be read doesn't block the logout:
-   * the user is logged out, and Auth0 asks them to confirm. No hint is sent when the session
+   * `'logout_hint'` to always send the `sid`. When no `sid` is known, no hint is sent. With a hint
+   * in single domain mode, the SDK reads the session before it clears it, because the hint comes from it, and
+   * revokes the refresh token from that same read. A session that can't be read doesn't block the logout: the user
+   * is logged out, and Auth0 asks them to confirm. In resolver mode the session is always read, and the refresh
+   * token is revoked with a second read of the store, so the hint and the revoked token can come from different reads. No hint is sent when the session
    * belongs to another Auth0 domain than the logout URL, so a token is never sent to a different
-   * tenant. Hints are only used by the RP-Initiated Logout endpoint, not by `/v2/logout`. With a
-   * hint, Auth0 ends its session without asking the user, so make sure only the user can trigger
-   * your logout route.
+   * tenant. Hints are only used by the RP-Initiated Logout endpoint, not by `/v2/logout`. When the
+   * hint belongs to the browser's current Auth0 session, Auth0 ends it without asking the user. A hint for
+   * another session still shows the confirmation prompt. Make sure only the user can trigger your logout route.
    *
    * @param options Options used to configure the logout process.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.

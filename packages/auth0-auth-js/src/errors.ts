@@ -532,7 +532,8 @@ export class MissingCapturedResponseError extends Error {
 
 /**
  * Error thrown when the `scope` option of `getTokenByClientCredentials` is
- * present but blank (empty or whitespace only) or is not a string.
+ * blank (empty or whitespace only) or is not a string. `null` and `undefined`
+ * count as omitted and do not throw.
  *
  * Auth0 treats an empty `scope` like an omitted one and returns the client's
  * full grant for the audience, so a blank value is rejected up front instead of
