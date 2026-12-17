@@ -190,6 +190,8 @@ interface PasskeySignupChallengeBaseOptions {
  *
  * At least one user identifier (`email`, `username`, or `phoneNumber`) must be provided.
  * Which identifiers are accepted depends on what is configured on your database connection.
+ *
+ * @category Passkeys
  */
 export type PasskeySignupChallengeOptions = PasskeySignupChallengeBaseOptions & (
   | { /** Email address — include if email is configured as an identifier */ email: string; phoneNumber?: string; username?: string }
@@ -199,6 +201,8 @@ export type PasskeySignupChallengeOptions = PasskeySignupChallengeBaseOptions & 
 
 /**
  * Response from a passkey signup challenge request.
+ *
+ * @category Passkeys
  */
 export interface PasskeySignupChallengeResponse {
   /** The auth session ID. Send it back, with the credential, to exchange the passkey for tokens. */
@@ -214,6 +218,8 @@ export interface PasskeySignupChallengeResponse {
 
 /**
  * Options for requesting a passkey login challenge.
+ *
+ * @category Passkeys
  */
 export interface PasskeyLoginChallengeOptions {
   /** Database connection name (sent as `realm` to the API) */
@@ -224,6 +230,8 @@ export interface PasskeyLoginChallengeOptions {
 
 /**
  * Response from a passkey login challenge request.
+ *
+ * @category Passkeys
  */
 export interface PasskeyLoginChallengeResponse {
   /** The auth session ID. Send it back, with the credential, to exchange the passkey for tokens. */
@@ -234,6 +242,8 @@ export interface PasskeyLoginChallengeResponse {
 
 /**
  * Options for exchanging a passkey credential response for tokens.
+ *
+ * @category Passkeys
  */
 export interface GetTokenByPasskeyOptions {
   /** Auth session ID returned from a signup or login challenge */

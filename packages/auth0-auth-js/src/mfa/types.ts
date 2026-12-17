@@ -123,6 +123,8 @@ export interface ListAuthenticatorsOptions {
 
 /**
  * Options for deleting an MFA authenticator.
+ *
+ * @category MFA
  */
 export interface DeleteAuthenticatorOptions {
   /** ID of the authenticator to delete */

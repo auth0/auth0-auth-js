@@ -1,5 +1,7 @@
 /**
  * Factor types that can appear in an `mfa_required` error's `mfa_requirements` payload.
+ *
+ * @category Errors
  */
 export type MfaRequiredFactorType =
   | 'otp'
@@ -751,6 +753,8 @@ export class MissingCapturedResponseError extends Error {
  * `null` and `undefined` are not errors: both are treated as omitted, so the token
  * request proceeds without a `scope` parameter and gets the default grant. This
  * error cannot be relied on to reject `null`.
+ *
+ * @category Errors
  */
 export class InvalidScopeError extends Error {
   /** The machine-readable error code, `'invalid_scope_error'`. */

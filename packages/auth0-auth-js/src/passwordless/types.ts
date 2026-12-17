@@ -85,11 +85,15 @@ export interface PasswordlessClientOptions {
  * - omit `send` (or pass `send: 'code'`) to send a one-time code (OTP) — the default.
  * - pass `send: 'link'` to send a magic link; `authParams` carries the OAuth params
  *   (`redirect_uri`, `response_type`, `scope`, `state`) used when the link is followed.
+ *
+ * @category Passwordless
  */
 export type SendEmailOptions = SendEmailCodeOptions | SendEmailLinkOptions;
 
 /**
  * Options for sending a one-time code (OTP) by email. This is the default `send` mode.
+ *
+ * @category Passwordless
  */
 export interface SendEmailCodeOptions {
   /**
@@ -116,6 +120,8 @@ export interface SendEmailCodeOptions {
 
 /**
  * Options for sending a magic link by email.
+ *
+ * @category Passwordless
  */
 export interface SendEmailLinkOptions {
   /**
@@ -144,6 +150,8 @@ export interface SendEmailLinkOptions {
 
 /**
  * Options for sending a passwordless SMS (one-time code only; no magic link for SMS).
+ *
+ * @category Passwordless
  */
 export interface SendSmsOptions {
   /**

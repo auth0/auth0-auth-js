@@ -283,6 +283,11 @@ export interface AuthorizationParameters {
   [key: string]: unknown;
 }
 
+/**
+ * Options for `AuthClient.buildAuthorizationUrl()`: the authorization parameters, an anti-forgery `state`, and whether to send the request as a Pushed Authorization Request.
+ *
+ * @category Login & Logout
+ */
 export interface BuildAuthorizationUrlOptions {
   /**
    * Indicates whether the authorization request should be done using a Pushed Authorization Request.
@@ -307,6 +312,11 @@ export interface BuildAuthorizationUrlOptions {
   state?: string;
 }
 
+/**
+ * The result of `AuthClient.buildAuthorizationUrl()`: the URL to send the user to, and the PKCE code verifier. Keep the code verifier for the browser that started the login, because `getTokenByCode()` needs it.
+ *
+ * @category Login & Logout
+ */
 export interface BuildAuthorizationUrlResult {
   /**
    * The URL to use to authenticate the user, including the query parameters.
@@ -320,6 +330,11 @@ export interface BuildAuthorizationUrlResult {
   codeVerifier: string;
 }
 
+/**
+ * Options for `AuthClient.buildLinkUserUrl()`: the connection to link, its scope, and the ID token of the user who starts the link.
+ *
+ * @category Account Linking
+ */
 export interface BuildLinkUserUrlOptions {
   /**
    * The connection for the user to link.
@@ -339,6 +354,11 @@ export interface BuildLinkUserUrlOptions {
   authorizationParams?: AuthorizationParameters;
 }
 
+/**
+ * The result of `AuthClient.buildLinkUserUrl()`: the URL to send the user to, and the code verifier of the request.
+ *
+ * @category Account Linking
+ */
 export interface BuildLinkUserUrlResult {
   /**
    * The URL to use to link the user, including the query parameters.
@@ -352,6 +372,11 @@ export interface BuildLinkUserUrlResult {
   codeVerifier: string;
 }
 
+/**
+ * Options for `AuthClient.buildUnlinkUserUrl()`: the connection to unlink, and the ID token of the user who starts the unlink.
+ *
+ * @category Account Linking
+ */
 export interface BuildUnlinkUserUrlOptions {
   /**
    * The connection for the user to unlink.
@@ -367,6 +392,11 @@ export interface BuildUnlinkUserUrlOptions {
   authorizationParams?: AuthorizationParameters;
 }
 
+/**
+ * The result of `AuthClient.buildUnlinkUserUrl()`: the URL to send the user to, and the code verifier of the request.
+ *
+ * @category Account Linking
+ */
 export interface BuildUnlinkUserUrlResult {
   /**
    * The URL to use to unlink the user, including the query parameters.
@@ -380,6 +410,11 @@ export interface BuildUnlinkUserUrlResult {
   codeVerifier: string;
 }
 
+/**
+ * Options for `AuthClient.getTokenByClientCredentials()`: the audience to request a token for, and optionally an organization and scopes.
+ *
+ * @category Access Tokens
+ */
 export interface TokenByClientCredentialsOptions {
   /**
    * The audience for which the token should be requested.
@@ -411,6 +446,11 @@ export interface TokenByClientCredentialsOptions {
   scope?: string | null;
 }
 
+/**
+ * Options for `AuthClient.getTokenByRefreshToken()`: the refresh token, and optionally an audience and scopes, to request a token for another API with a multi-resource refresh token.
+ *
+ * @category Access Tokens
+ */
 export interface TokenByRefreshTokenOptions {
   /**
    * The refresh token to use to get a token.
@@ -434,6 +474,11 @@ export interface TokenByRefreshTokenOptions {
   scope?: string;
 }
 
+/**
+ * Options for `AuthClient.getTokenByPassword()`, which uses the Resource Owner Password grant: the username and password, plus an optional audience, scope and realm.
+ *
+ * @category Access Tokens
+ */
 export interface TokenByPasswordOptions {
   /**
    * The username of the user.
@@ -482,6 +527,8 @@ export interface TokenByPasswordOptions {
 
 /**
  * Options for exchanging a passwordless email OTP code for a token.
+ *
+ * @category Passwordless
  */
 export interface TokenByPasswordlessEmailOptions {
   /**
@@ -508,6 +555,8 @@ export interface TokenByPasswordlessEmailOptions {
 
 /**
  * Options for exchanging a passwordless SMS OTP code for a token.
+ *
+ * @category Passwordless
  */
 export interface TokenByPasswordlessSmsOptions {
   /**
@@ -532,6 +581,11 @@ export interface TokenByPasswordlessSmsOptions {
   scope?: string;
 }
 
+/**
+ * Options for `AuthClient.getTokenByCode()`: the code verifier of the authorization request, and the values to check the callback and the ID token against (`expectedState`, `organization` and `maxAge`).
+ *
+ * @category Login & Logout
+ */
 export interface TokenByCodeOptions {
   /**
    * The code verifier that is used for the authorization request.
@@ -578,6 +632,8 @@ export interface TokenByCodeOptions {
  *
  * Used by {@link AuthClient#getTokenByMagicLinkCode}: magic links carry no `code_verifier`,
  * so anti-forgery is enforced via `state` binding instead of PKCE.
+ *
+ * @category Passwordless
  */
 export interface TokenByMagicLinkCodeOptions {
   /**
@@ -592,8 +648,12 @@ export interface TokenByMagicLinkCodeOptions {
 }
 
 /**
+ * Options for `AuthClient.getTokenForConnection()`: the connection, and the refresh token or access token to exchange for a token for it.
+ *
  * @deprecated Since v1.2.0. Use {@link TokenVaultExchangeOptions} with {@link AuthClient#exchangeToken}.
  * This interface remains for backward compatibility and is planned for removal in v2.0.
+ *
+ * @category Access Tokens
  */
 export interface TokenForConnectionOptions {
   /**
@@ -654,6 +714,8 @@ export interface TokenForConnectionOptions {
  *   }
  * });
  * ```
+ *
+ * @category Token Exchange
  */
 export interface ExchangeProfileOptions {
   /**
@@ -803,6 +865,8 @@ export interface ExchangeProfileOptions {
  *   subjectTokenType: 'urn:ietf:params:oauth:token-type:refresh_token'
  * });
  * ```
+ *
+ * @category Token Exchange
  */
 export interface TokenVaultExchangeOptions {
   /**
@@ -860,6 +924,11 @@ export interface TokenVaultExchangeOptions {
   extra?: Record<string, string | string[]>;
 }
 
+/**
+ * Options for `AuthClient.revokeToken()`: the token to revoke, and optionally a hint about its type (RFC 7009).
+ *
+ * @category Access Tokens
+ */
 export interface RevokeTokenOptions {
   /** The token to revoke. */
   token: string;
@@ -867,6 +936,11 @@ export interface RevokeTokenOptions {
   tokenTypeHint?: 'refresh_token' | 'access_token';
 }
 
+/**
+ * Options for `AuthClient.buildLogoutUrl()`: where to return the user, an optional hint, `state` and `federated` flag, and the logout endpoint to use (`strategy`).
+ *
+ * @category Login & Logout
+ */
 export interface BuildLogoutUrlOptions {
   /**
    * The URL to which the user should be redirected after the logout.
@@ -914,6 +988,11 @@ export interface BuildLogoutUrlOptions {
   strategy?: 'auto' | 'oidc' | 'v2';
 }
 
+/**
+ * Options for `AuthClient.verifyLogoutToken()`: the logout token to verify.
+ *
+ * @category Backchannel Logout
+ */
 export interface VerifyLogoutTokenOptions {
   /**
    * The logout token to verify.
@@ -921,6 +1000,11 @@ export interface VerifyLogoutTokenOptions {
   logoutToken: string;
 }
 
+/**
+ * The claims of a verified logout token: `sid`, `sub` and `iss`.
+ *
+ * @category Backchannel Logout
+ */
 export interface VerifyLogoutTokenResult {
   /**
    * The sid claim of the logout token.
@@ -944,6 +1028,13 @@ export interface VerifyLogoutTokenResult {
   iss?: string;
 }
 
+/**
+ * An authorization detail of a Rich Authorization Request (RAR): an object with a `type` and any further fields that type defines.
+ *
+ * @see {@link https://auth0.com/docs/get-started/apis/configure-rich-authorization-requests Configure Rich Authorization Requests}
+ *
+ * @category Access Tokens
+ */
 export interface AuthorizationDetails {
   readonly type: string;
   readonly [parameter: string]: unknown;
@@ -973,6 +1064,8 @@ export interface ActClaim {
  * Extends the base `IDToken` (which carries the standard OIDC claims plus an index signature for
  * arbitrary claims) with explicit typings for Auth0-specific claims, so consumers get IntelliSense
  * without casting.
+ *
+ * @category Session
  */
 export interface IDTokenClaims extends IDToken {
   /**
@@ -1109,6 +1202,11 @@ export class TokenResponse {
   }
 }
 
+/**
+ * Options for `AuthClient.backchannelAuthentication()`, which uses Client-Initiated Backchannel Authentication (CIBA): the binding message and the user to authenticate, and optionally an expiry, authorization details and authorization parameters.
+ *
+ * @category Backchannel Authentication
+ */
 export interface BackchannelAuthenticationOptions {
   /**
    * Human-readable message to be displayed at the consumption device and authentication device.
