@@ -119,7 +119,7 @@ export interface AuthClientOptions {
 
 /**
  * Per-request options accepted as an optional trailing argument by the
- * network-performing methods on {@link AuthClient} and its sub-clients
+ * network-performing methods on `AuthClient` and its sub-clients
  * (`mfa`, `passkey`, `passwordless`, `database`) whose signatures declare it.
  *
  * Methods that do not accept `RequestOptions`: `getServerMetadata`, `verifyLogoutToken`, and every method of

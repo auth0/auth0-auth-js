@@ -4,6 +4,8 @@ import type { AuthClient, MfaVerifyOptions } from '@auth0/auth0-auth-js';
 /**
  * Options for {@link ServerMfaClient.verify}: the MFA token, factor type and code, plus the scope that was
  * asked for.
+ *
+ * @category MFA
  */
 export type ServerMfaVerifyOptions = MfaVerifyOptions & {
   /**

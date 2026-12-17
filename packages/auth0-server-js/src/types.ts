@@ -898,6 +898,8 @@ export interface LoginBackchannelResult {
 
 /**
  * Context passed to {@link CompleteInteractiveLoginOptions.beforeSessionSaved}.
+ *
+ * @category Login & Logout
  */
 export interface BeforeSessionSavedContext<TAppState = unknown> {
   appState?: TAppState;
@@ -925,6 +927,8 @@ export interface BeforeSessionSavedContext<TAppState = unknown> {
 
 /**
  * Options for `ServerClient.completeInteractiveLogin`.
+ *
+ * @category Login & Logout
  */
 export interface CompleteInteractiveLoginOptions<TAppState = unknown> {
   /**
@@ -952,6 +956,8 @@ export interface CompleteInteractiveLoginOptions<TAppState = unknown> {
  * `completePasswordlessMagicLink`, `completePasswordlessDbConnection`, `loginBackchannel`, `loginWithCustomTokenExchange`, `passkey.getToken`,
  * `passkey.complete` and `mfa.verify`. `completeLinkUser` and `completeUnlinkUser` take
  * {@link CompleteInteractiveLoginOptions}, as `completeInteractiveLogin` does.
+ *
+ * @category Login & Logout
  */
 export interface CompleteLoginOptions {
   /**
@@ -1261,6 +1267,8 @@ export interface GetAccessTokenOptions {
 
 /**
  * Hooks for `ServerClient.getAccessToken`.
+ *
+ * @category Access Tokens
  */
 export interface GetAccessTokenHooks {
   /**
