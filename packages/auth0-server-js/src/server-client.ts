@@ -2623,9 +2623,10 @@ export class ServerClient<TStoreOptions = unknown> {
    * `logout_hint`. Set it to `'logout_hint'` to always send the `sid`. No hint is sent when none can be
    * built: for `'logout_hint'`, or for the `sid` fallback, when no `sid` is known. With a hint in single domain
    * mode, the SDK reads the session before it clears it, because the hint comes from it, and revokes the
-   * refresh token from that same read. A session that can't be read doesn't block the logout: the user is logged
-   * out, and Auth0 asks them to confirm. In resolver mode the session is always read, and the refresh token is
-   * revoked with a second read of the store, so the hint and the revoked token can come from different reads.
+   * refresh token from that same read. In single domain mode a session that can't be read doesn't block the
+   * logout: the user is logged out, and Auth0 asks them to confirm. In resolver mode the session is always read,
+   * and the refresh token is revoked with a second read of the store, so the hint and the revoked token can come
+   * from different reads. That read is not guarded, so a store that throws makes `logout()` reject.
    * No hint is sent when the session
    * belongs to another Auth0 domain than the logout URL, so a token is never sent to a different
    * tenant. Hints are only used by the RP-Initiated Logout endpoint, not by `/v2/logout`. When the

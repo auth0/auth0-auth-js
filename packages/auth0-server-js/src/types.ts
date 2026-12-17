@@ -127,7 +127,8 @@ export interface ServerClientOptions<TStoreOptions = unknown> {
   clientAssertionSigningAlg?: string;
   /**
    * Default authorization parameters, such as `audience`, `scope` and `redirect_uri`, sent with every login.
-   * Parameters passed to a single login override these.
+   * Parameters passed to a single login override these. Not every flow reads all of them: `completePasswordless()`
+   * uses only `audience` and `scope`, and a passwordless magic link needs its own `redirectUri`.
    */
   authorizationParams?: AuthorizationParameters;
   /**
@@ -378,7 +379,8 @@ export interface UserClaims {
 
 /**
  * Parameters sent to Auth0's `/authorize` endpoint. Any other parameter you add is sent as is, except those the
- * SDK sets itself: `client_id`, and `state` when `enableParallelTransactions` is on, which replaces `state` here.
+ * SDK sets itself: `client_id`, `code_challenge` and `code_challenge_method`, and `state` when
+ * `enableParallelTransactions` is on, which replaces `state` here.
  * To carry your own data through the login, use `appState`.
  *
  * @category Login & Logout
@@ -1395,7 +1397,10 @@ export interface StartLinkUserOptions<TAppState = unknown> {
   connectionScope: string;
   /** Application state to keep across the redirect. It is returned when the flow completes. */
   appState?: TAppState;
-  /** Authorization parameters for this request. They override the ones set on the client. */
+  /**
+   * Authorization parameters for this request. They override the ones set on the client, except `scope`,
+   * `requested_connection`, `requested_connection_scope` and `id_token_hint`, which the SDK sets.
+   */
   authorizationParams?: AuthorizationParameters;
 }
 
@@ -1409,7 +1414,10 @@ export interface StartUnlinkUserOptions<TAppState = unknown> {
   connection: string;
   /** Application state to keep across the redirect. It is returned when the flow completes. */
   appState?: TAppState;
-  /** Authorization parameters for this request. They override the ones set on the client. */
+  /**
+   * Authorization parameters for this request. They override the ones set on the client, except `scope`,
+   * `requested_connection` and `id_token_hint`, which the SDK sets.
+   */
   authorizationParams?: AuthorizationParameters;
 }
 

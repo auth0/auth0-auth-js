@@ -1083,7 +1083,7 @@ export interface IDTokenClaims extends IDToken {
  * Contains all tokens and metadata returned from Auth0 token endpoints,
  * including standard OAuth 2.0 tokens and optional OIDC tokens.
  *
- * @category Token Exchange
+ * @category Access Tokens
  */
 export class TokenResponse {
   /**
