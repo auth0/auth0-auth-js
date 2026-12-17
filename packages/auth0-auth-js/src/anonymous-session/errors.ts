@@ -4,8 +4,11 @@
  * @category Errors
  */
 export interface AnonymousSessionApiErrorResponse {
+  /** The error code returned by Auth0, for example `invalid_grant`. */
   error: string;
+  /** A human-readable description of the error, as returned by Auth0. */
   error_description: string;
+  /** An alternative error message, when the response carries one. */
   message?: string;
 }
 

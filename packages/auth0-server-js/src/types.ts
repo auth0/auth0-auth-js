@@ -902,8 +902,11 @@ export interface LoginBackchannelResult {
  * @category Login & Logout
  */
 export interface BeforeSessionSavedContext<TAppState = unknown> {
+  /** The application state that was stored with the login transaction, when there is one. */
   appState?: TAppState;
+  /** The claims of the ID token that Auth0 returned, when it returned one. */
   idTokenClaims?: Record<string, unknown>;
+  /** The authorization details granted to the application, when Rich Authorization Requests were used. */
   authorizationDetails?: AuthorizationDetails[];
   /**
    * Set by `completeInteractiveLogin` when an `anonymousStore` is configured: `true` when

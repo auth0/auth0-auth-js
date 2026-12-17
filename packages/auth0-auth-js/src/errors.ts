@@ -34,10 +34,15 @@ export interface MfaRequirements {
  * @category Errors
  */
 export interface OAuth2Error {
+  /** The error code returned by Auth0, for example `invalid_grant`. */
   error: string;
+  /** A human-readable description of the error, as returned by Auth0. */
   error_description: string;
+  /** An alternative error message, when the response carries one. */
   message?: string;
+  /** The token to pass to the `mfa` methods, set when the error is `mfa_required`. */
   mfa_token?: string;
+  /** The factors the user must challenge or enroll, set when the error is `mfa_required`. */
   mfa_requirements?: MfaRequirements;
   /**
    * HTTP status code from the token endpoint response, when available.
@@ -298,6 +303,7 @@ export type TokenFailureReason = 'discovery' | 'mtls_endpoint_aliases_missing' |
  * @category Errors
  */
 export interface TokenFailureDetails {
+  /** The classified reason of the failure. */
   reason: TokenFailureReason;
   /** The name of the ID token claim that did not match, for `claim_mismatch` (for example `iss` or `aud`). */
   claim?: string;
@@ -634,12 +640,17 @@ export class BuildUnlinkUserUrlError extends ApiError {
  * @category Errors
  */
 export interface MfaRequiredError extends Error {
+  /** The error code of the SDK error that wraps the `mfa_required` response. */
   code: string;
+  /** The `mfa_required` response from Auth0, with the `mfa_token` to use for the MFA flow. */
   cause: OAuth2Error & { error: 'mfa_required'; mfa_token: string; mfa_requirements?: MfaRequirements };
 }
 
 /**
  * Returns `true` if the error was caused by an `mfa_required` response.
+ *
+ * @param error The value to check, usually an error caught from a token request.
+ * @returns `true` when `error` is an `MfaRequiredError`. TypeScript then narrows it, so `error.cause.mfa_token` can be read.
  *
  * @category Utilities
  */

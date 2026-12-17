@@ -2120,6 +2120,9 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * This is the legacy form, kept for backwards compatibility. Prefer the options form below.
    *
+   * If your `TStoreOptions` type contains `audience`, `scope`, `mergeScopes`, `fullResponse` or `refresh` keys, the
+   * call is read as the options form. Use `getAccessToken({}, storeOptions)` to avoid that ambiguity.
+   *
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @returns The Token Set.
    *
@@ -2129,26 +2132,10 @@ export class ServerClient<TStoreOptions = unknown> {
   /**
    * Retrieves an access token, optionally for a specific audience and scope.
    *
-   * Returns a cached token when it is still valid, otherwise refreshes it with the refresh token of the session.
-   *
-   * @param options The audience and scope to request.
-   * @param storeOptions Optional options used to pass to the Transaction and State Store.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch). Not used when the token
-   * comes from the cache.
-   * @param hooks Optional hooks. `beforeSessionSaved` runs after a refresh, before the new state is saved; see {@link GetAccessTokenHooks}. Only supported with the options form.
-   * @returns The Token Set.
-   *
-   * @category Access Tokens
-   */
-  public async getAccessToken(
-    options: GetAccessTokenOptions,
-    storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions,
-    hooks?: GetAccessTokenHooks
-  ): Promise<TokenSet>;
-  /**
-   * Retrieves the access token from the store, or calls Auth0 when the access token is expired and a refresh token is available in the store.
-   * Also updates the store when a new token was retrieved from Auth0.
+   * Returns a cached token when it is still valid, otherwise calls Auth0 with the refresh token of the session and
+   * updates the store with the new tokens. A cached token is served while it has more than `tokenRefreshBuffer`
+   * seconds left (see {@link ServerClientOptions.tokenRefreshBuffer}). When `options.refresh` is `true`, the cache is
+   * skipped and the refresh token is exchanged, even when a valid cached token exists.
    *
    * When `options.audience` and/or `options.scope` are provided, the SDK uses the session's refresh token to
    * request an access token for that audience/scope (Multi-Resource Refresh Tokens). `options.scope` is merged
@@ -2164,35 +2151,25 @@ export class ServerClient<TStoreOptions = unknown> {
    * `auth_time`, `amr`, `acr`, `nonce`, `session_expiry` and `act`) are the exception: they keep their values from
    * that login. See `getUser()`.
    *
-   * When `options.fullResponse` is `true`, the method returns an {@link ApiResponse} envelope containing both
-   * the token set and the raw `Response` from the token endpoint. The cache is bypassed in this case,
-   * forcing a refresh-token call even when a valid cached token exists, because the `Response` can only be
-   * produced by a live HTTP call.
+   * To also get the raw HTTP response of the token endpoint, pass `fullResponse: true` (see the first form above).
    *
-   * When `options.refresh` is `true`, the cache is skipped and the refresh token is exchanged, even when a
-   * valid cached token exists.
-   *
-   * A cached token is served while it has more than `tokenRefreshBuffer` seconds left (see
-   * {@link ServerClientOptions.tokenRefreshBuffer}).
-   *
-   * @param options Optional options for requesting a specific audience/scope, skipping the cache or enabling full response.
+   * @param options The audience and scope to request, whether to merge the scope with the configured one (`mergeScopes`), and whether to skip the cache (`refresh`).
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Only supported with the options form (second overload). A cache hit returns before any network call, so `requestOptions` (including `signal`) is a no-op on that path; it applies only to the refresh-token exchange on a cache miss; with `dpopKeyPair` the token request carries a DPoP proof. Pass the same key pair as at login, or a refresh sends no proof and returns a Bearer token that replaces the stored DPoP token.
-   * @param hooks Optional hooks. `beforeSessionSaved` runs after a refresh, before the new state is saved; see {@link GetAccessTokenHooks}. Only supported with the options form.
-   *
-   * @remarks
-   * Legacy single-argument form: `getAccessToken(storeOptions?)`. If your `TStoreOptions` type
-   * contains `audience`, `scope`, `mergeScopes`, `fullResponse` or `refresh` keys, use the explicit two-argument form instead:
-   * `getAccessToken({}, storeOptions)` to avoid call-site routing ambiguity.
-   *
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). A cache hit returns before any network call, so `requestOptions` (including `signal`) is a no-op on that path; it applies only to the refresh-token exchange on a cache miss. With `dpopKeyPair` the token request carries a DPoP proof. Pass the same key pair as at login, or a refresh sends no proof and returns a Bearer token that replaces the stored DPoP token.
+   * @param hooks Optional hooks. `beforeSessionSaved` runs after a refresh, before the new state is saved; see {@link GetAccessTokenHooks}.
    * @throws {TokenByRefreshTokenError} If the refresh token was not found, if no `audience` was passed and the session's refresh token belongs to another login than the latest (raised before any refresh), or there was an issue requesting the access token. When the cause is `mfa_required`, use `isMfaRequiredError(error)` to narrow the error and read `cause.mfa_token`.
    * @throws {SessionExpiredError} When the session's `session_expiry` ceiling has been reached; the session is cleared and no refresh is attempted — the user must re-authenticate.
    * @throws {Error} Any error thrown by `hooks.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
-   *
-   * @returns The Token Set when `fullResponse` is omitted, or an {@link ApiResponse} envelope when `fullResponse: true`.
+   * @returns The Token Set.
    *
    * @category Access Tokens
    */
+  public async getAccessToken(
+    options: GetAccessTokenOptions,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions,
+    hooks?: GetAccessTokenHooks
+  ): Promise<TokenSet>;
   public async getAccessToken(
     tokenOptionsOrStoreOptions?: (GetAccessTokenOptions & FullResponseOption) | TStoreOptions,
     storeOptions?: TStoreOptions,

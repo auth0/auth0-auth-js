@@ -8,8 +8,11 @@ import { extractHttpMetadata } from '../errors.js';
  * @category Errors
  */
 export interface DatabaseApiErrorResponse {
+  /** The error code returned by Auth0, for example `invalid_grant`. */
   error: string;
+  /** A human-readable description of the error, as returned by Auth0. */
   error_description: string;
+  /** An alternative error message, when the response carries one. */
   message?: string;
   /**
    * HTTP status code from the error response, when available.

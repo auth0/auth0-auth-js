@@ -90,6 +90,7 @@ export class PasswordlessClient {
    * @param options - Send options. Omit `send` (or pass `send: 'code'`) to send a code;
    *   pass `send: 'link'` with `authParams` to send a magic link. Pass `fullResponse: true`
    *   to receive an {@link ApiResponse}`<void>` envelope exposing the raw HTTP `Response`.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @throws {PasswordlessStartError} When the request fails or the server returns a non-2xx response.
    * @throws {MissingClientAuthError} When no client authentication method is configured.
    * @returns A promise resolving to an {@link ApiResponse} with no result (`data` is `undefined`) and the raw HTTP response.
@@ -104,6 +105,7 @@ export class PasswordlessClient {
    * @param options - Send options. Omit `send` (or pass `send: 'code'`) to send a code;
    *   pass `send: 'link'` with `authParams` to send a magic link. Pass `fullResponse: true`
    *   to receive an {@link ApiResponse}`<void>` envelope exposing the raw HTTP `Response`.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @throws {PasswordlessStartError} When the request fails or the server returns a non-2xx response.
    * @throws {MissingClientAuthError} When no client authentication method is configured.
    *
@@ -149,6 +151,7 @@ export class PasswordlessClient {
    * @param options - Send options. `phoneNumber` must be in E.164 format (e.g. `+14155550100`).
    *   Pass `fullResponse: true` to receive an {@link ApiResponse}`<void>` envelope exposing the
    *   raw HTTP `Response`.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @throws {PasswordlessStartError} When the phone number is invalid, the request fails,
    *   or the server returns a non-2xx response.
    * @throws {MissingClientAuthError} When no client authentication method is configured.
@@ -164,6 +167,7 @@ export class PasswordlessClient {
    * @param options - Send options. `phoneNumber` must be in E.164 format (e.g. `+14155550100`).
    *   Pass `fullResponse: true` to receive an {@link ApiResponse}`<void>` envelope exposing the
    *   raw HTTP `Response`.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @throws {PasswordlessStartError} When the phone number is invalid, the request fails,
    *   or the server returns a non-2xx response.
    * @throws {MissingClientAuthError} When no client authentication method is configured.
@@ -200,9 +204,11 @@ export class PasswordlessClient {
    * via the token endpoint.
    *
    * @param options - Challenge options
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @throws {PasswordlessChallengeError} When validation fails, the request fails,
    *   or the server returns a non-2xx response
    * @throws {MissingClientAuthError} When no client authentication method is configured
+   * @returns A promise resolving to the challenge, which holds the opaque `authSession` to pass to the OTP exchange.
    *
    * @example
    * ```typescript
@@ -237,9 +243,11 @@ export class PasswordlessClient {
    * via the token endpoint.
    *
    * @param options - Challenge options
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @throws {PasswordlessChallengeError} When the phone number is invalid, the request fails,
    *   or the server returns a non-2xx response
    * @throws {MissingClientAuthError} When no client authentication method is configured
+   * @returns A promise resolving to the challenge, which holds the opaque `authSession` to pass to the OTP exchange.
    *
    * @example
    * ```typescript
@@ -451,6 +459,7 @@ export class PasswordlessClient {
    * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
    *
    * @param options - The auth session, OTP, and optional scope/audience.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @throws {PasswordlessDbGetTokenError} If the code is invalid, expired, or rate-limited, or on a
    *   failed exchange (also thrown if the client was constructed without a grant-request delegate).
    *   When the connection requires MFA the server responds with `403 mfa_required`; the thrown error
@@ -474,6 +483,7 @@ export class PasswordlessClient {
    * client to be authenticated (a `clientSecret`, `clientAssertionSigningKey`, or mTLS).
    *
    * @param options - The auth session, OTP, and optional scope/audience.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    *
    * @throws {PasswordlessDbGetTokenError} If the code is invalid, expired, or rate-limited, or on a
    *   failed exchange (also thrown if the client was constructed without a grant-request delegate).

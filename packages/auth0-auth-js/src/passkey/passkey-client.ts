@@ -101,6 +101,7 @@ export class PasskeyClient {
    * to register a new passkey.
    *
    * @param options - User profile data and optional realm
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to the signup challenge with auth session and public key creation options
    * @throws {PasskeyRegisterError} When the challenge request fails
    *
@@ -170,6 +171,7 @@ export class PasskeyClient {
    * to retrieve an existing passkey.
    *
    * @param options - Optional realm configuration
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to the login challenge with auth session and public key request options
    * @throws {PasskeyChallengeError} When the challenge request fails
    *
@@ -237,6 +239,7 @@ export class PasskeyClient {
    * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
    *
    * @param options - The auth session and serialized credential response
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
    * @throws {PasskeyGetTokenError} When the token exchange fails, or when no client credentials are configured
    * @throws {OrganizationValidationError} When `organization` is blank, or when an ID token is returned whose organization claim is missing or does not match
@@ -268,6 +271,7 @@ export class PasskeyClient {
    * otherwise the value is matched case-insensitively against `org_name`).
    *
    * @param options - The auth session and serialized credential response
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to a TokenResponse with access token, ID token, and optional refresh token
    * @throws {PasskeyGetTokenError} When the token exchange fails, or when no client credentials are configured
    * @throws {OrganizationValidationError} When `organization` is blank, or when an ID token is returned whose organization claim is missing or does not match

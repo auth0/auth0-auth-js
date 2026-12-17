@@ -864,6 +864,8 @@ export class AuthClient {
    * discovery, which runs through the client's configured fetch and is cached,
    * so a per-request `signal`/`headers`/`customFetch` could not take effect here.
    *
+   * @returns A promise resolving to the server metadata of the Auth0 tenant (`issuer`, endpoints and supported features).
+   *
    * @category Getting Started
    */
   public async getServerMetadata(): Promise<client.ServerMetadata> {
@@ -973,11 +975,10 @@ export class AuthClient {
    * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @throws {BackchannelAuthenticationError} If there was an issue when doing backchannel authentication.
    * @remarks
-   * `statusCode` and `headers` on a thrown {@link BackchannelAuthenticationError} reflect the
-   * **token-endpoint** (polling) response. If the failure occurs at the bc-authorize initiation
-   * step instead, `statusCode` and `headers` will be `undefined`. Use
-   * {@link AuthClient#initiateBackchannelAuthentication} directly when you need HTTP metadata
-   * for bc-authorize failures.
+   * `statusCode` and `headers` on a thrown {@link BackchannelAuthenticationError} describe the HTTP
+   * response that caused the failure, when there is one. That is the `/bc-authorize` response if
+   * initiation failed, or the token-endpoint response if polling failed. They are `undefined` when the
+   * failure has no HTTP response, for example a network error.
    * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
    *
    * @category Backchannel Authentication
@@ -999,11 +1000,10 @@ export class AuthClient {
    * @throws {BackchannelAuthenticationError} If there was an issue when doing backchannel authentication.
    *
    * @remarks
-   * `statusCode` and `headers` on a thrown {@link BackchannelAuthenticationError} reflect the
-   * **token-endpoint** (polling) response. If the failure occurs at the bc-authorize initiation
-   * step instead, `statusCode` and `headers` will be `undefined`. Use
-   * {@link AuthClient#initiateBackchannelAuthentication} directly when you need HTTP metadata
-   * for bc-authorize failures.
+   * `statusCode` and `headers` on a thrown {@link BackchannelAuthenticationError} describe the HTTP
+   * response that caused the failure, when there is one. That is the `/bc-authorize` response if
+   * initiation failed, or the token-endpoint response if polling failed. They are `undefined` when the
+   * failure has no HTTP response, for example a network error.
    *
    * @returns A Promise, resolving to the TokenResponse as returned from Auth0.
    *

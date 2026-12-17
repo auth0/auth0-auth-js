@@ -93,6 +93,7 @@ export class MfaClient {
    *
    * @param options - Options for listing authenticators
    * @param options.mfaToken - MFA token obtained from an MFA challenge response
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to an array of enrolled authenticators
    * @throws {MfaListAuthenticatorsError} When the request fails (e.g., invalid token, network error)
    *
@@ -163,6 +164,7 @@ export class MfaClient {
    *   {@link EnrollOtpOptions} for an authenticator app, {@link EnrollOobOptions} for SMS, voice or push,
    *   or {@link EnrollEmailOptions} for email. All of them carry the `mfaToken` from the MFA challenge
    *   response, and each type documents its own fields.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to enrollment response with authenticator details
    * @throws {MfaEnrollmentError} When enrollment fails (e.g., invalid parameters, network error)
    *
@@ -255,6 +257,7 @@ export class MfaClient {
    * @param options - Options for deleting an authenticator
    * @param options.authenticatorId - ID of the authenticator to delete (e.g., 'totp|dev_abc123')
    * @param options.mfaToken - MFA token obtained from an MFA challenge response
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise that resolves when the authenticator is successfully deleted
    * @throws {MfaDeleteAuthenticatorError} When deletion fails (e.g., invalid ID, network error)
    *
@@ -324,6 +327,7 @@ export class MfaClient {
    * @param options.mfaToken - MFA token obtained from an MFA challenge response
    * @param options.challengeType - Type of challenge: 'otp' for TOTP apps, 'oob' for SMS/voice/push
    * @param options.authenticatorId - (Optional) Specific authenticator to challenge
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to challenge response with challenge details
    * @throws {MfaChallengeError} When the challenge fails (e.g., invalid parameters, network error)
    *
@@ -407,6 +411,7 @@ export class MfaClient {
    * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
    *
    * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
    * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code, malformed response).
    *   When the user must complete another factor, the error is a chained `mfa_required`:
@@ -420,6 +425,7 @@ export class MfaClient {
    * Verifies an MFA challenge by exchanging the MFA token and code for access tokens.
    *
    * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to a TokenResponse containing the issued tokens
    * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code, malformed response).
    *   When the user must complete another factor, the error is a chained `mfa_required`:

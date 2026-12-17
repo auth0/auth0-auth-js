@@ -6,6 +6,7 @@ import type { TelemetryConfig } from '../telemetry.js';
  * @category Configuration
  */
 export interface DatabaseClientOptions {
+  /** The Auth0 domain, for example `example.us.auth0.com`. */
   domain: string;
   /**
    * Base URL of the authorization server (scheme, host and port). Set by `AuthClient`; defaults to
@@ -13,6 +14,7 @@ export interface DatabaseClientOptions {
    * @internal
    */
   baseUrl?: string;
+  /** The client ID of the application. */
   clientId: string;
   customFetch?: typeof fetch;
   /**

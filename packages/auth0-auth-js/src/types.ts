@@ -1036,6 +1036,7 @@ export interface VerifyLogoutTokenResult {
  * @category Access Tokens
  */
 export interface AuthorizationDetails {
+  /** The type of the authorization detail, which defines the other fields it carries. */
   readonly type: string;
   readonly [parameter: string]: unknown;
 }
