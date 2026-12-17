@@ -965,6 +965,33 @@ export class AuthClient {
    * This method will initialize the backchannel authentication process with Auth0, and poll the token endpoint until the authentication is complete.
    *
    * Using Client-Initiated Backchannel Authentication requires the feature to be enabled in the Auth0 dashboard.
+   *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @see https://auth0.com/docs/get-started/authentication-and-authorization-flow/client-initiated-backchannel-authentication-flow
+   * @param options Options used to configure the backchannel authentication process.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @throws {BackchannelAuthenticationError} If there was an issue when doing backchannel authentication.
+   * @remarks
+   * `statusCode` and `headers` on a thrown {@link BackchannelAuthenticationError} reflect the
+   * **token-endpoint** (polling) response. If the failure occurs at the bc-authorize initiation
+   * step instead, `statusCode` and `headers` will be `undefined`. Use
+   * {@link AuthClient#initiateBackchannelAuthentication} directly when you need HTTP metadata
+   * for bc-authorize failures.
+   * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
+   *
+   * @category Backchannel Authentication
+   */
+  async backchannelAuthentication(
+    options: BackchannelAuthenticationOptions & { fullResponse: true },
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<TokenResponse>>;
+  /**
+   * Authenticates using Client-Initiated Backchannel Authentication.
+   *
+   * This method will initialize the backchannel authentication process with Auth0, and poll the token endpoint until the authentication is complete.
+   *
+   * Using Client-Initiated Backchannel Authentication requires the feature to be enabled in the Auth0 dashboard.
    * @see https://auth0.com/docs/get-started/authentication-and-authorization-flow/client-initiated-backchannel-authentication-flow
    * @param options Options used to configure the backchannel authentication process.
    * @param requestOptions Optional per-request options (signal, headers, customFetch).
@@ -982,10 +1009,6 @@ export class AuthClient {
    *
    * @category Backchannel Authentication
    */
-  async backchannelAuthentication(
-    options: BackchannelAuthenticationOptions & { fullResponse: true },
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<TokenResponse>>;
   async backchannelAuthentication(
     options: BackchannelAuthenticationOptions,
     requestOptions?: RequestOptions
@@ -1189,6 +1212,34 @@ export class AuthClient {
   /**
    * Retrieves a token for a connection using Token Vault.
    *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @deprecated Since v1.2.0. Use {@link exchangeToken} with a Token Vault payload:
+   *   `exchangeToken({ connection, subjectToken, subjectTokenType, loginHint?, scope?, extra? })`.
+   * This method remains for backward compatibility and is planned for removal in v2.0.
+   *
+   * This is a convenience wrapper around exchangeToken() for Token Vault scenarios,
+   * providing a simpler API for the common use case of exchanging Auth0 tokens for
+   * federated access tokens.
+   *
+   * Either a refresh token or access token must be provided, but not both. The method
+   * automatically determines the correct subject_token_type based on which token is provided.
+   * @param options Options for retrieving an access token for a connection.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @throws {TokenForConnectionError} If there was an issue requesting the access token,
+   *                                    or if both/neither token types are provided.
+   * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
+   * @see {@link exchangeToken} for the unified token exchange method with more options
+   *
+   * @category Access Tokens
+   */
+  public async getTokenForConnection(
+    options: TokenForConnectionOptions & { fullResponse: true },
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<TokenResponse>>;
+  /**
+   * Retrieves a token for a connection using Token Vault.
+   *
    * @deprecated Since v1.2.0. Use {@link exchangeToken} with a Token Vault payload:
    *   `exchangeToken({ connection, subjectToken, subjectTokenType, loginHint?, scope?, extra? })`.
    * This method remains for backward compatibility and is planned for removal in v2.0.
@@ -1229,10 +1280,6 @@ export class AuthClient {
    *
    * @category Access Tokens
    */
-  public async getTokenForConnection(
-    options: TokenForConnectionOptions & { fullResponse: true },
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<TokenResponse>>;
   public async getTokenForConnection(
     options: TokenForConnectionOptions,
     requestOptions?: RequestOptions
@@ -1570,6 +1617,21 @@ export class AuthClient {
    * // The resulting access token will include the organization ID in its payload
    * ```
    *
+   * @example Token Exchange with validation context
+   * ```typescript
+   * const response = await authClient.exchangeToken({
+   *   subjectTokenType: 'urn:acme:legacy-token',
+   *   subjectToken: legacySystemToken,
+   *   audience: 'https://api.acme.com',
+   *   scope: 'openid offline_access',
+   *   extra: {
+   *     device_id: 'device-12345',
+   *     session_id: 'sess-abc',
+   *     migration_context: 'legacy-system-v1'
+   *   }
+   * });
+   * ```
+   *
    * @category Token Exchange
    */
   public exchangeToken(options: ExchangeProfileOptions, requestOptions?: RequestOptions): Promise<TokenResponse>;
@@ -1601,34 +1663,30 @@ export class AuthClient {
   public exchangeToken(options: TokenVaultExchangeOptions, requestOptions?: RequestOptions): Promise<TokenResponse>;
 
   /**
-   * Exchanges a token using either Token Exchange via Token Exchange Profile (RFC 8693) or Access Token Exchange with Token Vault.
+   * @overload
+   * Exchanges a custom token for Auth0 tokens using RFC 8693 Token Exchange via Token Exchange Profile.
    *
-   * **Method routing is determined by the presence of the `connection` parameter:**
-   * - **Without `connection`**: Token Exchange via Token Exchange Profile (RFC 8693)
-   * - **With `connection`**: Access Token Exchange with Token Vault
+   * This overload is used when you DON'T provide a `connection` parameter and pass `fullResponse: true`.
+   * It does not perform the Token Vault exchange. Both flows require a confidential client (client
+   * credentials must be configured).
    *
-   * Both flows require a confidential client (client credentials must be configured).
+   * When `organization` is provided, it is sent with the exchange. The ID token is not checked against
+   * it: its organization claim can be absent or differ from the requested organization.
    *
+   * This form resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @param options Token Exchange Profile configuration (without `connection` parameter)
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
+   * @throws {TokenExchangeError} When the token exchange or non-organization option validation fails
+   * @throws {MissingClientAuthError} When client authentication is not configured
+   * @throws {OrganizationValidationError} When `organization` is blank
    * @see {@link ExchangeProfileOptions} for Token Exchange Profile parameters
    * @see {@link TokenVaultExchangeOptions} for Token Vault parameters
    * @see {@link https://auth0.com/docs/authenticate/custom-token-exchange Custom Token Exchange Docs}
    * @see {@link https://auth0.com/docs/secure/tokens/token-vault Token Vault Docs}
    *
-   * @example Token Exchange with validation context
-   * ```typescript
-   * const response = await authClient.exchangeToken({
-   *   subjectTokenType: 'urn:acme:legacy-token',
-   *   subjectToken: legacySystemToken,
-   *   audience: 'https://api.acme.com',
-   *   scope: 'openid offline_access',
-   *   extra: {
-   *     device_id: 'device-12345',
-   *     session_id: 'sess-abc',
-   *     migration_context: 'legacy-system-v1'
-   *   }
-   * });
-   * ```
-   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @category Token Exchange
    */
   public async exchangeToken(
     options: ExchangeProfileOptions & { fullResponse: true },
@@ -1688,6 +1746,25 @@ export class AuthClient {
 
   /**
    * Retrieves a token by exchanging an authorization code.
+   *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @param url The URL containing the authorization code.
+   * @param options Options for exchanging the authorization code, containing the expected code verifier.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @throws {TokenByCodeError} If there was an issue requesting the access token.
+   * @throws {OrganizationValidationError} If `organization` is blank, or if an ID token is returned whose organization claim is missing or does not match.
+   * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
+   *
+   * @category Login & Logout
+   */
+  public async getTokenByCode(
+    url: URL,
+    options: TokenByCodeOptions & { fullResponse: true },
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<TokenResponse>>;
+  /**
+   * Retrieves a token by exchanging an authorization code.
    * @param url The URL containing the authorization code.
    * @param options Options for exchanging the authorization code, containing the expected code verifier.
    * @param requestOptions Optional per-request options (signal, headers, customFetch).
@@ -1699,11 +1776,6 @@ export class AuthClient {
    *
    * @category Login & Logout
    */
-  public async getTokenByCode(
-    url: URL,
-    options: TokenByCodeOptions & { fullResponse: true },
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<TokenResponse>>;
   public async getTokenByCode(
     url: URL,
     options: TokenByCodeOptions,
@@ -1818,6 +1890,41 @@ export class AuthClient {
    * This is the token-layer primitive used by the session layer's `completePasswordlessMagicLink`.
    * The PKCE-bound {@link AuthClient#getTokenByCode} remains the path for interactive logins.
    *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @param url The callback URL containing the authorization `code` and `state`.
+   * @param options Options for the exchange, including the expected `state`. Pass
+   * `options.expectedState` with the `state` persisted when the magic link was sent, whenever that
+   * request had one. Omit it only for a link that was sent without a `state`: the callback must then
+   * carry no `state`, otherwise the exchange fails with a `TokenByCodeError` before the token
+   * request is sent.
+   * @throws {TokenByCodeError} If state validation fails or the token exchange fails.
+   * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the code exchange; with `dpopKeyPair` the exchange carries a DPoP proof.
+   *
+   * @category Passwordless
+   */
+  public async getTokenByMagicLinkCode(
+    url: URL,
+    options: TokenByMagicLinkCodeOptions & { fullResponse: true },
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<TokenResponse>>;
+  /**
+   * Completes a magic-link sign-in by exchanging the authorization code on the callback URL
+   * for tokens, WITHOUT PKCE.
+   *
+   * Unlike {@link AuthClient#getTokenByCode}, this method does not present a `code_verifier`:
+   * `/passwordless/start` delivers the link but never registers a `code_challenge`, so presenting
+   * a verifier at the exchange would be rejected with `invalid_grant`. The `pkceCodeVerifier` option
+   * is intentionally omitted, which makes the underlying `openid-client` use its no-PKCE sentinel.
+   * The returned `state` is validated against `options.expectedState` (anti-forgery binding). Pass the
+   * `state` that was persisted when the magic link was sent, whenever that request had one, even if the
+   * callback arrives without a `state`: omitting `expectedState` makes the SDK expect no `state`, so a
+   * callback that carries one is rejected and a callback with the `state` stripped is accepted.
+   *
+   * This is the token-layer primitive used by the session layer's `completePasswordlessMagicLink`.
+   * The PKCE-bound {@link AuthClient#getTokenByCode} remains the path for interactive logins.
+   *
    * @param url The callback URL containing the authorization `code` and `state`.
    * @param options Options for the exchange, including the expected `state`. Pass
    * `options.expectedState` with the `state` persisted when the magic link was sent, whenever that
@@ -1837,11 +1944,6 @@ export class AuthClient {
    *
    * @category Passwordless
    */
-  public async getTokenByMagicLinkCode(
-    url: URL,
-    options: TokenByMagicLinkCodeOptions & { fullResponse: true },
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<TokenResponse>>;
   public async getTokenByMagicLinkCode(
     url: URL,
     options?: TokenByMagicLinkCodeOptions,
@@ -1915,6 +2017,22 @@ export class AuthClient {
 
   /**
    * Retrieves a token by exchanging a refresh token.
+   *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @param options Options for exchanging the refresh token.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @throws {TokenByRefreshTokenError} If there was an issue requesting the access token.
+   * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
+   *
+   * @category Access Tokens
+   */
+  public async getTokenByRefreshToken(
+    options: TokenByRefreshTokenOptions & { fullResponse: true },
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<TokenResponse>>;
+  /**
+   * Retrieves a token by exchanging a refresh token.
    * @param options Options for exchanging the refresh token.
    * @param requestOptions Optional per-request options (signal, headers, customFetch).
    *
@@ -1924,10 +2042,6 @@ export class AuthClient {
    *
    * @category Access Tokens
    */
-  public async getTokenByRefreshToken(
-    options: TokenByRefreshTokenOptions & { fullResponse: true },
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<TokenResponse>>;
   public async getTokenByRefreshToken(
     options: TokenByRefreshTokenOptions,
     requestOptions?: RequestOptions
@@ -2123,6 +2237,25 @@ export class AuthClient {
    *
    * When `options.realm` is set, the `http://auth0.com/oauth/grant-type/password-realm` grant type is used
    * and the application must have it enabled. Otherwise the `password` grant type is used.
+   *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @param options Options for authenticating with username and password.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). With `dpopKeyPair`, the token request carries a DPoP proof.
+   * @throws {TokenByPasswordError} If there was an issue requesting the access token.
+   * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
+   *
+   * @category Access Tokens
+   */
+  public async getTokenByPassword(
+    options: TokenByPasswordOptions & { fullResponse: true },
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<TokenResponse>>;
+  /**
+   * Retrieves a token using Resource Owner Password Grant.
+   *
+   * When `options.realm` is set, the `http://auth0.com/oauth/grant-type/password-realm` grant type is used
+   * and the application must have it enabled. Otherwise the `password` grant type is used.
    * @param options Options for authenticating with username and password.
    * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). With `dpopKeyPair`, the token request carries a DPoP proof.
    *
@@ -2132,10 +2265,6 @@ export class AuthClient {
    *
    * @category Access Tokens
    */
-  public async getTokenByPassword(
-    options: TokenByPasswordOptions & { fullResponse: true },
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<TokenResponse>>;
   public async getTokenByPassword(
     options: TokenByPasswordOptions,
     requestOptions?: RequestOptions
@@ -2260,6 +2389,33 @@ export class AuthClient {
    * Tenant prerequisites: a confidential application with the Passwordless OTP grant
    * enabled and an Identifier-First authentication profile.
    *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @param options Options containing the email, code, and optional audience/scope.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair).
+   * @throws {PasswordlessVerifyError} If the code is invalid, expired, or rate-limited.
+   * @throws {PasswordlessVerifyError} On a failed exchange. When the connection requires MFA the
+   *   server responds with `403 mfa_required`; narrow the error with `isMfaRequiredError` and
+   *   complete the challenge via `authClient.mfa`.
+   * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
+   *
+   * @category Passwordless
+   */
+  public async getTokenByPasswordlessEmail(
+    options: TokenByPasswordlessEmailOptions & { fullResponse: true },
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<TokenResponse>>;
+  /**
+   * Exchanges a passwordless email one-time code for a token (OTP grant).
+   *
+   * For the `send: 'code'` flow only. Magic links are completed on the redirect callback with
+   * {@link AuthClient#getTokenByMagicLinkCode}, not through this method. Pass it the `expectedState`
+   * persisted when the link was sent; `getTokenByCode` does not apply, because a magic link carries no
+   * PKCE challenge.
+   *
+   * Tenant prerequisites: a confidential application with the Passwordless OTP grant
+   * enabled and an Identifier-First authentication profile.
+   *
    * @param options Options containing the email, code, and optional audience/scope.
    * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair).
    *
@@ -2281,10 +2437,6 @@ export class AuthClient {
    *
    * @category Passwordless
    */
-  public async getTokenByPasswordlessEmail(
-    options: TokenByPasswordlessEmailOptions & { fullResponse: true },
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<TokenResponse>>;
   public async getTokenByPasswordlessEmail(
     options: TokenByPasswordlessEmailOptions,
     requestOptions?: RequestOptions
@@ -2313,6 +2465,26 @@ export class AuthClient {
   /**
    * Exchanges a passwordless SMS one-time code for a token (OTP grant).
    *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @param options Options containing the phone number (E.164), code, and optional audience/scope.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair).
+   * @throws {PasswordlessVerifyError} If the phone number is invalid, or the code is invalid,
+   *   expired, or rate-limited.
+   * @throws {PasswordlessVerifyError} On a failed exchange. When the connection requires MFA the
+   *   server responds with `403 mfa_required`; narrow the error with `isMfaRequiredError` and
+   *   complete the challenge via `authClient.mfa`.
+   * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
+   *
+   * @category Passwordless
+   */
+  public async getTokenByPasswordlessSms(
+    options: TokenByPasswordlessSmsOptions & { fullResponse: true },
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<TokenResponse>>;
+  /**
+   * Exchanges a passwordless SMS one-time code for a token (OTP grant).
+   *
    * @param options Options containing the phone number (E.164), code, and optional audience/scope.
    * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair).
    *
@@ -2334,10 +2506,6 @@ export class AuthClient {
    *
    * @category Passwordless
    */
-  public async getTokenByPasswordlessSms(
-    options: TokenByPasswordlessSmsOptions & { fullResponse: true },
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<TokenResponse>>;
   public async getTokenByPasswordlessSms(
     options: TokenByPasswordlessSmsOptions,
     requestOptions?: RequestOptions
@@ -2440,6 +2608,22 @@ export class AuthClient {
 
   /**
    * Retrieves a token by exchanging client credentials.
+   *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @param options Options for retrieving the token.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). With `dpopKeyPair`, the token request carries a DPoP proof.
+   * @throws {TokenByClientCredentialsError} If there was an issue requesting the access token.
+   * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
+   *
+   * @category Access Tokens
+   */
+  public async getTokenByClientCredentials(
+    options: TokenByClientCredentialsOptions & { fullResponse: true },
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<TokenResponse>>;
+  /**
+   * Retrieves a token by exchanging client credentials.
    * @param options Options for retrieving the token.
    * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). With `dpopKeyPair`, the token request carries a DPoP proof.
    *
@@ -2449,10 +2633,6 @@ export class AuthClient {
    *
    * @category Access Tokens
    */
-  public async getTokenByClientCredentials(
-    options: TokenByClientCredentialsOptions & { fullResponse: true },
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<TokenResponse>>;
   public async getTokenByClientCredentials(
     options: TokenByClientCredentialsOptions,
     requestOptions?: RequestOptions

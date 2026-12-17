@@ -234,6 +234,39 @@ export class PasskeyClient {
    * validated against it (an `org_` prefix is matched exactly against `org_id`,
    * otherwise the value is matched case-insensitively against `org_name`).
    *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @param options - The auth session and serialized credential response
+   * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
+   * @throws {PasskeyGetTokenError} When the token exchange fails, or when no client credentials are configured
+   * @throws {OrganizationValidationError} When `organization` is blank, or when an ID token is returned whose organization claim is missing or does not match
+   */
+  async getTokenByPasskey(
+    options: GetTokenByPasskeyOptions & { fullResponse: true },
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<TokenResponse>>;
+  /**
+   * Exchanges a passkey credential for tokens using the WebAuthn grant type.
+   *
+   * This method should be called after obtaining a credential response from the
+   * platform's WebAuthn API (via `navigator.credentials.create()` for signup or
+   * `navigator.credentials.get()` for login), using the challenge obtained from
+   * `register()` or `challenge()`.
+   *
+   * Unlike `register()` and `challenge()` (which also work with public clients),
+   * this token exchange requires a **confidential client**. The `AuthClient` must
+   * be configured with a `clientSecret`, a `clientAssertionSigningKey`, or mTLS.
+   * Without client credentials it throws a `PasskeyGetTokenError` whose `cause`
+   * reports that a client secret or client assertion signing key is required.
+   *
+   * This exchange runs through the token endpoint, so it supports every
+   * client-authentication method, including `private_key_jwt`, which the
+   * `register()` / `challenge()` endpoints do not accept.
+   *
+   * When `organization` is provided, the returned ID token's organization claim is
+   * validated against it (an `org_` prefix is matched exactly against `org_id`,
+   * otherwise the value is matched case-insensitively against `org_name`).
+   *
    * @param options - The auth session and serialized credential response
    * @returns Promise resolving to a TokenResponse with access token, ID token, and optional refresh token
    * @throws {PasskeyGetTokenError} When the token exchange fails, or when no client credentials are configured
@@ -252,10 +285,6 @@ export class PasskeyClient {
    * });
    * ```
    */
-  async getTokenByPasskey(
-    options: GetTokenByPasskeyOptions & { fullResponse: true },
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<TokenResponse>>;
   async getTokenByPasskey(
     options: GetTokenByPasskeyOptions,
     requestOptions?: RequestOptions
