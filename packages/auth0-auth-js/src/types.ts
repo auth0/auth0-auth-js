@@ -883,8 +883,8 @@ export interface BuildLogoutUrlOptions {
    * The user's ID token, sent as `id_token_hint`, so Auth0 can skip the logout confirmation prompt.
    * When the ID token has a `sid` claim that belongs to the browser's current Auth0 session, Auth0 ends it
    * without asking the user, and a `sid` of another session still shows the confirmation prompt. An ID token
-   * without a `sid`, as after a passkey or passwordless login, is accepted too: Auth0 skips the prompt and ends
-   * the session of its own cookie. Make sure only the user can trigger the route that redirects to this URL.
+   * without a `sid`, as after a passkey or passwordless login, is accepted too, and Auth0 skips the prompt.
+   * Make sure only the user can trigger the route that redirects to this URL.
    * Ignored for the `/v2/logout` endpoint.
    *
    * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
