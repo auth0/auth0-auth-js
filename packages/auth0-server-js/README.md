@@ -69,6 +69,9 @@ The goal of `auth0-server-js` is to provide a flexible API that allows you to us
 
 The SDK methods accept an optional `storeOptions` object that can be used to pass additional options to the storage methods, such as Request / Response objects, allowing to control cookies in the storage layer.
 
+> [!NOTE]
+> Calls later in the same request, such as a second `getAccessToken()` or a logout, read the session that earlier calls saved. The stores also read cookies right after writing them, for example to remove leftover chunks. A cookie handler therefore must let a read see the writes made earlier in the same request: after `setCookie`, `getCookie` and `getCookies` must return the new value, and after `deleteCookie` they must not return the cookie. A handler that only returns the cookies the browser sent works on stale data: a refresh token that was already exchanged is sent again, or leftover chunks make the session unreadable. The samples below keep `request.cookies` in step with every write.
+
 For Web Applications, this may come down to a Stateless or Statefull session storage system.
 
 #### Stateless Store
@@ -103,6 +106,8 @@ export class FastifyCookieHandler implements CookieHandler<StoreOptions> {
   ): void {
     // Handle storeOptions being undefined if needed.
     storeOptions!.reply.setCookie(name, value, options || {});
+    // Keep the request's cookies in step with the write, so a later read in the same request sees it.
+    storeOptions!.request.cookies[name] = value;
   }
 
   getCookie(name: string, storeOptions?: StoreOptions): string | undefined {
@@ -118,6 +123,7 @@ export class FastifyCookieHandler implements CookieHandler<StoreOptions> {
   deleteCookie(name: string, storeOptions?: StoreOptions): void {
     // Handle storeOptions being undefined if needed.
     storeOptions!.reply.clearCookie(name);
+    delete storeOptions!.request.cookies[name];
   }
 }
 
@@ -159,6 +165,8 @@ export class FastifyCookieHandler implements CookieHandler<StoreOptions> {
   ): void {
     // Handle storeOptions being undefined if needed.
     storeOptions!.reply.setCookie(name, value, options || {});
+    // Keep the request's cookies in step with the write, so a later read in the same request sees it.
+    storeOptions!.request.cookies[name] = value;
   }
 
   getCookie(name: string, storeOptions?: StoreOptions): string | undefined {
@@ -174,6 +182,7 @@ export class FastifyCookieHandler implements CookieHandler<StoreOptions> {
   deleteCookie(name: string, storeOptions?: StoreOptions): void {
     // Handle storeOptions being undefined if needed.
     storeOptions!.reply.clearCookie(name);
+    delete storeOptions!.request.cookies[name];
   }
 }
 

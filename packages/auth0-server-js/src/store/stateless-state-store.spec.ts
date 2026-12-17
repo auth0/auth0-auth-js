@@ -3,6 +3,7 @@ import { StatelessStateStore } from './stateless-state-store.js';
 import { decrypt, encrypt } from './../test-utils/encryption.js';
 import { CookieHandler, CookieSerializeOptions } from './cookie-handler.js';
 import type { StateData } from '../types.js';
+import { ReadAfterWriteCookieHandler, browserJarAfter, newRequest } from '../test-utils/read-after-write-cookie-handler.js';
 
 export interface StoreOptions {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -491,4 +492,60 @@ test.each([
   } else {
     expect(Math.max(...maxAges)).toBe(1000); // the absolute duration
   }
+});
+
+const sessionOfSize = (padding: number, refreshToken: string) => ({
+  user: { sub: '<sub>' },
+  idToken: '<id_token>'.repeat(padding),
+  refreshToken,
+  tokenSets: [],
+  internal: { sid: '<sid>', createdAt: Date.now() / 1000 },
+});
+
+test('get - returns the session saved earlier in the same request when the handler reads its own writes', async () => {
+  const store = new StatelessStateStore({ secret: '<secret>' }, new ReadAfterWriteCookieHandler());
+  const request = newRequest();
+
+  await store.set('<identifier>', sessionOfSize(1, '<refresh_token_1>'), false, request);
+  expect(await store.get('<identifier>', request)).toStrictEqual(
+    expect.objectContaining({ refreshToken: '<refresh_token_1>' })
+  );
+
+  // A second save in the same request replaces the first one for later reads.
+  await store.set('<identifier>', sessionOfSize(1, '<refresh_token_2>'), false, request);
+  expect(await store.get('<identifier>', request)).toStrictEqual(
+    expect.objectContaining({ refreshToken: '<refresh_token_2>' })
+  );
+});
+
+test('get - returns nothing after delete in the same request when the handler reads its own writes', async () => {
+  const store = new StatelessStateStore({ secret: '<secret>' }, new ReadAfterWriteCookieHandler());
+  const request = newRequest();
+
+  await store.set('<identifier>', sessionOfSize(1, '<refresh_token_1>'), false, request);
+  await store.delete('<identifier>', request);
+
+  expect(await store.get('<identifier>', request)).toBeUndefined();
+  expect(browserJarAfter({}, request)).toEqual({});
+});
+
+test('set - leaves a session the next request can read when a second save in the same request needs fewer chunks', async () => {
+  const store = new StatelessStateStore({ secret: '<secret>' }, new ReadAfterWriteCookieHandler());
+  // The browser starts with a one chunk session.
+  const first = newRequest();
+  await store.set('<identifier>', sessionOfSize(1, '<refresh_token_0>'), false, first);
+  const sent = browserJarAfter({}, first);
+
+  const request = newRequest(sent);
+  await store.set('<identifier>', sessionOfSize(1000, '<refresh_token_1>'), false, request); // a few chunks
+  expect(Object.keys(request.request.cookies).length).toBeGreaterThan(2);
+  await store.set('<identifier>', sessionOfSize(1, '<refresh_token_2>'), false, request); // one chunk
+
+  const jar = browserJarAfter(sent, request);
+
+  // No leftover chunk from the first save, and the next request can decrypt what the browser holds.
+  expect(Object.keys(jar)).toEqual(['<identifier>.0']);
+  expect(await store.get('<identifier>', newRequest(jar))).toStrictEqual(
+    expect.objectContaining({ refreshToken: '<refresh_token_2>' })
+  );
 });

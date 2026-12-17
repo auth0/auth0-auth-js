@@ -27,11 +27,21 @@ export interface CookieSerializeOptions {
  * Interface for handling cookies in a store.
  * Implementations of this interface should handle the specifics of cookie management in a framework-specific way.
  *
+ * An implementation must let a read see the writes made earlier in the same request. A cookie that is set only
+ * reaches the browser when the response is sent, but later calls in the same request read the session that earlier
+ * calls saved (for example, a second `getAccessToken()` call, or a logout). The stores also read the cookies right
+ * after writing them, for example to remove leftover chunks. If a handler only returns the cookies the browser sent,
+ * those reads see stale data: a refresh token that was already exchanged can be sent again, or leftover chunks can
+ * make the session unreadable.
+ *
  * @category Session Stores & Cookies
  */
 export interface CookieHandler<TStoreOptions> {
   /**
    * Set a cookie using the framework specific integration.
+   *
+   * Besides writing the cookie to the response, the value must be returned by {@link CookieHandler.getCookie} and
+   * included in {@link CookieHandler.getCookies} for the rest of the same request.
    * @param name The name of the cookie to set.
    * @param value The value of the cookie to set.
    * @param options The options for serializing the cookie.
@@ -46,6 +56,9 @@ export interface CookieHandler<TStoreOptions> {
 
   /**
    * Get a cookie using the framework specific integration.
+   *
+   * Must return the value written by an earlier {@link CookieHandler.setCookie} in the same request, and `undefined`
+   * after {@link CookieHandler.deleteCookie}, not only the cookies the browser sent.
    * @param name The name of the cookie to retrieve.
    * @param storeOptions The options for the store, which may include framework-specific configurations.
    * @returns The value of the cookie if it exists, or undefined if it does not.
@@ -54,6 +67,9 @@ export interface CookieHandler<TStoreOptions> {
 
   /**
    * Get all cookies using the framework specific integration.
+   *
+   * Must include the cookies written by {@link CookieHandler.setCookie} earlier in the same request and leave out the
+   * ones removed by {@link CookieHandler.deleteCookie}.
    * @param storeOptions The options for the store, which may include framework-specific configurations.
    * @returns An object containing all cookies as key-value pairs.
    */
@@ -61,6 +77,9 @@ export interface CookieHandler<TStoreOptions> {
 
   /**
    * Delete a cookie using the framework specific integration.
+   *
+   * Besides clearing the cookie on the response, it must no longer be returned by {@link CookieHandler.getCookie} or
+   * {@link CookieHandler.getCookies} for the rest of the same request.
    * @param name The name of the cookie to delete.
    * @param storeOptions The options for the store, which may include framework-specific configurations.
    * @param options The options for serializing the cookie.
