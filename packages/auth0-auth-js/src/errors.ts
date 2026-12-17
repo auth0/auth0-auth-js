@@ -1,7 +1,7 @@
 /**
  * Factor types that can appear in an `mfa_required` error's `mfa_requirements` payload.
  *
- * @category Errors
+ * @category MFA
  */
 export type MfaRequiredFactorType =
   | 'otp'
