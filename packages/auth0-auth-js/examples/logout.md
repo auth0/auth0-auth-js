@@ -82,3 +82,5 @@ const { sid, sub, iss } = await authClient.verifyLogoutToken({ logoutToken });
 ```
 
 When the verification is successful, the `sid` and `sub` claims will be returned. If not, an error will be thrown. A logout token only has to carry one of the two, so either claim can be `undefined`, and the token is rejected when both are missing. Verification also checks the signature, issuer, audience, and the `events` claim, and rejects a token that carries a `nonce`. The verified `iss` claim is returned as well, so a session store can delete only the sessions of the issuer that sent the logout.
+
+A logout token must be signed with one of the asymmetric algorithms that the authorization server advertises in `id_token_signing_alg_values_supported` of its discovery document, the list ID tokens are checked against as well. When it advertises none, only `RS256` is accepted. `none` and the symmetric (`HS*`) algorithms are never accepted. ML-DSA (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`, [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)) is verified when the authorization server advertises it, on a runtime that supports it (Node.js 24.7 or later).
