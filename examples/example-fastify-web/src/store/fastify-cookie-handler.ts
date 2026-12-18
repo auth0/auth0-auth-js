@@ -13,6 +13,9 @@ export class FastifyCookieHandler implements CookieHandler<StoreOptions> {
     }
 
     storeOptions.reply.setCookie(name, value, options || {});
+
+    // Keep the request's cookies in step with the write, so a later read in the same request sees it.
+    storeOptions.request.cookies[name] = value;
   }
 
   getCookie(name: string, storeOptions?: StoreOptions): string | undefined {
@@ -37,5 +40,6 @@ export class FastifyCookieHandler implements CookieHandler<StoreOptions> {
     }
 
     storeOptions.reply.clearCookie(name, options);
+    delete storeOptions.request.cookies[name];
   }
 }

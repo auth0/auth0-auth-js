@@ -16,6 +16,9 @@ export class ExpressCookieHandler implements CookieHandler<StoreOptions> {
     const maxAge = options?.maxAge != null ? options.maxAge * 1000 : undefined; 
 
     storeOptions.response.cookie(name, value, { ...options, maxAge });
+
+    // Keep the request's cookies in step with the write, so a later read in the same request sees it.
+    storeOptions.request.cookies[name] = value;
   }
 
   getCookie(name: string, storeOptions?: StoreOptions): string | undefined {
@@ -40,5 +43,6 @@ export class ExpressCookieHandler implements CookieHandler<StoreOptions> {
     }
 
     storeOptions.response.clearCookie(name, options);
+    delete storeOptions.request.cookies[name];
   }
 }

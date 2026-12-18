@@ -3,6 +3,12 @@ import { StatefulStateStore } from './stateful-state-store.js';
 import { encrypt } from '../test-utils/encryption.js';
 import type { CookieHandler } from './cookie-handler.js';
 import type { StateData, SessionStore } from '../types.js';
+import {
+  ReadAfterWriteCookieHandler,
+  browserJarAfter,
+  newRequest,
+  type RequestContext,
+} from '../test-utils/read-after-write-cookie-handler.js';
 
 const SECRET = '<test-secret-long-enough-32-bytes!>';
 const IDENTIFIER = 'appSession';
@@ -276,5 +282,38 @@ describe('SessionStore.update() — optional atomic fast-path', () => {
     expect(update).not.toHaveBeenCalled();
     expect(set).toHaveBeenCalledOnce();
     expect(handler.setCookie).toHaveBeenCalled();
+  });
+});
+
+describe('with a cookie handler that reads its own writes', () => {
+  test('a fresh login keeps its session cookie when the session is read again in the same request', async () => {
+    const rows = new Map<string, StateData>();
+    const sessionStore = {
+      get: async (id: string) => rows.get(id),
+      set: async (id: string, data: StateData) => {
+        rows.set(id, data);
+      },
+      delete: async (id: string) => {
+        rows.delete(id);
+      },
+      deleteByLogoutToken: async () => {},
+    } as unknown as SessionStore<RequestContext>;
+    const store = new StatefulStateStore({ secret: SECRET, store: sessionStore }, new ReadAfterWriteCookieHandler());
+
+    // The browser holds the cookie of an earlier session.
+    const earlier = newRequest();
+    await store.set(IDENTIFIER, makeStateData(), false, earlier);
+    const sent = browserJarAfter({}, earlier);
+
+    // A new login replaces it (removeIfExists = true). Reading the session in the same request must find the new one.
+    // A handler that only returned the cookie the browser sent would look up the deleted row and clear the new cookie.
+    const loginState = { ...makeStateData(), refreshToken: 'RT-login' };
+    const login = newRequest(sent);
+    await store.set(IDENTIFIER, loginState, true, login);
+    expect(await store.get(IDENTIFIER, login)).toStrictEqual(loginState);
+
+    // The next request, with the cookie the browser holds now, finds the same session.
+    const jar = browserJarAfter(sent, login);
+    expect(await store.get(IDENTIFIER, newRequest(jar))).toStrictEqual(loginState);
   });
 });
