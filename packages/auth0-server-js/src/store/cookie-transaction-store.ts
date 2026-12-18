@@ -41,11 +41,24 @@ const getMaxAge = (transactionData: TransactionData): number => {
 export class CookieTransactionStore<TStoreOptions> extends AbstractTransactionStore<TStoreOptions> {
   readonly #cookieHandler: CookieHandler<TStoreOptions>;
 
+  /**
+   * @param options The secret(s) used for encryption.
+   * @param cookieHandler Reads and writes cookies for the framework in use.
+   */
   constructor(options: EncryptedStoreOptions, cookieHandler: CookieHandler<TStoreOptions>) {
     super(options);
     this.#cookieHandler = cookieHandler;
   }
 
+  /**
+   * Writes the transaction to a cookie. An existing cookie with the same name is overwritten, and
+   * `removeIfExists` is ignored.
+   *
+   * @param identifier The cookie name.
+   * @param transactionData The transaction to store.
+   * @param removeIfExists Ignored: this store always overwrites.
+   * @param options Optional options used by the cookie handler.
+   */
   async set(
     identifier: string,
     transactionData: TransactionData,

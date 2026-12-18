@@ -4,8 +4,18 @@ import { HTTP_TIMEOUT_MESSAGE, createTimeoutFetch, isValidHttpTimeout } from './
 
 const cache = new LruCache<string, boolean>(1000, 60_000);
 
+/**
+ * Options for {@link isFederatedDomain}.
+ *
+ * @category Utilities
+ */
 export interface IsFederatedDomainOptions {
+  /** A custom Fetch implementation to use for the WebFinger request. */
   customFetch?: typeof fetch;
+  /**
+   * Telemetry configuration. Telemetry is off unless this object is supplied.
+   * When supplied, the Auth0-Client header is sent unless `enabled` is `false`.
+   */
   telemetry?: TelemetryConfig;
   /**
    * Optional time limit for the WebFinger request, in milliseconds. A request that takes longer is aborted

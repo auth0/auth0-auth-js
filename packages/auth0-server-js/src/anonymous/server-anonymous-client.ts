@@ -121,7 +121,7 @@ const upsertTokenSet = (
  * }
  * ```
  *
- * @category Sub-clients
+ * @category Anonymous Sessions
  */
 export class ServerAnonymousClient<TStoreOptions = unknown> {
   readonly #options: ServerAnonymousClientOptions<TStoreOptions>;

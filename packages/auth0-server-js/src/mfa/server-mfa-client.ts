@@ -17,7 +17,12 @@ import type {
   RequestOptions,
 } from '@auth0/auth0-auth-js';
 
-/** @category Sub-clients */
+/**
+ * Sub-client for multi-factor authentication, available as `serverClient.mfa`: list, enroll and challenge
+ * authenticators and verify a challenge, using the MFA token of an `mfa_required` error.
+ *
+ * @category Sub-clients
+ */
 export class ServerMfaClient<TStoreOptions = unknown> {
   readonly #options: ServerMfaClientOptions<TStoreOptions>;
 

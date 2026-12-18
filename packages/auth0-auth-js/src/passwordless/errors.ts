@@ -10,8 +10,11 @@ import type { OAuth2Error, TokenFailureDetails, TokenFailureReason } from '../er
  * @category Errors
  */
 export interface PasswordlessApiErrorResponse {
+  /** The error code returned by Auth0, for example `invalid_grant`. */
   error: string;
+  /** A human-readable description of the error, as returned by Auth0. */
   error_description: string;
+  /** An alternative error message, when the response carries one. */
   message?: string;
   /**
    * HTTP status code from the error response, when available.
@@ -38,7 +41,9 @@ export interface PasswordlessApiErrorResponse {
  * `mfa_requirements` — can be narrowed with `isMfaRequiredError`.
  */
 abstract class PasswordlessError extends Error {
+  /** The error response from Auth0 that caused this error, when there is one. */
   public cause?: OAuth2Error;
+  /** A stable, machine-readable error code. */
   public code: string;
   /**
    * HTTP status code from the error response, when available.

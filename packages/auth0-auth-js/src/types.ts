@@ -119,7 +119,7 @@ export interface AuthClientOptions {
 
 /**
  * Per-request options accepted as an optional trailing argument by the
- * network-performing methods on {@link AuthClient} and its sub-clients
+ * network-performing methods on `AuthClient` and its sub-clients
  * (`mfa`, `passkey`, `passwordless`, `database`) whose signatures declare it.
  *
  * Methods that do not accept `RequestOptions`: `getServerMetadata`, `verifyLogoutToken`, and every method of
@@ -141,7 +141,7 @@ export interface AuthClientOptions {
  */
 export interface RequestOptions {
   /**
-   * An {@link AbortSignal} to cancel the underlying HTTP request.
+   * An `AbortSignal` to cancel the underlying HTTP request.
    *
    * The signal is composed with (not substituted for) any signal the SDK's
    * transport already applies (openid-client sets its own timeout signal), so
@@ -237,8 +237,11 @@ export interface DiscoveryCacheOptions {
 }
 
 /**
- * Parameters sent with the authorization request. A parameter set to `undefined` or `null` is not sent.
+ * Parameters sent with the authorization request. A parameter set to `undefined` is not sent.
  * Set in the parameters of a call, it also removes the value set in the client's `authorizationParams`.
+ * This applies to the parameters you provide only: the SDK adds its own, such as `client_id`, afterwards, so
+ * they cannot be removed this way. At runtime `null` has the same effect as `undefined`, but the type of the
+ * named properties, such as `scope`, accepts `undefined` only.
  *
  * The named properties below are declared as optional `string`s, so in TypeScript an explicit `undefined`
  * clears a value (for example `{ audience: undefined }`), unless `exactOptionalPropertyTypes` is on: then an
@@ -247,8 +250,10 @@ export interface DiscoveryCacheOptions {
  * under `strictNullChecks` for `scope`, `audience`, `redirect_uri` and `anon_transfer_token`.
  *
  * The exception is `scope`. Without one, the SDK sends its default, `openid profile email offline_access`, which
- * includes `offline_access`. Setting `scope` to `undefined` or `null` therefore does not leave it out, and in a call
- * it replaces the client's `scope` with that default.
+ * includes `offline_access`. Setting `scope` to `undefined` (or, at runtime, `null`) therefore does not leave it
+ * out, and in a call it replaces the client's `scope` with that default.
+ *
+ * @category Login & Logout
  */
 export interface AuthorizationParameters {
   /**
@@ -278,6 +283,11 @@ export interface AuthorizationParameters {
   [key: string]: unknown;
 }
 
+/**
+ * Options for `AuthClient.buildAuthorizationUrl()`: the authorization parameters, an anti-forgery `state`, and whether to send the request as a Pushed Authorization Request.
+ *
+ * @category Login & Logout
+ */
 export interface BuildAuthorizationUrlOptions {
   /**
    * Indicates whether the authorization request should be done using a Pushed Authorization Request.
@@ -302,6 +312,11 @@ export interface BuildAuthorizationUrlOptions {
   state?: string;
 }
 
+/**
+ * The result of `AuthClient.buildAuthorizationUrl()`: the URL to send the user to, and the PKCE code verifier. Keep the code verifier for the browser that started the login, because `getTokenByCode()` needs it.
+ *
+ * @category Login & Logout
+ */
 export interface BuildAuthorizationUrlResult {
   /**
    * The URL to use to authenticate the user, including the query parameters.
@@ -315,6 +330,11 @@ export interface BuildAuthorizationUrlResult {
   codeVerifier: string;
 }
 
+/**
+ * Options for `AuthClient.buildLinkUserUrl()`: the connection to link, its scope, and the ID token of the user who starts the link.
+ *
+ * @category Account Linking
+ */
 export interface BuildLinkUserUrlOptions {
   /**
    * The connection for the user to link.
@@ -334,6 +354,11 @@ export interface BuildLinkUserUrlOptions {
   authorizationParams?: AuthorizationParameters;
 }
 
+/**
+ * The result of `AuthClient.buildLinkUserUrl()`: the URL to send the user to, and the code verifier of the request.
+ *
+ * @category Account Linking
+ */
 export interface BuildLinkUserUrlResult {
   /**
    * The URL to use to link the user, including the query parameters.
@@ -347,6 +372,11 @@ export interface BuildLinkUserUrlResult {
   codeVerifier: string;
 }
 
+/**
+ * Options for `AuthClient.buildUnlinkUserUrl()`: the connection to unlink, and the ID token of the user who starts the unlink.
+ *
+ * @category Account Linking
+ */
 export interface BuildUnlinkUserUrlOptions {
   /**
    * The connection for the user to unlink.
@@ -362,6 +392,11 @@ export interface BuildUnlinkUserUrlOptions {
   authorizationParams?: AuthorizationParameters;
 }
 
+/**
+ * The result of `AuthClient.buildUnlinkUserUrl()`: the URL to send the user to, and the code verifier of the request.
+ *
+ * @category Account Linking
+ */
 export interface BuildUnlinkUserUrlResult {
   /**
    * The URL to use to unlink the user, including the query parameters.
@@ -375,6 +410,11 @@ export interface BuildUnlinkUserUrlResult {
   codeVerifier: string;
 }
 
+/**
+ * Options for `AuthClient.getTokenByClientCredentials()`: the audience to request a token for, and optionally an organization and scopes.
+ *
+ * @category Access Tokens
+ */
 export interface TokenByClientCredentialsOptions {
   /**
    * The audience for which the token should be requested.
@@ -406,6 +446,11 @@ export interface TokenByClientCredentialsOptions {
   scope?: string | null;
 }
 
+/**
+ * Options for `AuthClient.getTokenByRefreshToken()`: the refresh token, and optionally an audience and scopes, to request a token for another API with a multi-resource refresh token.
+ *
+ * @category Access Tokens
+ */
 export interface TokenByRefreshTokenOptions {
   /**
    * The refresh token to use to get a token.
@@ -429,6 +474,11 @@ export interface TokenByRefreshTokenOptions {
   scope?: string;
 }
 
+/**
+ * Options for `AuthClient.getTokenByPassword()`, which uses the Resource Owner Password grant: the username and password, plus an optional audience, scope and realm.
+ *
+ * @category Access Tokens
+ */
 export interface TokenByPasswordOptions {
   /**
    * The username of the user.
@@ -477,6 +527,8 @@ export interface TokenByPasswordOptions {
 
 /**
  * Options for exchanging a passwordless email OTP code for a token.
+ *
+ * @category Passwordless
  */
 export interface TokenByPasswordlessEmailOptions {
   /**
@@ -503,6 +555,8 @@ export interface TokenByPasswordlessEmailOptions {
 
 /**
  * Options for exchanging a passwordless SMS OTP code for a token.
+ *
+ * @category Passwordless
  */
 export interface TokenByPasswordlessSmsOptions {
   /**
@@ -527,6 +581,11 @@ export interface TokenByPasswordlessSmsOptions {
   scope?: string;
 }
 
+/**
+ * Options for `AuthClient.getTokenByCode()`: the code verifier of the authorization request, and the values to check the callback and the ID token against (`expectedState`, `organization` and `maxAge`).
+ *
+ * @category Login & Logout
+ */
 export interface TokenByCodeOptions {
   /**
    * The code verifier that is used for the authorization request.
@@ -573,6 +632,8 @@ export interface TokenByCodeOptions {
  *
  * Used by {@link AuthClient#getTokenByMagicLinkCode}: magic links carry no `code_verifier`,
  * so anti-forgery is enforced via `state` binding instead of PKCE.
+ *
+ * @category Passwordless
  */
 export interface TokenByMagicLinkCodeOptions {
   /**
@@ -587,8 +648,12 @@ export interface TokenByMagicLinkCodeOptions {
 }
 
 /**
+ * Options for `AuthClient.getTokenForConnection()`: the connection, and the refresh token or access token to exchange for a token for it.
+ *
  * @deprecated Since v1.2.0. Use {@link TokenVaultExchangeOptions} with {@link AuthClient#exchangeToken}.
  * This interface remains for backward compatibility and is planned for removal in v2.0.
+ *
+ * @category Access Tokens
  */
 export interface TokenForConnectionOptions {
   /**
@@ -649,6 +714,8 @@ export interface TokenForConnectionOptions {
  *   }
  * });
  * ```
+ *
+ * @category Token Exchange
  */
 export interface ExchangeProfileOptions {
   /**
@@ -798,6 +865,8 @@ export interface ExchangeProfileOptions {
  *   subjectTokenType: 'urn:ietf:params:oauth:token-type:refresh_token'
  * });
  * ```
+ *
+ * @category Token Exchange
  */
 export interface TokenVaultExchangeOptions {
   /**
@@ -855,6 +924,11 @@ export interface TokenVaultExchangeOptions {
   extra?: Record<string, string | string[]>;
 }
 
+/**
+ * Options for `AuthClient.revokeToken()`: the token to revoke, and optionally a hint about its type (RFC 7009).
+ *
+ * @category Access Tokens
+ */
 export interface RevokeTokenOptions {
   /** The token to revoke. */
   token: string;
@@ -862,6 +936,11 @@ export interface RevokeTokenOptions {
   tokenTypeHint?: 'refresh_token' | 'access_token';
 }
 
+/**
+ * Options for `AuthClient.buildLogoutUrl()`: where to return the user, an optional hint, `state` and `federated` flag, and the logout endpoint to use (`strategy`).
+ *
+ * @category Login & Logout
+ */
 export interface BuildLogoutUrlOptions {
   /**
    * The URL to which the user should be redirected after the logout.
@@ -876,8 +955,10 @@ export interface BuildLogoutUrlOptions {
   federated?: boolean;
   /**
    * The user's ID token, sent as `id_token_hint`, so Auth0 can skip the logout confirmation prompt.
-   * Only send one that has a `sid` claim. With a hint, Auth0 ends the session without asking the user,
-   * so make sure only the user can trigger the route that redirects to this URL.
+   * When the ID token has a `sid` claim that belongs to the browser's current Auth0 session, Auth0 ends it
+   * without asking the user, and a `sid` of another session still shows the confirmation prompt. An ID token
+   * without a `sid`, as after a passkey or passwordless login, is accepted too, and Auth0 skips the prompt.
+   * Make sure only the user can trigger the route that redirects to this URL.
    * Ignored for the `/v2/logout` endpoint.
    *
    * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
@@ -885,7 +966,8 @@ export interface BuildLogoutUrlOptions {
   idTokenHint?: string;
   /**
    * The `sid` of the user's Auth0 session, sent as `logout_hint`. Use it instead of `idTokenHint` to
-   * keep the ID token out of the URL. Ignored for the `/v2/logout` endpoint.
+   * keep the ID token out of the URL. Auth0 skips the confirmation prompt only when it equals the `sid` of the
+   * browser's current session, and asks the user otherwise. Ignored for the `/v2/logout` endpoint.
    *
    * @see {@link https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/examples/logout.md#skipping-the-logout-confirmation-prompt Skipping the logout confirmation prompt}
    */
@@ -906,6 +988,11 @@ export interface BuildLogoutUrlOptions {
   strategy?: 'auto' | 'oidc' | 'v2';
 }
 
+/**
+ * Options for `AuthClient.verifyLogoutToken()`: the logout token to verify.
+ *
+ * @category Backchannel Logout
+ */
 export interface VerifyLogoutTokenOptions {
   /**
    * The logout token to verify.
@@ -913,6 +1000,11 @@ export interface VerifyLogoutTokenOptions {
   logoutToken: string;
 }
 
+/**
+ * The claims of a verified logout token: `sid`, `sub` and `iss`.
+ *
+ * @category Backchannel Logout
+ */
 export interface VerifyLogoutTokenResult {
   /**
    * The sid claim of the logout token.
@@ -936,7 +1028,15 @@ export interface VerifyLogoutTokenResult {
   iss?: string;
 }
 
+/**
+ * An authorization detail of a Rich Authorization Request (RAR): an object with a `type` and any further fields that type defines.
+ *
+ * @see {@link https://auth0.com/docs/get-started/apis/configure-rich-authorization-requests Configure Rich Authorization Requests}
+ *
+ * @category Access Tokens
+ */
 export interface AuthorizationDetails {
+  /** The type of the authorization detail, which defines the other fields it carries. */
   readonly type: string;
   readonly [parameter: string]: unknown;
 }
@@ -949,6 +1049,7 @@ export interface AuthorizationDetails {
  * behalf of the subject.
  *
  * @see {@link https://www.rfc-editor.org/rfc/rfc8693#section-4.1 RFC 8693 Section 4.1}
+ * @category Token Exchange
  */
 export interface ActClaim {
   /**
@@ -964,6 +1065,8 @@ export interface ActClaim {
  * Extends the base `IDToken` (which carries the standard OIDC claims plus an index signature for
  * arbitrary claims) with explicit typings for Auth0-specific claims, so consumers get IntelliSense
  * without casting.
+ *
+ * @category Session
  */
 export interface IDTokenClaims extends IDToken {
   /**
@@ -979,6 +1082,8 @@ export interface IDTokenClaims extends IDToken {
  *
  * Contains all tokens and metadata returned from Auth0 token endpoints,
  * including standard OAuth 2.0 tokens and optional OIDC tokens.
+ *
+ * @category Access Tokens
  */
 export class TokenResponse {
   /**
@@ -1098,6 +1203,11 @@ export class TokenResponse {
   }
 }
 
+/**
+ * Options for `AuthClient.backchannelAuthentication()`, which uses Client-Initiated Backchannel Authentication (CIBA): the binding message and the user to authenticate, and optionally an expiry, authorization details and authorization parameters.
+ *
+ * @category Backchannel Authentication
+ */
 export interface BackchannelAuthenticationOptions {
   /**
    * Human-readable message to be displayed at the consumption device and authentication device.
@@ -1129,19 +1239,25 @@ export interface BackchannelAuthenticationOptions {
 }
 
 /**
- * Envelope returned when a token method is called with `fullResponse: true`.
- * Contains the parsed token data alongside the raw HTTP {@link Response} from
- * the token endpoint, enabling callers to inspect status, headers, and body.
+ * Envelope returned when a method is called with `fullResponse: true`.
+ * Contains the operation result alongside the raw HTTP `Response` of the
+ * request, enabling callers to inspect status, headers, and body. The result
+ * is token data for the token methods, the created user for `signUp`, a
+ * confirmation message for `changePassword`, and `undefined` for the
+ * passwordless send methods.
  *
- * The `response` field is a clone of the {@link Response} object the runtime
+ * The `response` field is a clone of the `Response` object the runtime
  * produced — so callers can read headers, clone the body, or check `ok` via
  * the native `Response` API.
  *
  * @see {@link FullResponseOption}
+ * @category Configuration
  */
 // Must stay in sync with @auth0/auth0-server-js types.ts ApiResponse<T> — same name chosen for Option-B rename-free evolution.
 export interface ApiResponse<T> {
+  /** The result of the operation, parsed from the response. */
   data: T;
+  /** The raw HTTP response of the request. */
   response: Response;
 }
 
@@ -1159,17 +1275,21 @@ export interface ApiResponse<T> {
  *
  * **Performance consideration:** When `fullResponse: true` is requested and
  * a cached token is still valid, the cache is bypassed to force a token-endpoint
- * round-trip. The HTTP {@link Response} can only come from a live network call,
+ * round-trip. The HTTP `Response` can only come from a live network call,
  * so repeated calls with this flag on a hot cache will trigger repeated exchanges.
  *
  * @see {@link ApiResponse}
+ * @category Configuration
  */
 export interface FullResponseOption {
+  /** Set to `true` to get an {@link ApiResponse} envelope, with the raw HTTP response, instead of the bare result. */
   fullResponse?: true;
 }
 
 /**
  * Options for retrieving user information from the /userinfo endpoint.
+ *
+ * @category Session
  */
 export interface GetUserInfoOptions {
   /** The access token to send to the /userinfo endpoint. */
@@ -1193,30 +1313,52 @@ export interface GetUserInfoOptions {
  * The `sub` claim is always present (required by OIDC when `openid` scope is used).
  * All other standard claims are optional and presence depends on requested scopes and
  * user profile data.
+ *
+ * @category Session
  */
 export interface UserInfoResponse {
   // OIDC Required Claim
+  /** The unique identifier of the user. */
   sub: string;
 
   // OIDC Standard Optional Claims (scope-dependent)
+  /** The full name of the user. */
   name?: string;
+  /** The nickname of the user. */
   nickname?: string;
+  /** The email address of the user. */
   email?: string;
+  /** Whether the email address of the user has been verified. */
   email_verified?: boolean;
+  /** Unix timestamp (seconds) of the last update of the profile of the user. */
   updated_at?: number;
+  /** The given (first) name of the user. */
   given_name?: string;
+  /** The family (last) name of the user. */
   family_name?: string;
+  /** The middle name of the user. */
   middle_name?: string;
+  /** The preferred username of the user. */
   preferred_username?: string;
+  /** The URL of the profile page of the user. */
   profile?: string;
+  /** The URL of the profile picture of the user. */
   picture?: string;
+  /** The URL of the website of the user. */
   website?: string;
+  /** The gender of the user. */
   gender?: string;
+  /** The birthdate of the user, as `YYYY-MM-DD`. The year can be `0000` when unknown, and `YYYY` alone is also valid (OpenID Connect Core 1.0). */
   birthdate?: string;
+  /** The time zone of the user, for example `Europe/Paris`. */
   zoneinfo?: string;
+  /** The locale of the user, for example `en-US`. */
   locale?: string;
+  /** The phone number of the user. */
   phone_number?: string;
+  /** Whether the phone number of the user has been verified. */
   phone_number_verified?: boolean;
+  /** The postal address of the user. */
   address?: {
     formatted?: string;
     street_address?: string;

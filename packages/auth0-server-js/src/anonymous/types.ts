@@ -18,6 +18,8 @@ export interface ServerAnonymousClientOptions<TStoreOptions = unknown> {
 
 /**
  * Options for creating an anonymous session.
+ *
+ * @category Anonymous Sessions
  */
 export interface CreateAnonymousSessionOptions {
   /**
@@ -43,6 +45,8 @@ export interface CreateAnonymousSessionOptions {
 
 /**
  * Options for retrieving an anonymous access token.
+ *
+ * @category Anonymous Sessions
  */
 export interface GetAnonymousAccessTokenOptions {
   /**

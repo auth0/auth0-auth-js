@@ -5,8 +5,11 @@
  * @category Session Stores & Cookies
  */
 export interface CookieSerializeOptions {
+  /** The `Domain` attribute of the cookie. */
   domain?: string;
+  /** The `Expires` attribute of the cookie, as a date. */
   expires?: Date;
+  /** Whether the cookie is `HttpOnly`, which hides it from client-side scripts. */
   httpOnly?: boolean;
   /**
    * MaxAge value of the cookie in seconds.
@@ -16,10 +19,15 @@ export interface CookieSerializeOptions {
    * before passing it to the underlying framework (e.g. `maxAge * 1000`).
    */
   maxAge?: number;
+  /** The `Path` attribute of the cookie. */
   path?: string;
+  /** Whether the cookie is `Secure`, which sends it only over HTTPS. */
   secure?: boolean;
+  /** The `SameSite` attribute of the cookie. */
   sameSite?: "lax" | "strict" | "none";
+  /** Whether the cookie is `Partitioned`, which keys it by the top-level site (CHIPS). */
   partitioned?: boolean;
+  /** The `Priority` attribute of the cookie, a hint for browsers that evict cookies. */
   priority?: "low" | "medium" | "high";
 }
 

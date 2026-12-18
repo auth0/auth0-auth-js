@@ -209,7 +209,16 @@ const selectLogoutHint = (
   return sessionId ? { logoutHint: sessionId } : {};
 };
 
-/** @category Getting Started */
+/**
+ * The main client of the SDK. It runs the login, logout, session and token flows of a server-side
+ * application, and keeps their state in the stores you configure.
+ *
+ * Create one with {@link ServerClientOptions}. The `TStoreOptions` type is what your stores need on every
+ * call, such as the request and response objects of your web framework. It is passed as the
+ * `storeOptions` argument of the methods.
+ *
+ * @category Getting Started
+ */
 export class ServerClient<TStoreOptions = unknown> {
   readonly #options: ServerClientOptions<TStoreOptions>;
   readonly #transactionStore: TransactionStore<TStoreOptions>;
@@ -259,6 +268,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * Important: like `authClient`, the returned client does not handle any session or state management.
    *
    * @param storeOptions Optional options passed to the domain resolver.
+   * @returns The `AuthClient` for the resolved domain.
    * @throws {InvalidConfigurationError} When the domain resolver returns no domain.
    *
    * @category Getting Started
@@ -366,7 +376,17 @@ export class ServerClient<TStoreOptions = unknown> {
     return this.#anonymousClient;
   }
 
-  /** @category Getting Started */
+  /**
+   * Creates a client.
+   *
+   * @param options The configuration of the client, including the domain, client ID and the stores to use.
+   * @throws {MissingRequiredArgumentError} When the `transactionStore`, or the `stateStore` outside Enterprise
+   * Connect mode, is missing.
+   * @throws {InvalidConfigurationError} When the configuration is invalid, for example when `domain` is neither a
+   * string nor a resolver, or two identifiers collide.
+   *
+   * @category Getting Started
+   */
   constructor(options: ServerClientOptions<TStoreOptions>) {
     this.#options = options;
     this.#enterpriseConnect = !!options.enterpriseConnect;
@@ -1283,6 +1303,31 @@ export class ServerClient<TStoreOptions = unknown> {
    * Logs in using Client-Initiated Backchannel Authentication.
    *
    * Using Client-Initiated Backchannel Authentication requires the feature to be enabled in the Auth0 dashboard.
+   *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @see https://auth0.com/docs/get-started/authentication-and-authorization-flow/client-initiated-backchannel-authentication-flow
+   * @param options Options used to configure the backchannel login process.
+   * @param storeOptions Optional options used to pass to the Transaction and State Store.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the backchannel authorize request and the token polling that follows it; with `dpopKeyPair` the token request carries a DPoP proof.
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
+   * @throws {BackchannelAuthenticationError} If there was an issue when doing backchannel authentication.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @returns A promise resolving to an {@link ApiResponse} with the `LoginBackchannelResult` and the raw HTTP response.
+   *
+   * @category Login & Logout
+   */
+  public async loginBackchannel(
+    options: LoginBackchannelOptions & { fullResponse: true },
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
+  ): Promise<ApiResponse<LoginBackchannelResult>>;
+  /**
+   * Logs in using Client-Initiated Backchannel Authentication.
+   *
+   * Using Client-Initiated Backchannel Authentication requires the feature to be enabled in the Auth0 dashboard.
    * @see https://auth0.com/docs/get-started/authentication-and-authorization-flow/client-initiated-backchannel-authentication-flow
    * @param options Options used to configure the backchannel login process.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
@@ -1297,12 +1342,6 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @category Login & Logout
    */
-  public async loginBackchannel(
-    options: LoginBackchannelOptions & { fullResponse: true },
-    storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions,
-    loginOptions?: CompleteLoginOptions
-  ): Promise<ApiResponse<LoginBackchannelResult>>;
   public async loginBackchannel(
     options: LoginBackchannelOptions,
     storeOptions?: TStoreOptions,
@@ -1510,6 +1549,38 @@ export class ServerClient<TStoreOptions = unknown> {
    * logins for the same session identifier, use a state store with atomic/serializable
    * writes to avoid last-write-wins races.
    *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @param options Discriminated completion options (`connection`, identifier, `verificationCode`).
+   * @param storeOptions Optional options passed to the resolver / stores.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token request; with `dpopKeyPair` it carries a DPoP proof.
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
+   * @throws {PasswordlessVerifyError} If the code is invalid, expired, or rate-limited. When the
+   *   connection requires MFA, the server responds with `mfa_required`; narrow the thrown error
+   *   with `isMfaRequiredError(error)` to read `cause.mfa_token`.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @returns A promise resolving to an {@link ApiResponse} with the `CompletePasswordlessResult` and the raw HTTP response.
+   *
+   * @category Passwordless
+   */
+  public async completePasswordless(
+    options: CompletePasswordlessOptions & { fullResponse: true },
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
+  ): Promise<ApiResponse<CompletePasswordlessResult>>;
+  /**
+   * Completes a passwordless OTP login and persists the resulting session.
+   *
+   * Discriminated on `connection` to mirror the `@auth0/nextjs-auth0` `passwordless.verify()`
+   * surface. Non-redirect flow: no PKCE and no transaction store (mirrors
+   * {@link ServerClient#loginBackchannel}). The `openid` scope is always ensured by this layer.
+   *
+   * Note: the state store is read-then-written; if your deployment performs concurrent
+   * logins for the same session identifier, use a state store with atomic/serializable
+   * writes to avoid last-write-wins races.
+   *
    * @param options Discriminated completion options (`connection`, identifier, `verificationCode`).
    * @param storeOptions Optional options passed to the resolver / stores.
    * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token request; with `dpopKeyPair` it carries a DPoP proof.
@@ -1525,12 +1596,6 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @category Passwordless
    */
-  public async completePasswordless(
-    options: CompletePasswordlessOptions & { fullResponse: true },
-    storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions,
-    loginOptions?: CompleteLoginOptions
-  ): Promise<ApiResponse<CompletePasswordlessResult>>;
   public async completePasswordless(
     options: CompletePasswordlessOptions,
     storeOptions?: TStoreOptions,
@@ -1624,7 +1689,8 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * Loads the transaction persisted by {@link ServerClient#startPasswordless} (magic-link mode), validates the
    * `state` returned on the callback URL against the stored `state` (anti-forgery binding), exchanges
-   * the authorization code WITHOUT PKCE, writes the session, and deletes the transaction. The existing
+   * the authorization code WITHOUT PKCE, writes the session, and deletes the transaction (best effort: a store that
+   * fails to delete it does not fail the login, and the transaction stays until it expires). The existing
    * interactive login path ({@link ServerClient#completeInteractiveLogin}) is not used.
    *
    * @param url The callback URL containing the authorization `code` and `state`.
@@ -1638,7 +1704,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {PasswordlessVerifyError} If the returned `state` is missing or does not match the stored one. With
    *   `enableParallelTransactions` on, only when a transaction was found under the fixed identifier.
    * @throws {TokenByCodeError} If the token exchange fails. With `enableParallelTransactions`, the transaction is
-   *   then deleted.
+   *   then deleted, best effort: if the store fails to delete it, the transaction can remain and this error is still thrown.
    * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted. The spent transaction is deleted
    *   first.
    * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted. The spent
@@ -1784,6 +1850,40 @@ export class ServerClient<TStoreOptions = unknown> {
    * Like the other login methods, `openid` is always included in the requested scope (added to
    * `options.scope`, or to the client's `authorizationParams.scope` when the call has none, when missing), so the response carries an ID token for the session's `user`.
    *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @param options {@link TokenByPasswordlessDbConnectionOptions} (`{ authSession, otp, scope?, audience? }`).
+   * @param storeOptions Optional options passed to the resolver / stores.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token request; with `dpopKeyPair` the token request carries a DPoP proof.
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
+   *   Applied to the token request.
+   * @throws {PasswordlessDbGetTokenError} If the OTP is invalid, expired, or rate-limited. When the
+   *   connection requires a further factor, the server responds with `mfa_required`; narrow the thrown
+   *   error with `isMfaRequiredError(error)` to read `cause.mfa_token` and continue via `serverClient.mfa`.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @returns A promise resolving to an {@link ApiResponse} with the `CompletePasswordlessResult` and the raw HTTP response.
+   *
+   * @category Passwordless
+   */
+  public async completePasswordlessDbConnection(
+    options: TokenByPasswordlessDbConnectionOptions & { fullResponse: true },
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
+  ): Promise<ApiResponse<CompletePasswordlessResult>>;
+  /**
+   * Completes a database-connection passwordless OTP login and persists the resulting session.
+   *
+   * This is step 2 of the embedded database-connection passwordless flow: it submits the
+   * `authSession` returned by {@link ServerClient#challengePasswordlessDbConnection} together with the
+   * user-entered `otp` to the token endpoint (grant type
+   * `http://auth0.com/oauth/grant-type/passwordless/otp`), writes the resulting tokens as a fresh
+   * session, and returns the `authorizationDetails` (when RAR was used).
+   *
+   * Like the other login methods, `openid` is always included in the requested scope (added to
+   * `options.scope`, or to the client's `authorizationParams.scope` when the call has none, when missing), so the response carries an ID token for the session's `user`.
+   *
    * @param options {@link TokenByPasswordlessDbConnectionOptions} (`{ authSession, otp, scope?, audience? }`).
    * @param storeOptions Optional options passed to the resolver / stores.
    * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token request; with `dpopKeyPair` the token request carries a DPoP proof.
@@ -1800,12 +1900,6 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @category Passwordless
    */
-  public async completePasswordlessDbConnection(
-    options: TokenByPasswordlessDbConnectionOptions & { fullResponse: true },
-    storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions,
-    loginOptions?: CompleteLoginOptions
-  ): Promise<ApiResponse<CompletePasswordlessResult>>;
   public async completePasswordlessDbConnection(
     options: TokenByPasswordlessDbConnectionOptions,
     storeOptions?: TStoreOptions,
@@ -2000,22 +2094,48 @@ export class ServerClient<TStoreOptions = unknown> {
   // `getAccessToken({ audience }, storeOptions, requestOptions)`. A cache hit returns before any
   // network call, so `requestOptions` (including `signal`) is a documented no-op on that path.
   // `hooks` follows the same rule: options form only.
+  /**
+   * Retrieves an access token and returns it together with the raw HTTP response of the token endpoint.
+   *
+   * The cache is bypassed, because the response can only come from a live call. The session therefore needs a
+   * refresh token: without one this throws a `TokenByRefreshTokenError`, even when a valid access token is stored.
+   * See the options form below for the lookup and refresh behavior.
+   *
+   * @param options The audience and scope to request, with `fullResponse: true`.
+   * @param storeOptions Optional options used to pass to the Transaction and State Store.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @param hooks Optional hooks. `beforeSessionSaved` runs after a refresh, before the new state is saved; see {@link GetAccessTokenHooks}. Only supported with the options form.
+   * @returns An {@link ApiResponse} with the Token Set and the raw response.
+   *
+   * @category Access Tokens
+   */
   public async getAccessToken(
     options: GetAccessTokenOptions & { fullResponse: true },
     storeOptions?: TStoreOptions,
     requestOptions?: RequestOptions,
     hooks?: GetAccessTokenHooks
   ): Promise<ApiResponse<TokenSet>>;
-  public async getAccessToken(storeOptions?: TStoreOptions): Promise<TokenSet>;
-  public async getAccessToken(
-    options: GetAccessTokenOptions,
-    storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions,
-    hooks?: GetAccessTokenHooks
-  ): Promise<TokenSet>;
   /**
-   * Retrieves the access token from the store, or calls Auth0 when the access token is expired and a refresh token is available in the store.
-   * Also updates the store when a new token was retrieved from Auth0.
+   * Retrieves an access token for the default audience and scope of the client.
+   *
+   * This is the legacy form, kept for backwards compatibility. Prefer the options form below.
+   *
+   * If your `TStoreOptions` type contains `audience`, `scope`, `mergeScopes`, `fullResponse` or `refresh` keys, the
+   * call is read as the options form. Use `getAccessToken({}, storeOptions)` to avoid that ambiguity.
+   *
+   * @param storeOptions Optional options used to pass to the Transaction and State Store.
+   * @returns The Token Set.
+   *
+   * @category Access Tokens
+   */
+  public async getAccessToken(storeOptions?: TStoreOptions): Promise<TokenSet>;
+  /**
+   * Retrieves an access token, optionally for a specific audience and scope.
+   *
+   * Returns a cached token when it is still valid, otherwise calls Auth0 with the refresh token of the session and
+   * updates the store with the new tokens. A cached token is served while it has more than `tokenRefreshBuffer`
+   * seconds left (see {@link ServerClientOptions.tokenRefreshBuffer}). When `options.refresh` is `true`, the cache is
+   * skipped and the refresh token is exchanged, even when a valid cached token exists.
    *
    * When `options.audience` and/or `options.scope` are provided, the SDK uses the session's refresh token to
    * request an access token for that audience/scope (Multi-Resource Refresh Tokens). `options.scope` is merged
@@ -2031,35 +2151,25 @@ export class ServerClient<TStoreOptions = unknown> {
    * `auth_time`, `amr`, `acr`, `nonce`, `session_expiry` and `act`) are the exception: they keep their values from
    * that login. See `getUser()`.
    *
-   * When `options.fullResponse` is `true`, the method returns an {@link ApiResponse} envelope containing both
-   * the token set and the raw {@link Response} from the token endpoint. The cache is bypassed in this case,
-   * forcing a refresh-token call even when a valid cached token exists, because the `Response` can only be
-   * produced by a live HTTP call.
+   * To also get the raw HTTP response of the token endpoint, pass `fullResponse: true` (see the first form above).
    *
-   * When `options.refresh` is `true`, the cache is skipped and the refresh token is exchanged, even when a
-   * valid cached token exists.
-   *
-   * A cached token is served while it has more than `tokenRefreshBuffer` seconds left (see
-   * {@link ServerClientOptions.tokenRefreshBuffer}).
-   *
-   * @param options Optional options for requesting a specific audience/scope, skipping the cache or enabling full response.
+   * @param options The audience and scope to request, whether to merge the scope with the configured one (`mergeScopes`), and whether to skip the cache (`refresh`).
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
-   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Only supported with the options form (second overload). A cache hit returns before any network call, so `requestOptions` (including `signal`) is a no-op on that path; it applies only to the refresh-token exchange on a cache miss; with `dpopKeyPair` the token request carries a DPoP proof. Pass the same key pair as at login, or a refresh sends no proof and returns a Bearer token that replaces the stored DPoP token.
-   * @param hooks Optional hooks. `beforeSessionSaved` runs after a refresh, before the new state is saved; see {@link GetAccessTokenHooks}. Only supported with the options form.
-   *
-   * @remarks
-   * Legacy single-argument form: `getAccessToken(storeOptions?)`. If your `TStoreOptions` type
-   * contains `audience`, `scope`, `mergeScopes`, `fullResponse` or `refresh` keys, use the explicit two-argument form instead:
-   * `getAccessToken({}, storeOptions)` to avoid call-site routing ambiguity.
-   *
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). A cache hit returns before any network call, so `requestOptions` (including `signal`) is a no-op on that path; it applies only to the refresh-token exchange on a cache miss. With `dpopKeyPair` the token request carries a DPoP proof. Pass the same key pair as at login, or a refresh sends no proof and returns a Bearer token that replaces the stored DPoP token.
+   * @param hooks Optional hooks. `beforeSessionSaved` runs after a refresh, before the new state is saved; see {@link GetAccessTokenHooks}.
    * @throws {TokenByRefreshTokenError} If the refresh token was not found, if no `audience` was passed and the session's refresh token belongs to another login than the latest (raised before any refresh), or there was an issue requesting the access token. When the cause is `mfa_required`, use `isMfaRequiredError(error)` to narrow the error and read `cause.mfa_token`.
    * @throws {SessionExpiredError} When the session's `session_expiry` ceiling has been reached; the session is cleared and no refresh is attempted — the user must re-authenticate.
    * @throws {Error} Any error thrown by `hooks.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
-   *
-   * @returns The Token Set when `fullResponse` is omitted, or an {@link ApiResponse} envelope when `fullResponse: true`.
+   * @returns The Token Set.
    *
    * @category Access Tokens
    */
+  public async getAccessToken(
+    options: GetAccessTokenOptions,
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions,
+    hooks?: GetAccessTokenHooks
+  ): Promise<TokenSet>;
   public async getAccessToken(
     tokenOptionsOrStoreOptions?: (GetAccessTokenOptions & FullResponseOption) | TStoreOptions,
     storeOptions?: TStoreOptions,
@@ -2249,6 +2359,32 @@ export class ServerClient<TStoreOptions = unknown> {
    *   regardless of `tokenRefreshBuffer`.
    * - When the exchange fails, an expired cached token for the connection is removed from the session.
    *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @param options - Options for retrieving an access token for a connection.
+   * @param storeOptions Optional options used to pass to the Transaction and State Store.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). A cache hit returns before any network call, so `requestOptions` (including `signal`) is a no-op on that path; it applies only to the Token Vault exchange on a cache miss; with `dpopKeyPair` the token request carries a DPoP proof.
+   * @throws {TokenForConnectionError} If the session has no token to exchange or there was an issue requesting the access token.
+   * @returns A promise resolving to an {@link ApiResponse} with the `ConnectionTokenSet` and the raw HTTP response.
+   *
+   * @category Access Tokens
+   */
+  public async getAccessTokenForConnection(
+    options: AccessTokenForConnectionOptions & { fullResponse: true },
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<ConnectionTokenSet>>;
+  /**
+   * Retrieves an access token for a connection.
+   *
+   * The cached token for the connection (and `loginHint`, when given) is returned while it is valid.
+   * A call without `loginHint` only uses a cached token that has no `loginHint` either.
+   * Otherwise the session's refresh token (or, with `subjectTokenType` set to the access token type,
+   * the session's access token) is exchanged at Auth0 and the new token is saved in the session.
+   * - When the session has no token to exchange, a cached token is returned until it expires,
+   *   regardless of `tokenRefreshBuffer`.
+   * - When the exchange fails, an expired cached token for the connection is removed from the session.
+   *
    * @param options - Options for retrieving an access token for a connection.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
    * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). A cache hit returns before any network call, so `requestOptions` (including `signal`) is a no-op on that path; it applies only to the Token Vault exchange on a cache miss; with `dpopKeyPair` the token request carries a DPoP proof.
@@ -2259,11 +2395,6 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @category Access Tokens
    */
-  public async getAccessTokenForConnection(
-    options: AccessTokenForConnectionOptions & { fullResponse: true },
-    storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<ConnectionTokenSet>>;
   public async getAccessTokenForConnection(
     options: AccessTokenForConnectionOptions,
     storeOptions?: TStoreOptions,
@@ -2490,14 +2621,17 @@ export class ServerClient<TStoreOptions = unknown> {
    * `hint` to `'id_token_hint'` to send the session's ID token when it was issued to this application,
    * also when it has no `sid` claim, as after a passkey or passwordless login, or else the session's `sid` as
    * `logout_hint`. Set it to `'logout_hint'` to always send the `sid`. No hint is sent when none can be
-   * built: for `'logout_hint'`, or for the `sid` fallback, when no `sid` is known. With a hint,
-   * the SDK reads the session before it clears it, because the hint comes from it, and revokes the
-   * refresh token from that same read. In single domain mode a session that can't be read doesn't block the logout:
-   * the user is logged out, and Auth0 asks them to confirm. No hint is sent when the session
+   * built: for `'logout_hint'`, or for the `sid` fallback, when no `sid` is known. With a hint in single domain
+   * mode, the SDK reads the session before it clears it, because the hint comes from it, and revokes the
+   * refresh token from that same read. In single domain mode a session that can't be read doesn't block the
+   * logout: the user is logged out, and Auth0 asks them to confirm. In resolver mode the session is always read,
+   * and the refresh token is revoked with a second read of the store, so the hint and the revoked token can come
+   * from different reads. That read is not guarded, so a store that throws makes `logout()` reject.
+   * No hint is sent when the session
    * belongs to another Auth0 domain than the logout URL, so a token is never sent to a different
-   * tenant. Hints are only used by the RP-Initiated Logout endpoint, not by `/v2/logout`. With a
-   * hint, Auth0 ends its session without asking the user, so make sure only the user can trigger
-   * your logout route.
+   * tenant. Hints are only used by the RP-Initiated Logout endpoint, not by `/v2/logout`. When the
+   * hint belongs to the browser's current Auth0 session, Auth0 ends it without asking the user. A hint for
+   * another session still shows the confirmation prompt. Make sure only the user can trigger your logout route.
    *
    * @param options Options used to configure the logout process.
    * @param storeOptions Optional options used to pass to the Transaction and State Store.
@@ -2632,6 +2766,37 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * Requires a Token Exchange Profile configured in your Auth0 tenant.
    *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @param options Options for the custom token exchange, including the subject token and its type.
+   * @param storeOptions Optional options passed to the StateStore.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token exchange; with `dpopKeyPair` it carries a DPoP proof.
+   * @param loginOptions Optional options. `beforeSessionSaved` runs once the session is built, before it is saved; see {@link CompleteLoginOptions}.
+   * @throws {TokenExchangeError} If the exchange fails or the subject token is invalid.
+   * @throws {MissingClientAuthError} If client credentials are not configured.
+   * @throws {SessionExpiredError} When the ID token's `session_expiry` is already in the past at login (the session is born expired); nothing is persisted.
+   * @throws {Error} Any error thrown by `loginOptions.beforeSessionSaved` is rethrown unchanged; nothing is persisted.
+   * @returns A promise resolving to an {@link ApiResponse} with the `LoginWithCustomTokenExchangeResult` and the raw HTTP response.
+   *
+   * @category Token Exchange
+   */
+  public async loginWithCustomTokenExchange(
+    options: LoginWithCustomTokenExchangeOptions & { fullResponse: true },
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions,
+    loginOptions?: CompleteLoginOptions
+  ): Promise<ApiResponse<LoginWithCustomTokenExchangeResult>>;
+  /**
+   * Exchanges a custom token for Auth0 tokens and persists the resulting session (RFC 8693).
+   *
+   * Calls the token endpoint using the RFC 8693 Token Exchange grant, then stores the
+   * resulting tokens in the StateStore — effectively logging the user in without an
+   * interactive browser flow. Use this when the caller already holds a trusted external
+   * token (e.g. a Google ID token, a legacy system token) and wants to establish an
+   * Auth0 session from it.
+   *
+   * Requires a Token Exchange Profile configured in your Auth0 tenant.
+   *
    * @param options Options for the custom token exchange, including the subject token and its type.
    * @param storeOptions Optional options passed to the StateStore.
    * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token exchange; with `dpopKeyPair` it carries a DPoP proof.
@@ -2646,12 +2811,6 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @category Token Exchange
    */
-  public async loginWithCustomTokenExchange(
-    options: LoginWithCustomTokenExchangeOptions & { fullResponse: true },
-    storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions,
-    loginOptions?: CompleteLoginOptions
-  ): Promise<ApiResponse<LoginWithCustomTokenExchangeResult>>;
   public async loginWithCustomTokenExchange(
     options: LoginWithCustomTokenExchangeOptions,
     storeOptions?: TStoreOptions,
@@ -2731,6 +2890,32 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * Requires a Token Exchange Profile configured in your Auth0 tenant.
    *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
+   * @param options Options for the custom token exchange, including the subject token and its type.
+   * @param storeOptions Optional options passed to the StateStore (used only for domain resolution in resolver mode).
+   * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token exchange; with `dpopKeyPair` it carries a DPoP proof.
+   * @throws {TokenExchangeError} If the exchange fails or the subject token is invalid.
+   * @throws {MissingClientAuthError} If client credentials are not configured.
+   * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
+   *
+   * @category Token Exchange
+   */
+  public async customTokenExchange(
+    options: CustomTokenExchangeOptions & { fullResponse: true },
+    storeOptions?: TStoreOptions,
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<TokenResponse>>;
+  /**
+   * Exchanges a custom token for Auth0 tokens without establishing a session (RFC 8693).
+   *
+   * Performs the same RFC 8693 Token Exchange as `loginWithCustomTokenExchange` but
+   * returns the raw token response without writing anything to the StateStore. Use this
+   * for delegation or impersonation flows where you need downstream tokens but do not
+   * want to create or modify the current user session.
+   *
+   * Requires a Token Exchange Profile configured in your Auth0 tenant.
+   *
    * @param options Options for the custom token exchange, including the subject token and its type.
    * @param storeOptions Optional options passed to the StateStore (used only for domain resolution in resolver mode).
    * @param requestOptions Optional per-request options (signal, headers, customFetch, dpopKeyPair). Applied to the token exchange; with `dpopKeyPair` it carries a DPoP proof.
@@ -2742,11 +2927,6 @@ export class ServerClient<TStoreOptions = unknown> {
    *
    * @category Token Exchange
    */
-  public async customTokenExchange(
-    options: CustomTokenExchangeOptions & { fullResponse: true },
-    storeOptions?: TStoreOptions,
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<TokenResponse>>;
   public async customTokenExchange(
     options: CustomTokenExchangeOptions,
     storeOptions?: TStoreOptions,
@@ -2904,7 +3084,7 @@ export class ServerClient<TStoreOptions = unknown> {
    * @throws {MissingRequiredArgumentError} When `targetLoginUrl` is missing or blank.
    * @throws {InvalidConfigurationError} When `targetLoginUrl` is not an absolute URL, or does not use `https:` (except for loopback hosts).
    *
-   * @returns A {@link URL} with the STT (and optional organization) as query parameters.
+   * @returns A `URL` with the STT (and optional organization) as query parameters.
    *
    * @category Token Exchange
    */

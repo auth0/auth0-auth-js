@@ -4,8 +4,11 @@
  * @category Errors
  */
 export interface AnonymousSessionApiErrorResponse {
+  /** The error code returned by Auth0, for example `invalid_grant`. */
   error: string;
+  /** A human-readable description of the error, as returned by Auth0. */
   error_description: string;
+  /** An alternative error message, when the response carries one. */
   message?: string;
 }
 
@@ -42,7 +45,7 @@ export type AnonymousSessionErrorCode =
  * Error thrown when an anonymous session operation fails.
  *
  * The `code` field identifies the specific failure reason. Codes `session_expired`
- * and `invalid_session_token` are propagated by {@link AnonymousSessionClient.getAccessToken}
+ * and `invalid_session_token` are propagated by `anonymous.getAccessToken()`
  * so the calling SDK can recover using its own stored state.
  *
  * @category Errors

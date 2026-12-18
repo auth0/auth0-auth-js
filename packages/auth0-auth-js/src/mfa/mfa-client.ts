@@ -93,6 +93,7 @@ export class MfaClient {
    *
    * @param options - Options for listing authenticators
    * @param options.mfaToken - MFA token obtained from an MFA challenge response
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to an array of enrolled authenticators
    * @throws {MfaListAuthenticatorsError} When the request fails (e.g., invalid token, network error)
    *
@@ -159,12 +160,11 @@ export class MfaClient {
    * can scan with their authenticator app. For SMS/voice enrollment, a phone number
    * must be provided. For email enrollment, an optional email address can be specified.
    *
-   * @param options - Enrollment options (type depends on authenticator being enrolled)
-   * @param options.mfaToken - MFA token obtained from an MFA challenge response
-   * @param options.authenticatorTypes - Array with one authenticator type: 'otp', 'oob', or 'email'
-   * @param options.oobChannels - (OOB only) Delivery channels: 'sms', 'voice', or 'auth0'
-   * @param options.phoneNumber - (OOB only) Phone number in E.164 format (e.g., +1234567890)
-   * @param options.email - (Email only) Email address (optional, uses user's email if not provided)
+   * @param options - Enrollment options, which depend on the authenticator being enrolled:
+   *   {@link EnrollOtpOptions} for an authenticator app, {@link EnrollOobOptions} for SMS, voice or push,
+   *   or {@link EnrollEmailOptions} for email. All of them carry the `mfaToken` from the MFA challenge
+   *   response, and each type documents its own fields.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to enrollment response with authenticator details
    * @throws {MfaEnrollmentError} When enrollment fails (e.g., invalid parameters, network error)
    *
@@ -257,6 +257,7 @@ export class MfaClient {
    * @param options - Options for deleting an authenticator
    * @param options.authenticatorId - ID of the authenticator to delete (e.g., 'totp|dev_abc123')
    * @param options.mfaToken - MFA token obtained from an MFA challenge response
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise that resolves when the authenticator is successfully deleted
    * @throws {MfaDeleteAuthenticatorError} When deletion fails (e.g., invalid ID, network error)
    *
@@ -326,6 +327,7 @@ export class MfaClient {
    * @param options.mfaToken - MFA token obtained from an MFA challenge response
    * @param options.challengeType - Type of challenge: 'otp' for TOTP apps, 'oob' for SMS/voice/push
    * @param options.authenticatorId - (Optional) Specific authenticator to challenge
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to challenge response with challenge details
    * @throws {MfaChallengeError} When the challenge fails (e.g., invalid parameters, network error)
    *
@@ -406,8 +408,11 @@ export class MfaClient {
   /**
    * Verifies an MFA challenge by exchanging the MFA token and code for access tokens.
    *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
    * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify
-   * @returns Promise resolving to a TokenResponse containing the issued tokens
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
    * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code, malformed response).
    *   When the user must complete another factor, the error is a chained `mfa_required`:
    *   `isMfaRequiredError(err)` is `true` and `err.cause.mfa_token` is the token for the next step.
@@ -416,6 +421,16 @@ export class MfaClient {
     options: MfaVerifyOptions & { fullResponse: true },
     requestOptions?: RequestOptions
   ): Promise<ApiResponse<TokenResponse>>;
+  /**
+   * Verifies an MFA challenge by exchanging the MFA token and code for access tokens.
+   *
+   * @param options - The MFA token, factor type (otp / oob / recovery-code), and the code to verify
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @returns Promise resolving to a TokenResponse containing the issued tokens
+   * @throws {MfaVerifyError} When verification fails (e.g. invalid token, wrong code, malformed response).
+   *   When the user must complete another factor, the error is a chained `mfa_required`:
+   *   `isMfaRequiredError(err)` is `true` and `err.cause.mfa_token` is the token for the next step.
+   */
   async verify(
     options: MfaVerifyOptions,
     requestOptions?: RequestOptions

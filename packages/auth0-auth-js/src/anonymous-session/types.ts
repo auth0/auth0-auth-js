@@ -53,6 +53,8 @@ export interface AnonymousSessionClientOptions {
  *
  * Stores both the long-lived session token (used to re-mint access tokens)
  * and the current short-lived access token (used to call APIs).
+ *
+ * @category Anonymous Sessions
  */
 export interface AnonymousSession {
   /**
@@ -125,6 +127,8 @@ export interface AnonymousTokens {
  * returns this type. It is exported for forward compatibility: if session tokens
  * move to a readable JWT format in a future release, this interface will describe
  * the claims shape without a breaking change.
+ *
+ * @category Anonymous Sessions
  */
 export interface AnonymousSessionClaims {
   /** Issuer of the token. */
@@ -147,6 +151,8 @@ export interface AnonymousSessionClaims {
  * Options for creating a new anonymous session.
  *
  * Metadata is set once at creation time and cannot be changed afterwards.
+ *
+ * @category Anonymous Sessions
  */
 export interface CreateAnonymousSessionOptions {
   /**
@@ -167,6 +173,8 @@ export interface CreateAnonymousSessionOptions {
 
 /**
  * Options for silently obtaining a valid anonymous access token.
+ *
+ * @category Anonymous Sessions
  */
 export interface GetAnonymousAccessTokenOptions {
   /**
