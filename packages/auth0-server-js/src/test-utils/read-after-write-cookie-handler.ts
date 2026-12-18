@@ -39,7 +39,11 @@ export const newRequest = (cookies: Record<string, string> = {}): RequestContext
   reply: { ops: [] },
 });
 
-/** The cookies the browser holds after the response: what it sent, then the Set-Cookie and clear calls in order. */
+/**
+ * The cookies the browser holds after the response: what it sent, then the Set-Cookie and clear calls in order.
+ * It matches cookies by name only. A real browser also needs the same Path and Domain to clear a cookie, so this is
+ * not a full cookie jar.
+ */
 export const browserJarAfter = (sent: Record<string, string>, context: RequestContext): Record<string, string> => {
   const jar = { ...sent };
   for (const op of context.reply.ops) {

@@ -3,6 +3,11 @@ import { CookieTransactionStore } from './cookie-transaction-store.js';
 import { decrypt, encrypt } from './../test-utils/encryption.js';
 import { CookieHandler, CookieSerializeOptions } from './cookie-handler.js';
 import type { TransactionData } from '../types.js';
+import {
+  ReadAfterWriteCookieHandler,
+  browserJarAfter,
+  newRequest,
+} from '../test-utils/read-after-write-cookie-handler.js';
 
 export interface StoreOptions {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -276,5 +281,29 @@ describe('set - caps the state-scoped transaction cookies', () => {
     await store.set(newName, { state: newName.slice(7) }, false, storeOptions);
 
     expect(storeOptions.reply.clearCookie.mock.calls[0]![0]).toBe(siblings[0]);
+  });
+
+  test('counts a cookie written earlier in the same request, and does not delete a sibling twice', async () => {
+    const { cookies: sent } = await setup(10);
+    const store = new CookieTransactionStore({ secret }, new ReadAfterWriteCookieHandler());
+    const request = newRequest(sent);
+    const first = `__a0_tx${crypto.randomUUID()}`;
+    const second = `__a0_tx${crypto.randomUUID()}`;
+
+    await store.set(first, { codeVerifier: 'v'.repeat(43), state: first.slice(7) }, false, request);
+    await store.set(second, { codeVerifier: 'v'.repeat(43), state: second.slice(7) }, false, request);
+
+    // The second save sees the first one and the deletes the first save made, so nothing is deleted twice.
+    const cleared = request.reply.ops.filter((op) => op.op === 'clear').map((op) => op.name);
+    expect(cleared.length).toBeGreaterThan(0);
+    expect(new Set(cleared).size).toBe(cleared.length);
+
+    const jar = browserJarAfter(sent, request);
+    expect(Object.keys(jar)).toEqual(expect.arrayContaining([first, second]));
+    const siblings = Object.keys(jar).filter((name) => /^__a0_tx[0-9a-f-]{36}$/.test(name));
+    expect(siblings.reduce((sum, name) => sum + bytes(name, jar[name]!), 0)).toBeLessThan(MAX_BYTES);
+
+    // A read in the same request sees the write.
+    expect(await store.get(second, request)).toStrictEqual(expect.objectContaining({ state: second.slice(7) }));
   });
 });

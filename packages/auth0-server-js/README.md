@@ -71,6 +71,8 @@ The SDK methods accept an optional `storeOptions` object that can be used to pas
 
 > [!NOTE]
 > Calls later in the same request, such as a second `getAccessToken()` or a logout, read the session that earlier calls saved. The stores also read cookies right after writing them, for example to remove leftover chunks. A cookie handler therefore must let a read see the writes made earlier in the same request: after `setCookie`, `getCookie` and `getCookies` must return the new value, and after `deleteCookie` they must not return the cookie. A handler that only returns the cookies the browser sent works on stale data: a refresh token that was already exchanged is sent again, or leftover chunks make the session unreadable. The samples below keep `request.cookies` in step with every write.
+>
+> If the request of your runtime cannot be changed (for example a Fetch `Request` on Workers, Deno or Bun), keep a map for each request that records the writes and the deletes, and let `getCookie` and `getCookies` return the cookies the browser sent with this map applied. Calls that run in parallel in one request (for example with `Promise.all`) are not covered, so make them one after the other.
 
 For Web Applications, this may come down to a Stateless or Statefull session storage system.
 
@@ -78,7 +80,7 @@ For Web Applications, this may come down to a Stateless or Statefull session sto
 
 In a stateless storage solution, the entire session data is stored in the cookie. This is the simplest form of storage, but it has some limitations, such as the maximum size of a cookie.
 
-The implementation may vary depending on the framework of choice, here is an example using Fastify:
+The implementation may vary depending on the framework of choice, here is an example using Fastify (it needs `@fastify/cookie` registered with its default hook, which fills `request.cookies`):
 
 
 ```ts

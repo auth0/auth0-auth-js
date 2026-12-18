@@ -3,7 +3,11 @@ import { StatelessStateStore } from './stateless-state-store.js';
 import { decrypt, encrypt } from './../test-utils/encryption.js';
 import { CookieHandler, CookieSerializeOptions } from './cookie-handler.js';
 import type { StateData } from '../types.js';
-import { ReadAfterWriteCookieHandler, browserJarAfter, newRequest } from '../test-utils/read-after-write-cookie-handler.js';
+import {
+  ReadAfterWriteCookieHandler,
+  browserJarAfter,
+  newRequest,
+} from '../test-utils/read-after-write-cookie-handler.js';
 
 export interface StoreOptions {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -537,8 +541,9 @@ test('set - leaves a session the next request can read when a second save in the
   const sent = browserJarAfter({}, first);
 
   const request = newRequest(sent);
+  const { cookies } = request.request;
   await store.set('<identifier>', sessionOfSize(1000, '<refresh_token_1>'), false, request); // a few chunks
-  expect(Object.keys(request.request.cookies).length).toBeGreaterThan(2);
+  expect(Object.keys(cookies).length).toBeGreaterThan(2);
   await store.set('<identifier>', sessionOfSize(1, '<refresh_token_2>'), false, request); // one chunk
 
   const jar = browserJarAfter(sent, request);
