@@ -635,6 +635,26 @@ If the exchange is successful, the method will return a `ConnectionTokenSet` obj
 
 For additional details, please refer to the [Token Vault documentation](https://auth0.com/docs/secure/tokens/token-vault).
 
+## Verify tokens signed with other algorithms
+
+By default `verifyAccessToken` only accepts access tokens signed with `RS256`. Use the `algorithms` option to accept other asymmetric algorithms. Symmetric (`HS*`) algorithms are rejected.
+
+```ts
+import { ApiClient } from '@auth0/auth0-api-js';
+
+const apiClient = new ApiClient({
+  domain: '<AUTH0_DOMAIN>',
+  audience: '<AUTH0_AUDIENCE>',
+  algorithms: ['RS256', 'ML-DSA-65'],
+});
+
+const payload = await apiClient.verifyAccessToken({ accessToken });
+```
+
+`ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)) are verified through `jose` 6.1 or later, which this SDK requires, on a runtime that supports ML-DSA (Node.js 24.7 or later). On other runtimes, verifying a token signed with one of them fails.
+
+The same algorithm names can be advertised in the protected resource metadata with `SigningAlgorithm.ML_DSA_44`, `SigningAlgorithm.ML_DSA_65` and `SigningAlgorithm.ML_DSA_87`.
+
 ## Multiple Custom Domains (MCD)
 
 Multiple Custom Domains (MCD) support enables a single API application to accept access tokens issued by multiple domains associated with the same Auth0 tenant, including the canonical domain and its custom domains.

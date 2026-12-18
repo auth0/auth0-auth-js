@@ -70,6 +70,8 @@ const decodedAndVerifiedToken = await apiClient.verifyAccessToken({
 });
 ```
 
+By default only access tokens signed with `RS256` are accepted. Use the `algorithms` option to accept other asymmetric algorithms, including ML-DSA (`ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87`, [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)), which needs a runtime that supports it (Node.js 24.7 or later). `SigningAlgorithm` has the matching names for the protected resource metadata. See [Verify tokens signed with other algorithms](./EXAMPLES.md#verify-tokens-signed-with-other-algorithms).
+
 When a downstream API receives a token issued through OBO, the verified claims may include an `act` claim. In this scenario, the downstream API verifies the token, confirms that the current actor is the expected `MCP` server, and records the full delegation chain for audit logging:
 
 ```ts
