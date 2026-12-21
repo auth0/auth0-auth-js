@@ -27,6 +27,7 @@ import {
   MissingRequiredArgumentError,
   OrganizationNotAllowedError,
   VerifyAccessTokenError,
+  AuthServerUnavailableError,
 } from './errors.js';
 import {
   isIndexedTokenStore,
@@ -45,6 +46,29 @@ import { EXPIRY_BUFFER_SECONDS } from './expiry-buffer.js';
 import { ALLOWED_DPOP_ALGORITHMS, buildChallenges, verifyDpopProof } from './dpop-api.js';
 import { LruCache } from './lru-cache.js';
 import { createTelemetryFetch, resolveTelemetryConfig } from './telemetry.js';
+
+/** HTTP statuses that mean the authorization server is down or overloaded, not that the request was wrong. */
+function isOutageStatus(status: number): boolean {
+  return status >= 500 || status === 429;
+}
+
+/**
+ * Reads the response body inside the transport-error boundary. A body that fails or times out after
+ * the headers arrived is an outage; a body that arrived in full but is malformed is not.
+ */
+async function bufferResponse(response: Response, message: string): Promise<Response> {
+  let body: ArrayBuffer;
+  try {
+    body = await response.arrayBuffer();
+  } catch {
+    throw new AuthServerUnavailableError(message);
+  }
+  return new Response(body.byteLength > 0 ? body : null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
 
 const OBO_ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token';
 
@@ -296,7 +320,22 @@ export class ApiClient {
     const serverMetadata = await this.#serverMetadataByDomain.getOrSet(domain, async () => {
       const issuer = new URL(domain);
       const response = await oauth.discoveryRequest(issuer, {
-        [oauth.customFetch]: this.#fetch,
+        [oauth.customFetch]: async (url, init) => {
+          let res: Response;
+          try {
+            res = await this.#fetch(url, init);
+          } catch {
+            throw new AuthServerUnavailableError(
+              'Failed to fetch OIDC discovery metadata'
+            );
+          }
+          if (isOutageStatus(res.status)) {
+            throw new AuthServerUnavailableError(
+              `Failed to fetch OIDC discovery metadata (HTTP ${res.status})`
+            );
+          }
+          return bufferResponse(res, 'Failed to fetch OIDC discovery metadata');
+        },
       });
       return oauth.processDiscoveryResponse(issuer, response);
     });
@@ -319,6 +358,9 @@ export class ApiClient {
    * @param options Options containing the access token and optional required claims.
    * @see README.md and EXAMPLES.md for usage in allowed/required/disabled modes.
    * @returns Promise resolving to the verified token payload containing all JWT claims.
+   * @throws {AuthServerUnavailableError} When the discovery document or JWKS cannot be reached
+   *                                   (network error, `5xx`, `429`, or a JWKS request timeout). Check for it
+   *                                   before `VerifyAccessTokenError`, which it extends.
    * @throws {VerifyAccessTokenError} When verification fails due to invalid signature,
    *                                   expired token, mismatched audience, or missing required claims.
    * @category Token Verification
@@ -671,6 +713,20 @@ export class ApiClient {
       );
     }
 
+    let jwksProtocol: string | undefined;
+    try {
+      jwksProtocol = new URL(serverMetadata.jwks_uri).protocol;
+    } catch {
+      jwksProtocol = undefined;
+    }
+    if (jwksProtocol !== 'https:' && jwksProtocol !== 'http:') {
+      throw this.#addChallenges(
+        new VerifyAccessTokenError('invalid "jwks_uri" in discovery metadata'),
+        mode,
+        scheme
+      );
+    }
+
     return { issuer: serverMetadata.issuer, jwksUri: serverMetadata.jwks_uri };
   }
 
@@ -691,18 +747,19 @@ export class ApiClient {
   #createJwksFetch() {
     const baseFetch = this.#fetch;
     return async (input: RequestInfo | URL, init?: RequestInit) => {
+      let response: Response;
       try {
-        const response = await baseFetch(input, init);
-        if (!response.ok) {
-          throw new Error('JWKS request failed');
-        }
-        return response;
-      } catch (error) {
-        if (error instanceof Error && error.message.startsWith('JWKS request failed')) {
-          throw error;
-        }
+        response = await baseFetch(input, init);
+      } catch {
+        throw new AuthServerUnavailableError('JWKS request failed');
+      }
+      if (isOutageStatus(response.status)) {
+        throw new AuthServerUnavailableError('JWKS request failed');
+      }
+      if (!response.ok) {
         throw new Error('JWKS request failed');
       }
+      return bufferResponse(response, 'JWKS request failed');
     };
   }
 
@@ -997,6 +1054,8 @@ export class ApiClient {
    * neither a client secret nor a client assertion signing key. This is checked first,
    * before any verification or cache access, even when a client id is set.
    * @throws {TokenExchangeError} When the exchange fails
+   * @throws {AuthServerUnavailableError} When a store is supplied, `context.verified` is not given, and the
+   *   authorization server cannot be reached while verifying the subject token.
    * @throws {VerifyAccessTokenError} When a store is supplied and the subject token does not verify
    * @throws {MissingOrganizationError} When a store is supplied, `organizationPolicy` is
    * `'required'` and the subject token carries no organization
