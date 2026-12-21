@@ -1,3 +1,6 @@
+// Parallel of the telemetry helpers in the auth0-auth-js package
+// (https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/telemetry.ts).
+// Keep the header shape in step with that file; src/telemetry.parity.spec.ts compares the two.
 import { InvalidConfigurationError } from './errors.js';
 
 /**
@@ -19,14 +22,15 @@ export interface TelemetryData {
  * Controls the `Auth0-Client` telemetry header sent with every request this SDK
  * makes to Auth0 (token endpoint, OIDC discovery and JWKS).
  *
- * - Omit it to send the SDK's own name and version.
- * - Pass `{ name, version }` to report a wrapper's identity. The SDK version is
- *   then added under `env`.
+ * - Omit it, or pass `{}` or `{ enabled: true }`, to send the SDK's own name and version.
+ * - Pass `{ name, version }` to report a wrapper's identity. Both are required together.
  * - Pass `{ enabled: false }` to send no telemetry header.
  *
  * @category Configuration
  */
-export type TelemetryConfig = { enabled: false } | ({ enabled?: true } & TelemetryData);
+export type TelemetryConfig =
+  | { enabled: false }
+  | ({ enabled?: true } & (TelemetryData | { name?: undefined; version?: undefined }));
 
 /**
  * The decoded value of the `Auth0-Client` header.
@@ -34,7 +38,6 @@ export type TelemetryConfig = { enabled: false } | ({ enabled?: true } & Telemet
 export interface TelemetryPayload {
   name: string;
   version: string;
-  env?: Record<string, string>;
 }
 
 /**
@@ -51,18 +54,15 @@ declare const __AUTH0_API_JS_PACKAGE_NAME__: string;
 declare const __AUTH0_API_JS_PACKAGE_VERSION__: string;
 
 /**
- * The name of this package, as read from its package.json at build time.
+ * The name and version of this package, as read from its package.json at build
+ * time. Read on demand, not at module load, so importing the source without the
+ * build-time `define` does not throw.
  *
  * @internal
  */
-export const PACKAGE_NAME: string = __AUTH0_API_JS_PACKAGE_NAME__;
-
-/**
- * The version of this package, as read from its package.json at build time.
- *
- * @internal
- */
-export const PACKAGE_VERSION: string = __AUTH0_API_JS_PACKAGE_VERSION__;
+export function getPackageIdentity(): { name: string; version: string } {
+  return { name: __AUTH0_API_JS_PACKAGE_NAME__, version: __AUTH0_API_JS_PACKAGE_VERSION__ };
+}
 
 const INVALID = 'Invalid telemetry configuration';
 
@@ -101,7 +101,7 @@ export function resolveTelemetryConfig(config?: unknown): ResolvedTelemetry {
   let payload: TelemetryPayload;
 
   if (config === undefined) {
-    payload = { name: PACKAGE_NAME, version: PACKAGE_VERSION };
+    payload = getPackageIdentity();
   } else {
     if (typeof config !== 'object' || config === null || Array.isArray(config)) {
       throw new InvalidConfigurationError(`${INVALID}: "telemetry" must be an object`);
@@ -114,11 +114,15 @@ export function resolveTelemetryConfig(config?: unknown): ResolvedTelemetry {
     if (enabled === false) {
       return Object.freeze({ enabled: false });
     }
-    payload = {
-      name: requireIdentityField(record, 'name'),
-      version: requireIdentityField(record, 'version'),
-      env: { [PACKAGE_NAME]: PACKAGE_VERSION },
-    };
+    if (record.name === undefined && record.version === undefined) {
+      payload = getPackageIdentity();
+    } else {
+      // Given only one of the two, throw rather than pair it with this package's other value.
+      payload = {
+        name: requireIdentityField(record, 'name'),
+        version: requireIdentityField(record, 'version'),
+      };
+    }
   }
 
   return Object.freeze({

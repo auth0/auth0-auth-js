@@ -11,13 +11,13 @@ test('telemetry option types', () => {
 
   // @ts-expect-error enabled: false takes no identity
   const disabledWithName: ApiClientOptions['telemetry'] = { enabled: false, name: 'a' };
-  // @ts-expect-error enabled: true needs a name and a version
   const enabledAlone: ApiClientOptions['telemetry'] = { enabled: true };
+  const empty: ApiClientOptions['telemetry'] = {};
   // @ts-expect-error a version is required with a name
   const nameOnly: ApiClientOptions['telemetry'] = { name: 'a' };
 
   expectTypeOf<ApiClientOptions['telemetry']>().toEqualTypeOf<TelemetryConfig | undefined>();
   expectTypeOf<TelemetryData>().toEqualTypeOf<{ name: string; version: string }>();
 
-  expect([defaults, disabled, wrapper, explicit, disabledWithName, enabledAlone, nameOnly]).toHaveLength(7);
+  expect([defaults, disabled, wrapper, explicit, disabledWithName, enabledAlone, empty, nameOnly]).toHaveLength(8);
 });

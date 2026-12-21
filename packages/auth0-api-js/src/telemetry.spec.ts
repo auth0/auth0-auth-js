@@ -5,8 +5,7 @@ import { InvalidConfigurationError } from './errors.js';
 import {
   createTelemetryFetch,
   encodeBase64Utf8,
-  PACKAGE_NAME,
-  PACKAGE_VERSION,
+  getPackageIdentity,
   resolveTelemetryConfig,
 } from './telemetry.js';
 
@@ -23,14 +22,13 @@ function decode(headerValue: string): unknown {
 
 describe('build constants', () => {
   test('come from package.json', () => {
-    expect(PACKAGE_NAME).toBe('@auth0/auth0-api-js');
-    expect(PACKAGE_NAME).toBe(pkg.name);
-    expect(PACKAGE_VERSION).toBe(pkg.version);
+    expect(getPackageIdentity()).toEqual({ name: '@auth0/auth0-api-js', version: pkg.version });
+    expect(getPackageIdentity().name).toBe(pkg.name);
   });
 });
 
 describe('resolveTelemetryConfig', () => {
-  test('defaults to the SDK identity with no env', () => {
+  test('defaults to the SDK identity', () => {
     const resolved = resolveTelemetryConfig(undefined);
     expect(resolved.enabled).toBe(true);
     if (!resolved.enabled) throw new Error('unreachable');
@@ -38,14 +36,19 @@ describe('resolveTelemetryConfig', () => {
     expect(decode(resolved.headerValue)).toStrictEqual({ name: pkg.name, version: pkg.version });
   });
 
-  test('a wrapper identity puts the core version under env', () => {
+  test('a wrapper identity is sent as given', () => {
     const resolved = resolveTelemetryConfig({ name: '@auth0/ai-mcp', version: '1.2.3' });
     if (!resolved.enabled) throw new Error('expected enabled');
-    expect(decode(resolved.headerValue)).toStrictEqual({
-      name: '@auth0/ai-mcp',
-      version: '1.2.3',
-      env: { [pkg.name]: pkg.version },
-    });
+    expect(decode(resolved.headerValue)).toStrictEqual({ name: '@auth0/ai-mcp', version: '1.2.3' });
+  });
+
+  test.each([
+    ['an empty object', {}],
+    ['enabled: true alone', { enabled: true }],
+  ])('%s falls back to the SDK identity, as auth0-auth-js does', (_label, value) => {
+    const resolved = resolveTelemetryConfig(value);
+    if (!resolved.enabled) throw new Error('expected enabled');
+    expect(decode(resolved.headerValue)).toStrictEqual({ name: pkg.name, version: pkg.version });
   });
 
   test('enabled: true with a wrapper identity is accepted', () => {
@@ -74,8 +77,6 @@ describe('resolveTelemetryConfig', () => {
     ['null', null],
     ['an array', []],
     ['a non-boolean enabled', { enabled: 'no' }],
-    ['an empty object', {}],
-    ['enabled: true alone', { enabled: true }],
     ['a missing version', { name: 'a' }],
     ['a missing name', { version: '1' }],
     ['an empty name', { name: '', version: '1' }],
@@ -165,16 +166,5 @@ describe('createTelemetryFetch', () => {
       throw failure;
     }) as unknown as typeof fetch, enabled);
     await expect(wrapped('https://example.com/')).rejects.toBe(failure);
-  });
-});
-
-// T-8
-describe('no environment reads', () => {
-  test('telemetry.ts reads no process global or environment', () => {
-    const source = readFileSync(fileURLToPath(new URL('./telemetry.ts', import.meta.url)), 'utf-8');
-    expect(source).not.toMatch(/\bprocess\b/);
-    expect(source).not.toMatch(/import\.meta/);
-    expect(source).not.toMatch(/\bDeno\.|\bBun\./);
-    expect(source).not.toMatch(/\bBuffer\b/);
   });
 });

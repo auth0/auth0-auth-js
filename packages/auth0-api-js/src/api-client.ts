@@ -246,9 +246,9 @@ export class ApiClient {
         clientAssertionSigningAlg: options.clientAssertionSigningAlg,
         // The AuthClient's own telemetry is always off: when enabled, the header comes
         // from `#fetch`, so token requests carry the same value as discovery and JWKS
-        // (with the core version under `env`) instead of the auth0-auth-js identity.
-        // When disabled, the caller's fetch is passed through untouched.
-        customFetch: telemetry.enabled ? this.#fetch : options.customFetch,
+        // instead of the auth0-auth-js identity. `#fetch` looks up `options.customFetch`
+        // at call time in both modes.
+        customFetch: this.#fetch,
         telemetry: { enabled: false },
       });
     }

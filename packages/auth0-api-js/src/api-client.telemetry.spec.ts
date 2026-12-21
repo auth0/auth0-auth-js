@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { setupServer } from 'msw/node';
 import { http, HttpResponse } from 'msw';
+import { AuthClient } from '@auth0/auth0-auth-js';
 import { ApiClient } from './api-client.js';
 import { InvalidConfigurationError } from './errors.js';
 import type { ApiClientOptions } from './types.js';
@@ -81,7 +82,7 @@ function expectAllPathsSeen() {
 
 describe('Auth0-Client header', () => {
   // T-1
-  test('default: token, discovery and JWKS requests carry the SDK identity, with no env', async () => {
+  test('default: token, discovery and JWKS requests carry the SDK identity, ', async () => {
     await exerciseAllPaths(newClient());
     expectAllPathsSeen();
     for (const c of captured) {
@@ -93,14 +94,13 @@ describe('Auth0-Client header', () => {
   });
 
   // T-2
-  test('wrapper identity: all paths carry the wrapper name and version, with the core under env', async () => {
+  test('wrapper identity: all paths carry the wrapper name and version', async () => {
     await exerciseAllPaths(newClient({ telemetry: { name: '@auth0/ai-mcp', version: '1.2.3' } }));
     expectAllPathsSeen();
     for (const c of captured) {
       expect(decode(c.headers.get('auth0-client')), `${c.path} header`).toStrictEqual({
         name: '@auth0/ai-mcp',
         version: '1.2.3',
-        env: { '@auth0/auth0-api-js': pkg.version },
       });
     }
   });
@@ -203,13 +203,122 @@ describe('Auth0-Client header', () => {
   });
 });
 
+describe('additional coverage', () => {
+  const expected = { name: '@auth0/auth0-api-js', version: pkg.version };
+
+  test('an empty telemetry object and enabled: true send the SDK identity', async () => {
+    for (const telemetry of [{}, { enabled: true as const }]) {
+      captured = [];
+      await exerciseAllPaths(newClient({ telemetry }));
+      expectAllPathsSeen();
+      for (const c of captured) expect(decode(c.headers.get('auth0-client'))).toStrictEqual(expected);
+    }
+  });
+
+  test('domains array: discovery and JWKS carry the header', async () => {
+    const client = new ApiClient({ domains: [domain], audience });
+    await client.verifyAccessToken({ accessToken: await generateToken(domain, 'user_123', audience) });
+    expect(headersByPath('discovery').length).toBeGreaterThan(0);
+    expect(headersByPath('jwks').length).toBeGreaterThan(0);
+    for (const c of captured) expect(decode(c.headers.get('auth0-client'))).toStrictEqual(expected);
+  });
+
+  test('domains resolver: discovery and JWKS carry the header', async () => {
+    const client = new ApiClient({ domains: async () => [domain], audience });
+    await client.verifyAccessToken({ accessToken: await generateToken(domain, 'user_123', audience) });
+    expect(headersByPath('discovery').length).toBeGreaterThan(0);
+    expect(headersByPath('jwks').length).toBeGreaterThan(0);
+    for (const c of captured) expect(decode(c.headers.get('auth0-client'))).toStrictEqual(expected);
+  });
+
+  test('getTokenByExchangeProfile: the token request carries the header', async () => {
+    await newClient().getTokenByExchangeProfile('subject-token', {
+      subjectTokenType: 'urn:my-company:mcp-token',
+      audience: 'https://api.backend.com',
+    });
+    expect(headersByPath('token').length).toBe(1);
+    expect(decode(headersByPath('token')[0])).toStrictEqual(expected);
+  });
+
+  test('getTokenOnBehalfOf: the token request carries the header', async () => {
+    const client = newClient();
+    await client.getTokenOnBehalfOf(await generateToken(domain, 'user_123', audience), {
+      audience: 'https://api.downstream.com',
+    });
+    expect(headersByPath('token').length).toBe(1);
+    expect(decode(headersByPath('token')[0])).toStrictEqual(expected);
+  });
+
+  test('disabled: a customFetch set on the options object after construction is picked up', async () => {
+    const options: ApiClientOptions = { domain, audience, clientId: 'c', clientSecret: 's', telemetry: { enabled: false } };
+    const client = new ApiClient(options);
+    const customFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
+    options.customFetch = customFetch as typeof fetch;
+    await exerciseAllPaths(client);
+    const tokenCalls = customFetch.mock.calls.filter(([input]) => input.toString() === tokenUrl);
+    expect(tokenCalls.length).toBe(1);
+    expect(captured.some((c) => c.headers.has('auth0-client'))).toBe(false);
+  });
+
+  test('a customFetch that sets its own Auth0-Client value replaces the SDK value on every path', async () => {
+    const customFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      headers.set('Auth0-Client', 'caller-value');
+      return fetch(input, { ...init, headers });
+    });
+    await exerciseAllPaths(newClient({ customFetch: customFetch as typeof fetch }));
+    expectAllPathsSeen();
+    for (const c of captured) expect(c.headers.get('auth0-client'), c.path).toBe('caller-value');
+  });
+
+  test('a customFetch that appends to Auth0-Client sends the combined value', async () => {
+    const customFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      headers.append('Auth0-Client', 'extra');
+      return fetch(input, { ...init, headers });
+    });
+    await exerciseAllPaths(newClient({ customFetch: customFetch as typeof fetch }));
+    for (const c of captured) {
+      const value = c.headers.get('auth0-client')!;
+      expect(value.endsWith(', extra'), c.path).toBe(true);
+    }
+  });
+
+  test('customFetch receives a Headers instance on discovery, JWKS and token requests', async () => {
+    const received = new Map<string, unknown>();
+    const customFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      received.set(input.toString(), init?.headers);
+      return fetch(input, init);
+    });
+    await exerciseAllPaths(newClient({ customFetch: customFetch as typeof fetch }));
+    for (const url of [discoveryUrl, jwksUrl, tokenUrl]) {
+      expect(received.get(url), url).toBeInstanceOf(Headers);
+    }
+  });
+
+  test('parity: the header equals the one an AuthClient from auth0-auth-js sends', async () => {
+    const identity = { name: 'parity-wrapper', version: '9.9.9' };
+    await newClient({ telemetry: identity }).getClientCredentialsToken({});
+    const authClient = new AuthClient({
+      domain,
+      clientId: 'my-client-id',
+      clientSecret: 'my-client-secret',
+      telemetry: identity,
+    });
+    await authClient.getTokenByClientCredentials({ audience });
+    const tokens = headersByPath('token');
+    expect(tokens).toHaveLength(2);
+    expect(decode(tokens[0])).toStrictEqual(decode(tokens[1]));
+    expect(tokens[0]).toBe(tokens[1]);
+  });
+});
+
 // T-6
 describe('telemetry option validation', () => {
   test.each([
     ['a string', 'x'],
     ['null', null],
     ['a non-boolean enabled', { enabled: 'no' }],
-    ['an empty object', {}],
     ['a missing version', { name: 'a' }],
     ['a missing name', { version: '1' }],
     ['an empty name', { name: '', version: '1' }],

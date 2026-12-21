@@ -42,9 +42,9 @@ test('ApiClient sends Auth0-Client on discovery and JWKS without a process globa
 
   expect(claims.sub).toBe('user_123');
   for (const url of [discoveryUrl, jwksUrl]) {
-    const decoded = decode(seen[url] ?? null) as { name: string; version: string; env: Record<string, string> };
+    const decoded = decode(seen[url] ?? null) as { name: string; version: string };
     expect(decoded.name).toBe('é-wrapper');
     expect(decoded.version).toBe('1.0.0');
-    expect(Object.keys(decoded.env)).toEqual(['@auth0/auth0-api-js']);
+    expect(Object.keys(decoded)).toEqual(['name', 'version']);
   }
 });

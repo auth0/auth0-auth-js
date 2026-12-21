@@ -73,9 +73,9 @@ type ApiClientCommonOptions = {
    * Controls the `Auth0-Client` telemetry header sent on token endpoint, OIDC
    * discovery and JWKS requests. The header carries package names and versions only.
    *
-   * - Omitted: sends `{ name: '@auth0/auth0-api-js', version }`.
-   * - `{ name, version }`: a package built on this SDK reports its own identity; the
-   *   SDK adds its version under `env`.
+   * - Omitted, `{}` or `{ enabled: true }`: sends `{ name: '@auth0/auth0-api-js', version }`.
+   * - `{ name, version }`: a package built on this SDK reports its own identity. Both
+   *   are required together.
    * - `{ enabled: false }`: sends no telemetry header.
    *
    * An invalid value throws `InvalidConfigurationError` from the constructor.
