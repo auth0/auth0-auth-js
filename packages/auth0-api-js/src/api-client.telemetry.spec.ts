@@ -255,8 +255,10 @@ describe('additional coverage', () => {
     const customFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
     options.customFetch = customFetch as typeof fetch;
     await exerciseAllPaths(client);
-    const tokenCalls = customFetch.mock.calls.filter(([input]) => input.toString() === tokenUrl);
-    expect(tokenCalls.length).toBe(1);
+    const calledUrls = customFetch.mock.calls.map(([input]) => input.toString());
+    for (const url of [discoveryUrl, jwksUrl, tokenUrl]) {
+      expect(calledUrls.filter((u) => u === url).length, url).toBeGreaterThan(0);
+    }
     expect(captured.some((c) => c.headers.has('auth0-client'))).toBe(false);
   });
 

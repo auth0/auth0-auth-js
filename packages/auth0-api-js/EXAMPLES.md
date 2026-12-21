@@ -807,7 +807,7 @@ The header is added before the request reaches a `customFetch`, so a `customFetc
 
 The token endpoint request reports `@auth0/auth0-api-js` as the SDK name, where earlier versions reported `@auth0/auth0-auth-js` there. Usage charted by SDK name shifts accordingly.
 
-A `customFetch` always receives its headers as a `Headers` instance in `init.headers`, on discovery, JWKS and token requests. Read it with `new Headers(init.headers)` rather than spreading it, because spreading a `Headers` instance yields an empty object.
+With telemetry enabled, a `customFetch` receives its headers as a `Headers` instance in `init.headers`, on discovery, JWKS and token requests. With telemetry disabled, headers are forwarded as the upstream library supplied them and may be a plain object. In both modes, read them with `new Headers(init?.headers)` rather than spreading or calling `.get()` directly, because spreading a `Headers` instance yields an empty object.
 
 `name` and `version`, when given, must be non-empty strings, and giving one without the other throws. `{}` and `{ enabled: true }` send this package's own identity. Any other value, or an `enabled` that is not a boolean, throws `InvalidConfigurationError` from the constructor. Names outside ASCII are sent as UTF-8.
 
