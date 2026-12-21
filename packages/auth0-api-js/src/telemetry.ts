@@ -1,6 +1,6 @@
 // Parallel of the telemetry helpers in the auth0-auth-js package
 // (https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-auth-js/src/telemetry.ts).
-// Keep the header shape in step with that file; src/telemetry.parity.spec.ts compares the two.
+// Keep the header shape in step with that file; src/api-client.telemetry.spec.ts compares the two.
 import { InvalidConfigurationError } from './errors.js';
 
 /**
