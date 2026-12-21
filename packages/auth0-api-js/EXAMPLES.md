@@ -1,6 +1,7 @@
 # Examples
 
 - [Get a token on behalf of a user](#get-a-token-on-behalf-of-a-user)
+  - [Send a DPoP proof on the exchange](#send-a-dpop-proof-on-the-exchange)
   - [Caching OBO tokens with a TokenStore](#caching-obo-tokens-with-a-tokenstore)
     - [Verification and DPoP](#verification-and-dpop)
     - [Scope matching](#scope-matching)
@@ -116,9 +117,47 @@ auditLogger.info('delegated_request', {
 Only the outermost `act.sub` should be used for authorization decisions. Use `delegationChain` for logging, audit, or attribution.
 
 `getTokenOnBehalfOf()` forwards the incoming access token as the
-[RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693#section-2.1) `subject_token` and applies no
-DPoP-specific handling of its own during the exchange. When you pass a token store (see below), the SDK also verifies
-the subject token before the exchange, and that changes what it can accept.
+[RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693#section-2.1) `subject_token` and sends a bearer request
+unless you pass `dpopKeyPair` (see [Send a DPoP proof on the exchange](#send-a-dpop-proof-on-the-exchange)). When you pass a token store (see below), the SDK also verifies
+the subject token before the exchange, with or without `dpopKeyPair`, and that changes what it can accept.
+
+### Send a DPoP proof on the exchange
+
+Pass `dpopKeyPair` to send a DPoP proof (RFC 9449) to the token endpoint. The SDK retries once when the server
+answers `use_dpop_nonce`. The option is available on `getTokenOnBehalfOf`, `getTokenByExchangeProfile` and
+`getAccessTokenForConnection`, and needs `@auth0/auth0-auth-js` 1.19.0 or later.
+
+```typescript
+const dpopKeyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+
+const result = await apiClient.getTokenOnBehalfOf(incomingAccessToken, {
+  audience: 'https://api.backend.com',
+  dpopKeyPair,
+});
+// result.tokenType === 'dpop'
+```
+
+For `getTokenOnBehalfOf` and `getTokenByExchangeProfile`:
+
+- The issued token is bound to the key only when the target API has `proof_of_possession.mechanism` set to `dpop`.
+  For any other API Auth0 issues a Bearer token and ignores the proof.
+- The key does not have to be the subject token's key. A DPoP-bound subject token with a different key is accepted,
+  and the result is bound to the new key.
+- If the response `token_type` is not `DPoP`, the call throws a `DpopTokenNotBoundError` (a `TokenExchangeError`
+  with code `dpop_token_not_bound`) that reports the received `token_type`. Auth0 already issued that token, so the
+  failed check still costs a token request, and the token is discarded.
+- The key must be an ECDSA P-256 (ES256) signing key. Any other key throws `InvalidConfigurationError` before a request.
+- A call with `dpopKeyPair` does not read or write the token cache, because a cached token is bound to one key. If you
+  pass a `store`, the subject token is still verified.
+
+Keep and reuse the same key pair for every request that uses the token, because the downstream API checks the
+proof you send against the key the token is bound to. The SDK sends no proof to the downstream API.
+
+`getAccessTokenForConnection` (Token Vault) behaves differently. The returned provider token is never DPoP-bound
+(`token_type` is `Bearer`), so the SDK does not check it. Pass `dpopKeyPair` only when `accessToken` is a DPoP-bound
+access token, and use that token's own key. A Bearer subject token together with a proof is rejected by Auth0 with
+`invalid_request`, which surfaces as a `TokenForConnectionError`. With a refresh-token subject the proof is ignored
+unless the refresh token is bound.
 
 ### Caching OBO tokens with a TokenStore
 

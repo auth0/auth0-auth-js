@@ -192,6 +192,22 @@ export interface AccessTokenForConnectionOptions {
    * An optional login hint to pass to the connection.
    */
   loginHint?: string;
+
+  /**
+   * Key pair for sending a DPoP proof (RFC 9449) on the token request. Use it when `accessToken`
+   * is a DPoP-bound access token: it must be that token's own key, because Auth0 checks the proof
+   * against the subject token's binding. A Bearer subject token together with a proof is rejected
+   * by Auth0 with `invalid_request`, which surfaces as a `TokenForConnectionError`. With a
+   * refresh-token subject the proof is ignored unless the refresh token is bound.
+   *
+   * The returned provider token is never DPoP-bound (`token_type` is `Bearer`), so it is not
+   * checked and not bound to this key. A DPoP nonce challenge (`use_dpop_nonce`) is retried once.
+   *
+   * Must be an ECDSA P-256 (ES256) key pair with a signing private key, for example from
+   * `crypto.subtle.generateKey` with `{ name: 'ECDSA', namedCurve: 'P-256' }`. Any other key
+   * throws `InvalidConfigurationError` before a request is sent.
+   */
+  dpopKeyPair?: CryptoKeyPair;
 }
 
 /** @category Token Exchange */
@@ -290,6 +306,25 @@ export interface ExchangeProfileOptions {
    * @example "my-organization"
    */
   organization?: string;
+
+  /**
+   * Key pair for sending a DPoP proof (RFC 9449) on the token request. Auth0 binds the issued
+   * token to this key only when the target API has `proof_of_possession.mechanism` set to `dpop`.
+   * Otherwise it issues a Bearer token and ignores the proof. When set, a response whose
+   * `token_type` is not `DPoP` is rejected with a `DpopTokenNotBoundError` (code
+   * `dpop_token_not_bound`), and because the token was already issued, a failed check still costs
+   * a token request. The key is independent of the subject token's key. A DPoP nonce challenge
+   * (`use_dpop_nonce`) is retried once. Omit it to send a bearer request.
+   *
+   * A call with `dpopKeyPair` never reads or writes the token cache, because a cached token
+   * is bound to one key and could be served to a caller holding another. When a `store` is passed
+   * as well, the subject token is still verified.
+   *
+   * Must be an ECDSA P-256 (ES256) key pair with a signing private key, for example from
+   * `crypto.subtle.generateKey` with `{ name: 'ECDSA', namedCurve: 'P-256' }`. Any other key
+   * throws `InvalidConfigurationError` before a request is sent.
+   */
+  dpopKeyPair?: CryptoKeyPair;
 }
 
 /**
@@ -353,6 +388,25 @@ export interface OnBehalfOfTokenOptions {
    * @example "read:data write:data"
    */
   scope?: string;
+
+  /**
+   * Key pair for sending a DPoP proof (RFC 9449) on the token request. Auth0 binds the issued
+   * token to this key only when the target API has `proof_of_possession.mechanism` set to `dpop`.
+   * Otherwise it issues a Bearer token and ignores the proof. When set, a response whose
+   * `token_type` is not `DPoP` is rejected with a `DpopTokenNotBoundError` (code
+   * `dpop_token_not_bound`), and because the token was already issued, a failed check still costs
+   * a token request. The key is independent of the subject token's key. A DPoP nonce challenge
+   * (`use_dpop_nonce`) is retried once. Omit it to send a bearer request.
+   *
+   * A call with `dpopKeyPair` never reads or writes the token cache, because a cached token
+   * is bound to one key and could be served to a caller holding another. When a `store` is passed
+   * as well, the subject token is still verified.
+   *
+   * Must be an ECDSA P-256 (ES256) key pair with a signing private key, for example from
+   * `crypto.subtle.generateKey` with `{ name: 'ECDSA', namedCurve: 'P-256' }`. Any other key
+   * throws `InvalidConfigurationError` before a request is sent.
+   */
+  dpopKeyPair?: CryptoKeyPair;
 }
 
 /**

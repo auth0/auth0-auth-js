@@ -11,6 +11,7 @@ export type { QueryLike, HeadersLike, BodyLike } from './token.js';
 export {
   MissingClientAuthError,
   TokenExchangeError,
+  TokenForConnectionError,
   TokenByClientCredentialsError,
   InvalidScopeError,
 } from '@auth0/auth0-auth-js';

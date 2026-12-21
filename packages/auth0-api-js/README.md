@@ -253,9 +253,17 @@ export async function handleCalendarRequest(request: Request) {
 ```
 
 `getTokenOnBehalfOf()` forwards the incoming access token as the
-[RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693#section-2.1) `subject_token` and applies no
-DPoP-specific handling of its own during the exchange. When you supply a token store (see below), the SDK
-also verifies the subject token before the exchange.
+[RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693#section-2.1) `subject_token` and sends a bearer
+request unless you pass `dpopKeyPair`. With `dpopKeyPair` the SDK sends a DPoP proof (RFC 9449) on the exchange
+request. Auth0 binds the issued token to that key only when the target API has
+`proof_of_possession.mechanism` set to `dpop`. Otherwise it issues a Bearer token, and the SDK throws a
+`DpopTokenNotBoundError` (code `dpop_token_not_bound`) and discards that token. The key does not have to be the
+subject token's key, and it must be an ECDSA P-256 (ES256) signing key, or an `InvalidConfigurationError` is thrown
+before any request. `dpopKeyPair` needs `@auth0/auth0-auth-js` 1.19.0 or later. When you supply a token store (see
+below), the SDK verifies the subject token before the exchange, with or without `dpopKeyPair`. A call with
+`dpopKeyPair` does not read or write the cache.
+
+`getAccessTokenForConnection()` (Token Vault) also accepts `dpopKeyPair`, but only for a DPoP-bound subject token, signed with that token's own key. Auth0 rejects a proof sent with a Bearer subject token or a different key with `invalid_request`, which the SDK surfaces as `TokenForConnectionError`. See [EXAMPLES.md](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-api-js/EXAMPLES.md) for details.
 The `OBO` result only includes access-token-oriented fields. It does not expose `id_token` or
 `refresh_token`.
 

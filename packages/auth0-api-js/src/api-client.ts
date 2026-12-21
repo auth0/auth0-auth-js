@@ -19,6 +19,7 @@ import {
 import { TokenSet } from './token-store.js';
 import {
   AuthError,
+  DpopTokenNotBoundError,
   InvalidConfigurationError,
   InvalidDpopProofError,
   InvalidRequestError,
@@ -46,6 +47,36 @@ import { LruCache } from './lru-cache.js';
 import { createTelemetryFetch, resolveTelemetryConfig } from './telemetry.js';
 
 const OBO_ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token';
+
+function assertDpopKeyPair(keyPair: CryptoKeyPair | undefined): void {
+  if (keyPair === undefined) {
+    return;
+  }
+
+  const priv = keyPair.privateKey as CryptoKey | undefined;
+  const pub = keyPair.publicKey as CryptoKey | undefined;
+  const algorithm = priv?.algorithm as EcKeyAlgorithm | undefined;
+
+  if (
+    !priv ||
+    !pub ||
+    priv.type !== 'private' ||
+    algorithm?.name !== 'ECDSA' ||
+    algorithm.namedCurve !== 'P-256' ||
+    !priv.usages?.includes('sign')
+  ) {
+    throw new InvalidConfigurationError(
+      'Invalid dpopKeyPair: expected an ECDSA P-256 (ES256) key pair whose private key can sign'
+    );
+  }
+}
+
+function assertDpopTokenType(tokenType: string | undefined): void {
+  // auth-js lowercases `tokenType`, so an exact comparison is enough.
+  if (tokenType !== 'dpop') {
+    throw new DpopTokenNotBoundError(tokenType);
+  }
+}
 
 /**
  * @category Getting Started
@@ -738,11 +769,33 @@ export class ApiClient {
       throw new TokenForConnectionError('Client credentials are required to use getAccessTokenForConnection');
     }
 
-    const tokenEndpointResponse = await this.#authClient.getTokenForConnection({
-      connection: options.connection,
-      loginHint: options.loginHint,
-      accessToken: options.accessToken,
-    });
+    assertDpopKeyPair(options.dpopKeyPair);
+
+    let tokenEndpointResponse: Awaited<ReturnType<AuthClient['getTokenForConnection']>>;
+    try {
+      tokenEndpointResponse = await this.#authClient.getTokenForConnection(
+        {
+          connection: options.connection,
+          loginHint: options.loginHint,
+          accessToken: options.accessToken,
+        },
+        options.dpopKeyPair ? { dpopKeyPair: options.dpopKeyPair } : undefined
+      );
+    } catch (e) {
+      // Auth0 answers `invalid_request` when a proof is sent with a Bearer subject token, or
+      // signed with a key other than the subject token's. Say so instead of the generic message.
+      if (options.dpopKeyPair && e instanceof TokenForConnectionError && e.cause?.error === 'invalid_request') {
+        const rejected = new TokenForConnectionError(
+          `Failed to exchange token for connection '${options.connection}': ${e.cause.error_description ?? e.cause.error}. ` +
+            'A DPoP proof was sent. If the subject token is a Bearer token, or was bound to a different key, omit dpopKeyPair or use that token\'s own key.',
+          e.cause
+        );
+        rejected.statusCode = e.statusCode;
+        rejected.headers = e.headers;
+        throw rejected;
+      }
+      throw e;
+    }
 
     return {
       accessToken: tokenEndpointResponse.accessToken,
@@ -808,14 +861,23 @@ export class ApiClient {
       throw new MissingClientAuthError();
     }
 
-    const response = await this.#authClient.exchangeToken({
-      subjectTokenType: options.subjectTokenType,
-      subjectToken,
-      audience: options.audience,
-      scope: options.scope,
-      requestedTokenType: options.requestedTokenType,
-      organization: options.organization,
-    });
+    assertDpopKeyPair(options.dpopKeyPair);
+
+    const response = await this.#authClient.exchangeToken(
+      {
+        subjectTokenType: options.subjectTokenType,
+        subjectToken,
+        audience: options.audience,
+        scope: options.scope,
+        requestedTokenType: options.requestedTokenType,
+        organization: options.organization,
+      },
+      options.dpopKeyPair ? { dpopKeyPair: options.dpopKeyPair } : undefined
+    );
+
+    if (options.dpopKeyPair) {
+      assertDpopTokenType(response.tokenType);
+    }
 
     return {
       accessToken: response.accessToken,
@@ -840,8 +902,19 @@ export class ApiClient {
    * RFC 8693 token types for Auth0 access-token-to-access-token exchange.
    *
    * **Note**: This method requires a confidential client (client credentials must be configured).
-   * The SDK forwards the incoming access token as the `subject_token` and applies no
-   * DPoP-specific handling during the exchange itself.
+   * The SDK forwards the incoming access token as the `subject_token`. Whether that token is
+   * DPoP-bound is not checked here. Set `dpopKeyPair` in the options to send a DPoP proof on the
+   * exchange request. Auth0 binds the issued token to that key only when the target API has
+   * `proof_of_possession.mechanism` set to `dpop`; otherwise it issues a Bearer token and ignores the
+   * proof. A response whose `token_type` is not `DPoP` is rejected with a `DpopTokenNotBoundError`
+   * (a `TokenExchangeError` with code `dpop_token_not_bound`), and that token has already been issued
+   * and is discarded, so a failed check still costs a token request. The key does not have to be the
+   * subject token's key. The key must be an ECDSA P-256 (ES256) signing key, or an
+   * `InvalidConfigurationError` is thrown before any request. The proof on the exchange is for the
+   * token endpoint only; it is separate from the proof the incoming request carried.
+   *
+   * When a `store` is passed together with `dpopKeyPair`, the subject token is still verified. Only the
+   * cache read and write are skipped.
    *
    * ## Caching
    *
@@ -972,6 +1045,7 @@ export class ApiClient {
     // under another.
     const requestedAudience = options.audience;
     const requestedScope = options.scope;
+    const dpopKeyPair = options.dpopKeyPair;
     const store = context?.store;
     const scopeMatching = this.#scopeMatching;
 
@@ -982,6 +1056,9 @@ export class ApiClient {
     if (!this.#authClient || !this.#hasClientAuth) {
       throw new MissingClientAuthError();
     }
+
+    // Reject an unusable key before any verification, cache access or request.
+    assertDpopKeyPair(dpopKeyPair);
 
     // A supplied pre-verified token is bound to the token being exchanged whether or not
     // the cache ends up using it, so a mismatch fails loudly instead of being ignored on
@@ -1006,10 +1083,15 @@ export class ApiClient {
       );
     }
 
-    const cache =
+    // With a store the subject token is always verified, because #oboCacheAccess is where
+    // that happens. A DPoP-bound token belongs to one key and the cache key does not include
+    // the key, so caching would let a token bound to one key be served to a caller holding
+    // another: with `dpopKeyPair` the verification runs but the cache is neither read nor written.
+    const access =
       store === undefined
         ? undefined
         : await this.#oboCacheAccess(store, scopeMatching, accessToken, requestedAudience, context);
+    const cache = dpopKeyPair !== undefined ? undefined : access;
 
     const requestedScopes = normalizeScopes(requestedScope);
 
@@ -1026,6 +1108,7 @@ export class ApiClient {
       requestedTokenType: OBO_ACCESS_TOKEN_TYPE,
       audience: requestedAudience,
       scope: requestedScope,
+      dpopKeyPair,
     });
 
     // An absent `scope` means the grant matched the request (RFC 6749 section 5.1), so
@@ -1054,8 +1137,8 @@ export class ApiClient {
    * caller that needs one has to add it.
    *
    * `scope` is forwarded to the token endpoint, which needs
-   * `@auth0/auth0-auth-js` 1.18.0 or later, so this package requires that
-   * version as a minimum. Whitespace in `scope` is normalized to single spaces.
+   * `@auth0/auth0-auth-js` 1.18.0 or later. This package requires 1.19.0 or later, the first
+   * version that sends a DPoP proof on the token exchange calls. Whitespace in `scope` is normalized to single spaces.
    * A `null` or `undefined` scope is omitted from the request. A blank or
    * non-string scope throws `InvalidScopeError` before any request is made,
    * because Auth0 would treat it as omitted and issue the full grant.
