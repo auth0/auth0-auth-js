@@ -1,5 +1,6 @@
 import type { AnonymousStateData, EncryptedStoreOptions } from '../types.js';
 import { AbstractAnonymousStore } from './abstract-anonymous-store.js';
+import { getChunkIndex } from './chunked-cookies.js';
 import type { CookieHandler, CookieSerializeOptions } from './cookie-handler.js';
 
 /**
@@ -9,7 +10,7 @@ import type { CookieHandler, CookieSerializeOptions } from './cookie-handler.js'
  * {@link StatelessAnonymousStoreOptions.sessionTokenLifetime} when your tenant is configured
  * differently.
  *
- * @category Configuration
+ * @category Anonymous Sessions
  */
 export const DEFAULT_ANONYMOUS_SESSION_LIFETIME = 60 * 60 * 24 * 30;
 
@@ -26,7 +27,7 @@ const CHUNK_SIZE = 3072;
  * This is your application's own cookie on your own domain. It is not the `auth0_anon`
  * cookie, which Auth0 sets on the Auth0 domain and controls itself.
  *
- * @category Configuration
+ * @category Anonymous Sessions
  */
 export interface AnonymousCookieOptions {
   /**
@@ -50,14 +51,20 @@ export interface AnonymousCookieOptions {
   path?: string;
 }
 
-/** @category Configuration */
+/**
+ * Options for {@link StatelessAnonymousStore}.
+ *
+ * @category Anonymous Sessions
+ */
 export interface StatelessAnonymousStoreOptions extends EncryptedStoreOptions {
   /**
    * Lifetime of an anonymous session in seconds, used to work out the cookie's `Max-Age`.
    *
    * Default: 30 days, matching the Auth0 default. This should match
-   * `sessions.anonymous.lifetime_in_minutes` on your tenant. It is only a client-side
-   * bound: Auth0 is the authority on when the anonymous session token stops working, and a
+   * `sessions.anonymous.lifetime_in_minutes` on your tenant, or be shorter to end anonymous
+   * sessions on the browser sooner. When Auth0 reports when the session token expires, the
+   * cookie ends at the earlier of the two. It is only a client-side bound: Auth0 is the
+   * authority on when the anonymous session token stops working, and a
    * request made after that point fails with `AnonymousSessionExpiredError` regardless of
    * what is configured here.
    */
@@ -91,13 +98,17 @@ export interface StatelessAnonymousStoreOptions extends EncryptedStoreOptions {
  * });
  * ```
  *
- * @category Session Stores & Cookies
+ * @category Anonymous Sessions
  */
 export class StatelessAnonymousStore<TStoreOptions> extends AbstractAnonymousStore<TStoreOptions> {
   readonly #cookieOptions: AnonymousCookieOptions | undefined;
   readonly #cookieHandler: CookieHandler<TStoreOptions>;
   readonly #sessionTokenLifetime: number;
 
+  /**
+   * @param options The secret(s) used for encryption and the lifetime of the anonymous session.
+   * @param cookieHandler Reads and writes cookies for the framework in use.
+   */
   constructor(options: StatelessAnonymousStoreOptions, cookieHandler: CookieHandler<TStoreOptions>) {
     super(options);
 
@@ -151,7 +162,7 @@ export class StatelessAnonymousStore<TStoreOptions> extends AbstractAnonymousSto
     const cookieKeys = this.#getCookieKeys(identifier, options);
     const encryptedStateData = cookieKeys
       .map((key) => ({
-        index: parseInt(key.split('.')[1] as string, 10),
+        index: getChunkIndex(identifier, key) as number,
         value: this.#cookieHandler.getCookie(key, options),
       }))
       .sort((a, b) => a.index - b.index)
@@ -171,18 +182,20 @@ export class StatelessAnonymousStore<TStoreOptions> extends AbstractAnonymousSto
   }
 
   /**
-   * Absolute expiry of the anonymous session, in Unix seconds.
-   *
-   * Prefers the value Auth0 reports. `sessionTokenExpiresAt` is not populated yet, because
-   * `auth0-auth-js` does not surface `session_expires_in` from the token response; until it
-   * does, this falls back to the configured lifetime measured from creation.
+   * Absolute expiry of the anonymous session, in Unix seconds: the configured lifetime measured from creation,
+   * capped by the expiry Auth0 reports (`sessionTokenExpiresAt`, from `session_expires_in`) when there is one. The
+   * cookie never outlives the session token, and a shorter configured lifetime is kept.
    */
   #getExpiration(anonymousStateData: AnonymousStateData): number {
-    return anonymousStateData.sessionTokenExpiresAt ?? anonymousStateData.createdAt + this.#sessionTokenLifetime;
+    const configured = anonymousStateData.createdAt + this.#sessionTokenLifetime;
+    const reported = anonymousStateData.sessionTokenExpiresAt;
+    return reported === undefined ? configured : Math.min(reported, configured);
   }
 
   #getCookieKeys(identifier: string, options?: TStoreOptions): string[] {
-    return Object.keys(this.#cookieHandler.getCookies(options)).filter((key) => key.startsWith(identifier));
+    return Object.keys(this.#cookieHandler.getCookies(options)).filter(
+      (key) => getChunkIndex(identifier, key) !== undefined
+    );
   }
 
   #getCookieOptions(partial?: Partial<CookieSerializeOptions>): CookieSerializeOptions {

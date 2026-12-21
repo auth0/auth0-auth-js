@@ -1,6 +1,7 @@
 # Examples
 
 - [Get a token on behalf of a user](#get-a-token-on-behalf-of-a-user)
+  - [Send a DPoP proof on the exchange](#send-a-dpop-proof-on-the-exchange)
   - [Caching OBO tokens with a TokenStore](#caching-obo-tokens-with-a-tokenstore)
     - [Verification and DPoP](#verification-and-dpop)
     - [Scope matching](#scope-matching)
@@ -11,6 +12,7 @@
 - [Multiple Custom Domains (MCD)](#multiple-custom-domains-mcd)
 - [Discovery Cache](#discovery-cache)
 - [Telling an outage from an invalid token](#telling-an-outage-from-an-invalid-token)
+- [Telemetry](#telemetry)
 - [DPoP Authentication](#dpop-authentication)
   - [Access token verifier options](#access-token-verifier-options)
   - [Accept both Bearer and DPoP tokens (default)](#accept-both-bearer-and-dpop-tokens-default)
@@ -116,9 +118,47 @@ auditLogger.info('delegated_request', {
 Only the outermost `act.sub` should be used for authorization decisions. Use `delegationChain` for logging, audit, or attribution.
 
 `getTokenOnBehalfOf()` forwards the incoming access token as the
-[RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693#section-2.1) `subject_token` and applies no
-DPoP-specific handling of its own during the exchange. When you pass a token store (see below), the SDK also verifies
-the subject token before the exchange, and that changes what it can accept.
+[RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693#section-2.1) `subject_token` and sends a bearer request
+unless you pass `dpopKeyPair` (see [Send a DPoP proof on the exchange](#send-a-dpop-proof-on-the-exchange)). When you pass a token store (see below), the SDK also verifies
+the subject token before the exchange, with or without `dpopKeyPair`, and that changes what it can accept.
+
+### Send a DPoP proof on the exchange
+
+Pass `dpopKeyPair` to send a DPoP proof (RFC 9449) to the token endpoint. The SDK retries once when the server
+answers `use_dpop_nonce`. The option is available on `getTokenOnBehalfOf`, `getTokenByExchangeProfile` and
+`getAccessTokenForConnection`, and needs `@auth0/auth0-auth-js` 1.19.0 or later.
+
+```typescript
+const dpopKeyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+
+const result = await apiClient.getTokenOnBehalfOf(incomingAccessToken, {
+  audience: 'https://api.backend.com',
+  dpopKeyPair,
+});
+// result.tokenType === 'dpop'
+```
+
+For `getTokenOnBehalfOf` and `getTokenByExchangeProfile`:
+
+- The issued token is bound to the key only when the target API has `proof_of_possession.mechanism` set to `dpop`.
+  For any other API Auth0 issues a Bearer token and ignores the proof.
+- The key does not have to be the subject token's key. A DPoP-bound subject token with a different key is accepted,
+  and the result is bound to the new key.
+- If the response `token_type` is not `DPoP`, the call throws a `DpopTokenNotBoundError` (a `TokenExchangeError`
+  with code `dpop_token_not_bound`) that reports the received `token_type`. Auth0 already issued that token, so the
+  failed check still costs a token request, and the token is discarded.
+- The key must be an ECDSA P-256 (ES256) signing key. Any other key throws `InvalidConfigurationError` before a request.
+- A call with `dpopKeyPair` does not read or write the token cache, because a cached token is bound to one key. If you
+  pass a `store`, the subject token is still verified.
+
+Keep and reuse the same key pair for every request that uses the token, because the downstream API checks the
+proof you send against the key the token is bound to. The SDK sends no proof to the downstream API.
+
+`getAccessTokenForConnection` (Token Vault) behaves differently. The returned provider token is never DPoP-bound
+(`token_type` is `Bearer`), so the SDK does not check it. Pass `dpopKeyPair` only when `accessToken` is a DPoP-bound
+access token, and use that token's own key. A Bearer subject token together with a proof is rejected by Auth0 with
+`invalid_request`, which surfaces as a `TokenForConnectionError`. With a refresh-token subject the proof is ignored
+unless the refresh token is bound.
 
 ### Caching OBO tokens with a TokenStore
 
@@ -222,7 +262,7 @@ the caller's token:
   claims sent across a process or worker boundary are all rejected.
 - `accessToken` is identical to the token you are exchanging, and is the token those claims were
   verified from.
-- The claims have not expired. An `exp` that is at, or within a few seconds of, the current time is
+- The claims have not expired. An `exp` that is at, or within 30 seconds of, the current time is
   rejected.
 
 The restriction exists because the cache key is derived from these claims. If the SDK accepted
@@ -463,7 +503,7 @@ Your implementation must follow these rules:
   index is a hint, not an authority: a member that points at a key that does not match its own
   recorded scopes is skipped.
 - **Failures never fail a call.** The cache is an optimization, not a dependency. A `get` that
-  throws, an entry that is malformed, and an entry within five seconds of expiry are all treated as
+  throws, an entry that is malformed, and an entry within 30 seconds of expiry are all treated as
   a cache miss. A `set` that throws still returns the freshly exchanged token. A store outage
   therefore costs extra exchanges and does not break requests. The same applies to
   `listIndexMembers` and `addIndexMember`.
@@ -797,6 +837,48 @@ Only fetch failures count as an outage. A `404`, a malformed discovery or JWKS b
 Cached data keeps working during an outage. A JWKS fetched within the last `discoveryCache.ttl` (10 minutes by default) still verifies tokens signed with a key it contains, without any request. A token signed with a key the cached set does not contain triggers a refetch once the 30 second cooldown has passed, and if that refetch fails the error is `AuthServerUnavailableError`. With `ttl: 0` nothing is cached, so even a known `kid` fails during an outage. Once the cached JWKS or discovery entry expires, the SDK does not serve it stale, so verification fails with the same error until the server is reachable. Failures are never cached, so the next request retries.
 
 Callers that switch on error classes or on `statusCode` should handle the new class before `VerifyAccessTokenError`. Code that only checks `instanceof VerifyAccessTokenError` still catches it, but it will now see status `503` and no challenge headers.
+
+## Telemetry
+
+The SDK sends an `Auth0-Client` header on every request it makes to Auth0: OIDC discovery, JWKS and the token endpoint. The value is base64-encoded JSON with package names and versions only. It contains no tokens, claims, user data or host details.
+
+By default the header identifies this package:
+
+```json
+{ "name": "@auth0/auth0-api-js", "version": "<your-package-version>" }
+```
+
+A package built on top of this SDK can report its own identity. `name` and `version` are required together:
+
+```ts
+import { ApiClient } from '@auth0/auth0-api-js';
+
+const apiClient = new ApiClient({
+  domain: '<AUTH0_DOMAIN>',
+  audience: '<AUTH0_AUDIENCE>',
+  telemetry: { name: 'my-framework-integration', version: '2.1.0' },
+});
+// Auth0-Client decodes to:
+// { "name": "my-framework-integration", "version": "2.1.0" }
+```
+
+To send no telemetry header, disable it. The token endpoint request is part of this: `auth0-auth-js` sends its own `Auth0-Client` header there by default, and `{ enabled: false }` turns that off too:
+
+```ts
+const apiClient = new ApiClient({
+  domain: '<AUTH0_DOMAIN>',
+  audience: '<AUTH0_AUDIENCE>',
+  telemetry: { enabled: false },
+});
+```
+
+The header is added before the request reaches a `customFetch`, so a `customFetch` receives it and forwards it unless it drops the request headers. An `Auth0-Client` value already on a request is replaced. When telemetry is disabled, `customFetch` is called with the request exactly as the SDK built it. In both modes the SDK reads `customFetch` from the options object on each request.
+
+The token endpoint request reports `@auth0/auth0-api-js` as the SDK name, where earlier versions reported `@auth0/auth0-auth-js` there. Usage charted by SDK name shifts accordingly.
+
+With telemetry enabled, a `customFetch` receives its headers as a `Headers` instance in `init.headers`, on discovery, JWKS and token requests. With telemetry disabled, headers are forwarded as the upstream library supplied them and may be a plain object. In both modes, read them with `new Headers(init?.headers)` rather than spreading or calling `.get()` directly, because spreading a `Headers` instance yields an empty object.
+
+`name` and `version`, when given, must be non-empty strings, and giving one without the other throws. `{}` and `{ enabled: true }` send this package's own identity. Any other value, or an `enabled` that is not a boolean, throws `InvalidConfigurationError` from the constructor. Names outside ASCII are sent as UTF-8.
 
 ## DPoP Authentication
 

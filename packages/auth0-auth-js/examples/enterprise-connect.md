@@ -18,7 +18,7 @@ const federated = await isFederatedDomain('your-tenant.auth0.com', 'acmecorp.com
 // false → domain is not federated; fall back to password or another flow
 ```
 
-The function never throws. On network errors, rate limits (429), or unexpected status codes it fails closed and returns `false`.
+The function never throws for a network or HTTP failure. On network errors, rate limits (429), or unexpected status codes it fails closed and returns `false`. It throws a `TypeError` only for an invalid `httpTimeout` (see below).
 
 ## Cache Behavior
 
@@ -39,6 +39,14 @@ const federated = await isFederatedDomain(
   { customFetch: myFetch, telemetry: { clientName: 'my-app', clientVersion: '1.0.0' } }
 );
 ```
+
+To put a time limit on the WebFinger request, pass `httpTimeout` in milliseconds. A lookup that takes longer is aborted and returns `false`, and that result is not cached. It must be a positive integer; any other value makes `isFederatedDomain` throw a `TypeError`, the one case where it throws:
+
+```ts
+const federated = await isFederatedDomain('your-tenant.auth0.com', 'acmecorp.com', { httpTimeout: 5_000 });
+```
+
+On runtimes without `AbortSignal.any` (Node before 18.17 or 20.3), the limit covers the time until the response headers arrive, not reading the body.
 
 ## Scheme Normalization
 

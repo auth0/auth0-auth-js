@@ -22,6 +22,12 @@ export interface PasswordlessClientOptions {
    */
   domain: string;
   /**
+   * Base URL of the authorization server (scheme, host and port). Set by `AuthClient`; defaults to
+   * `https://${domain}`.
+   * @internal
+   */
+  baseUrl?: string;
+  /**
    * The Auth0 client ID.
    */
   clientId: string;
@@ -79,11 +85,15 @@ export interface PasswordlessClientOptions {
  * - omit `send` (or pass `send: 'code'`) to send a one-time code (OTP) — the default.
  * - pass `send: 'link'` to send a magic link; `authParams` carries the OAuth params
  *   (`redirect_uri`, `response_type`, `scope`, `state`) used when the link is followed.
+ *
+ * @category Passwordless
  */
 export type SendEmailOptions = SendEmailCodeOptions | SendEmailLinkOptions;
 
 /**
  * Options for sending a one-time code (OTP) by email. This is the default `send` mode.
+ *
+ * @category Passwordless
  */
 export interface SendEmailCodeOptions {
   /**
@@ -110,6 +120,8 @@ export interface SendEmailCodeOptions {
 
 /**
  * Options for sending a magic link by email.
+ *
+ * @category Passwordless
  */
 export interface SendEmailLinkOptions {
   /**
@@ -138,6 +150,8 @@ export interface SendEmailLinkOptions {
 
 /**
  * Options for sending a passwordless SMS (one-time code only; no magic link for SMS).
+ *
+ * @category Passwordless
  */
 export interface SendSmsOptions {
   /**
@@ -159,6 +173,8 @@ export interface SendSmsOptions {
  *
  * Initiates a challenge for a database connection configured with `email_otp`.
  * The challenge returns an opaque `auth_session` token for subsequent OTP verification.
+ *
+ * @category Passwordless
  */
 export interface ChallengeWithEmailOptions {
   /**
@@ -183,6 +199,8 @@ export interface ChallengeWithEmailOptions {
  *
  * Initiates a challenge for a database connection configured with `phone_otp`.
  * The challenge returns an opaque `auth_session` token for subsequent OTP verification.
+ *
+ * @category Passwordless
  */
 export interface ChallengeWithPhoneNumberOptions {
   /**
@@ -216,6 +234,8 @@ export interface ChallengeWithPhoneNumberOptions {
  * The `authSession` is an opaque token that must be passed to the subsequent
  * token exchange ({@link TokenByPasswordlessDbConnectionOptions}). Never parse,
  * decode, log, or inspect it.
+ *
+ * @category Passwordless
  */
 export interface PasswordlessChallenge {
   /**
@@ -235,6 +255,8 @@ export interface PasswordlessChallenge {
  * {@link ChallengeWithEmailOptions}/{@link ChallengeWithPhoneNumberOptions} together
  * with the user-entered `otp`. Sent to `/oauth/token` with grant type
  * `http://auth0.com/oauth/grant-type/passwordless/otp`.
+ *
+ * @category Passwordless
  */
 export interface TokenByPasswordlessDbConnectionOptions {
   /**

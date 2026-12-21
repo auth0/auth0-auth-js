@@ -1,5 +1,5 @@
 import { extractHttpMetadata } from '../errors.js';
-import type { OAuth2Error } from '../errors.js';
+import type { OAuth2Error, TokenFailureDetails, TokenFailureReason } from '../errors.js';
 
 /**
  * Interface to represent a Passwordless API error response (wire format).
@@ -10,8 +10,11 @@ import type { OAuth2Error } from '../errors.js';
  * @category Errors
  */
 export interface PasswordlessApiErrorResponse {
+  /** The error code returned by Auth0, for example `invalid_grant`. */
   error: string;
+  /** A human-readable description of the error, as returned by Auth0. */
   error_description: string;
+  /** An alternative error message, when the response carries one. */
   message?: string;
   /**
    * HTTP status code from the error response, when available.
@@ -38,7 +41,9 @@ export interface PasswordlessApiErrorResponse {
  * `mfa_requirements` — can be narrowed with `isMfaRequiredError`.
  */
 abstract class PasswordlessError extends Error {
+  /** The error response from Auth0 that caused this error, when there is one. */
   public cause?: OAuth2Error;
+  /** A stable, machine-readable error code. */
   public code: string;
   /**
    * HTTP status code from the error response, when available.
@@ -92,9 +97,17 @@ abstract class PasswordlessError extends Error {
  * @category Errors
  */
 export class PasswordlessStartError extends PasswordlessError {
-  constructor(message: string, cause?: OAuth2Error) {
+  /**
+   * `'network'` when the request did not complete (connection failure, timeout, abort), so no
+   * response came back. Absent for every other failure, including a phone number refused before
+   * any request is sent. Branch on this instead of matching the message text.
+   */
+  public readonly reason?: 'network';
+
+  constructor(message: string, cause?: OAuth2Error, reason?: 'network') {
     super('passwordless_start_error', message, cause);
     this.name = 'PasswordlessStartError';
+    this.reason = reason;
   }
 }
 
@@ -135,9 +148,23 @@ export class PasswordlessDbGetTokenError extends PasswordlessError {
   // already preserves `mfa_token`/`mfa_requirements` (unlike the passkey base,
   // which drops them and forces PasskeyGetTokenError to re-copy). Do not "align"
   // this with PasskeyGetTokenError by adding a cause override — it would be redundant.
-  constructor(message: string, cause?: OAuth2Error) {
+  /**
+   * Why the exchange failed when the failure is not an error reply from Auth0: `discovery`,
+   * `mtls_endpoint_aliases_missing`, `claim_mismatch` (see `claim`) or `network`. Absent otherwise.
+   * Branch on this instead of matching the message text.
+   */
+  public readonly reason?: TokenFailureReason;
+
+  /**
+   * The ID token claim (`iss` or `aud`) that did not match, when `reason` is `claim_mismatch`.
+   */
+  public readonly claim?: string;
+
+  constructor(message: string, cause?: OAuth2Error, details?: TokenFailureDetails) {
     super('passwordless_db_get_token_error', message, cause);
     this.name = 'PasswordlessDbGetTokenError';
+    this.reason = details?.reason;
+    this.claim = details?.claim;
   }
 }
 
@@ -178,6 +205,14 @@ export class PasswordlessChallengeError extends PasswordlessError {
   public validationErrors?: Array<{ field: string; message: string }>;
 
   /**
+   * `'network'` when the request did not complete (connection failure, timeout, abort), so no
+   * response came back. Absent for every other failure, including a phone number refused before
+   * any request is sent (which also has `statusCode` 0). Branch on this, not on `statusCode`, to
+   * tell the two apart.
+   */
+  public readonly reason?: 'network';
+
+  /**
    * Constructs a PasswordlessChallengeError.
    *
    * @param message - Human-readable error description
@@ -185,16 +220,19 @@ export class PasswordlessChallengeError extends PasswordlessError {
    * @param cause - Optional structured error from server (OAuth2Error)
    * @param validationErrors - Optional field-level validation errors
    * @param headers - Optional HTTP headers from the failed response
+   * @param reason - `'network'` when the request did not complete
    */
   constructor(
     message: string,
     statusCode: number,
     cause?: OAuth2Error,
     validationErrors?: Array<{ field: string; message: string }>,
-    headers?: Headers
+    headers?: Headers,
+    reason?: 'network'
   ) {
     super('passwordless_challenge_error', message, cause);
     this.name = 'PasswordlessChallengeError';
+    this.reason = reason;
     this.statusCode = statusCode;
     this.validationErrors = validationErrors;
     this.headers = headers ?? this.headers;

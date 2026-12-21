@@ -1,4 +1,4 @@
-import { extractHttpMetadata } from '../errors.js';
+import { extractHttpMetadata, type MfaRequirements } from '../errors.js';
 
 /**
  * Interface to represent an MFA API error response.
@@ -9,9 +9,25 @@ import { extractHttpMetadata } from '../errors.js';
  * @category Errors
  */
 export interface MfaApiErrorResponse {
+  /** The error code returned by Auth0, for example `invalid_grant`. */
   error: string;
+  /** A human-readable description of the error, as returned by Auth0. */
   error_description: string;
+  /** An alternative error message, when the response carries one. */
   message?: string;
+  /**
+   * Present when the error is itself an `mfa_required` (a chained challenge): the
+   * fresh ticket the caller uses to continue the MFA chain.
+   *
+   * This is a credential: treat it as a secret. It is printed by `console.error(err)` and
+   * `JSON.stringify(err)`, so do not log the whole `cause`.
+   */
+  mfa_token?: string;
+  /**
+   * Present when the error is itself an `mfa_required` (a chained challenge): the
+   * outstanding factors to challenge or enroll.
+   */
+  mfa_requirements?: MfaRequirements;
   /**
    * HTTP status code from the error response, when available.
    */
@@ -31,7 +47,9 @@ export interface MfaApiErrorResponse {
  * Optionally surfaces HTTP metadata (`statusCode`, `headers`, `body`) from the error response.
  */
 abstract class MfaError extends Error {
+  /** The error response from Auth0 that caused this error, when there is one. */
   public cause?: MfaApiErrorResponse;
+  /** A stable, machine-readable error code. */
   public code: string;
   /**
    * HTTP status code from the error response, when available.
@@ -54,6 +72,8 @@ abstract class MfaError extends Error {
       error: cause.error,
       error_description: cause.error_description,
       message: cause.message,
+      mfa_token: cause.mfa_token,
+      mfa_requirements: cause.mfa_requirements,
     };
 
     // Additive, non-breaking: surface HTTP metadata from the cause when present.

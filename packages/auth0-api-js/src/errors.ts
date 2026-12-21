@@ -1,3 +1,4 @@
+import { TokenExchangeError } from '@auth0/auth0-auth-js';
 /**
  * Error thrown when a required argument is missing.
  * @category Errors
@@ -125,6 +126,25 @@ export class OrganizationNotAllowedError extends VerifyAccessTokenError {
     super(message ?? 'The organization (org_id) claim in the access token is not allowed.', headers);
     this.name = 'OrganizationNotAllowedError';
     this.code = 'organization_not_allowed';
+  }
+}
+
+/**
+ * Error thrown when a `dpopKeyPair` was supplied to a token exchange but Auth0 did not return a
+ * DPoP-bound token. Auth0 binds the token only when the target API has
+ * `proof_of_possession.mechanism` set to `dpop`. The issued token is discarded. `code` is
+ * `dpop_token_not_bound`, which tells it apart from a server rejection.
+ * @category Errors
+ */
+export class DpopTokenNotBoundError extends TokenExchangeError {
+  constructor(tokenType: string | undefined) {
+    super(
+      `A DPoP key pair was supplied but the token endpoint returned token_type ${
+        tokenType === undefined || tokenType === '' ? '(missing)' : `"${tokenType}"`
+      } instead of "DPoP". The target API must allow DPoP-bound tokens (proof_of_possession.mechanism set to dpop). The issued token was discarded.`
+    );
+    this.code = 'dpop_token_not_bound';
+    this.name = 'DpopTokenNotBoundError';
   }
 }
 

@@ -12,7 +12,7 @@ import type {
 import type { TokenResponse, RequestOptions, ApiResponse, FullResponseOption } from '../types.js';
 import { composeRequestFetch } from '../request-fetch.js';
 import { getTelemetryConfig, type TelemetryConfig } from '../telemetry.js';
-import { toOAuth2Error, MissingCapturedResponseError } from '../errors.js';
+import { toOAuth2ErrorAsync, classifyTokenFailure, MissingCapturedResponseError } from '../errors.js';
 import { assertValidOrganization, validateOrganizationClaim, filterSensitiveHeaders, attachHttpMetadata } from '../utils.js';
 import {
   PasskeyRegisterError,
@@ -51,7 +51,7 @@ export class PasskeyClient {
    * @internal
    */
   constructor(options: PasskeyClientOptions) {
-    this.#baseUrl = `https://${options.domain}`;
+    this.#baseUrl = options.baseUrl ?? `https://${options.domain}`;
     this.#clientId = options.clientId;
     this.#clientAuthOptions = {
       clientSecret: options.clientSecret,
@@ -101,6 +101,7 @@ export class PasskeyClient {
    * to register a new passkey.
    *
    * @param options - User profile data and optional realm
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to the signup challenge with auth session and public key creation options
    * @throws {PasskeyRegisterError} When the challenge request fails
    *
@@ -170,6 +171,7 @@ export class PasskeyClient {
    * to retrieve an existing passkey.
    *
    * @param options - Optional realm configuration
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to the login challenge with auth session and public key request options
    * @throws {PasskeyChallengeError} When the challenge request fails
    *
@@ -234,7 +236,42 @@ export class PasskeyClient {
    * validated against it (an `org_` prefix is matched exactly against `org_id`,
    * otherwise the value is matched case-insensitively against `org_name`).
    *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
    * @param options - The auth session and serialized credential response
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
+   * @throws {PasskeyGetTokenError} When the token exchange fails, or when no client credentials are configured
+   * @throws {OrganizationValidationError} When `organization` is blank, or when an ID token is returned whose organization claim is missing or does not match
+   */
+  async getTokenByPasskey(
+    options: GetTokenByPasskeyOptions & { fullResponse: true },
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<TokenResponse>>;
+  /**
+   * Exchanges a passkey credential for tokens using the WebAuthn grant type.
+   *
+   * This method should be called after obtaining a credential response from the
+   * platform's WebAuthn API (via `navigator.credentials.create()` for signup or
+   * `navigator.credentials.get()` for login), using the challenge obtained from
+   * `register()` or `challenge()`.
+   *
+   * Unlike `register()` and `challenge()` (which also work with public clients),
+   * this token exchange requires a **confidential client**. The `AuthClient` must
+   * be configured with a `clientSecret`, a `clientAssertionSigningKey`, or mTLS.
+   * Without client credentials it throws a `PasskeyGetTokenError` whose `cause`
+   * reports that a client secret or client assertion signing key is required.
+   *
+   * This exchange runs through the token endpoint, so it supports every
+   * client-authentication method, including `private_key_jwt`, which the
+   * `register()` / `challenge()` endpoints do not accept.
+   *
+   * When `organization` is provided, the returned ID token's organization claim is
+   * validated against it (an `org_` prefix is matched exactly against `org_id`,
+   * otherwise the value is matched case-insensitively against `org_name`).
+   *
+   * @param options - The auth session and serialized credential response
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @returns Promise resolving to a TokenResponse with access token, ID token, and optional refresh token
    * @throws {PasskeyGetTokenError} When the token exchange fails, or when no client credentials are configured
    * @throws {OrganizationValidationError} When `organization` is blank, or when an ID token is returned whose organization claim is missing or does not match
@@ -252,10 +289,6 @@ export class PasskeyClient {
    * });
    * ```
    */
-  async getTokenByPasskey(
-    options: GetTokenByPasskeyOptions & { fullResponse: true },
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<TokenResponse>>;
   async getTokenByPasskey(
     options: GetTokenByPasskeyOptions,
     requestOptions?: RequestOptions
@@ -288,14 +321,18 @@ export class PasskeyClient {
     } catch (e) {
       if (e instanceof MissingCapturedResponseError) throw e;
       const rawCause = (e as { cause?: Record<string, unknown> } | null)?.cause;
-      const apiError = toOAuth2Error(e);
+      // `retryFields`: a reply the HTTP library did not read as JSON can still carry `auth_session` and
+      // `verification_required`, and without them a wrong one-time code would look terminal.
+      const apiError = await toOAuth2ErrorAsync(e, { retryFields: true });
       const err = new PasskeyGetTokenError(
         apiError.error_description || 'Failed to exchange passkey credential for tokens.',
         {
           ...apiError,
-          verification_required: rawCause?.verification_required as Array<'email' | 'phone'> | undefined,
-          auth_session: rawCause?.auth_session as string | undefined,
+          verification_required:
+            (rawCause?.verification_required as Array<'email' | 'phone'> | undefined) ?? apiError.verification_required,
+          auth_session: (rawCause?.auth_session as string | undefined) ?? apiError.auth_session,
         },
+        classifyTokenFailure(e),
       );
       attachHttpMetadata(err, e);
       throw err;

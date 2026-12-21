@@ -1,12 +1,21 @@
 import type { EncryptedStoreOptions, SessionConfiguration, SessionCookieOptions, StateData } from '../types.js';
 import { AbstractSessionStore } from './abstract-session-store.js';
+import { getChunkIndex } from './chunked-cookies.js';
 import type { CookieHandler, CookieSerializeOptions } from './cookie-handler.js';
 
-/** @category Session Stores & Cookies */
+/**
+ * Session store that keeps the whole session, encrypted, in cookies. It needs no backend storage.
+ *
+ * @category Session Stores & Cookies
+ */
 export class StatelessStateStore<TStoreOptions> extends AbstractSessionStore<TStoreOptions> {
   readonly #cookieOptions: SessionCookieOptions | undefined;
   readonly #cookieHandler: CookieHandler<TStoreOptions>;
 
+  /**
+   * @param options The session settings and the secret(s) used for encryption.
+   * @param cookieHandler Reads and writes cookies for the framework in use.
+   */
   constructor(options: SessionConfiguration & EncryptedStoreOptions, cookieHandler: CookieHandler<TStoreOptions>) {
     super(options);
 
@@ -14,6 +23,14 @@ export class StatelessStateStore<TStoreOptions> extends AbstractSessionStore<TSt
     this.#cookieHandler = cookieHandler;
   }
 
+  /**
+   * Saves the session in the encrypted cookie(s), split into chunks when it is large.
+   *
+   * @param identifier The name of the session cookie.
+   * @param stateData The session to save.
+   * @param removeIfExists Whether to remove an existing session with the same identifier first.
+   * @param options Framework-specific options, for example the request and response objects.
+   */
   async set(
     identifier: string,
     stateData: StateData,
@@ -45,11 +62,21 @@ export class StatelessStateStore<TStoreOptions> extends AbstractSessionStore<TSt
     });
   }
 
+  /**
+   * Reads the session of the current request.
+   *
+   * @param identifier The name of the session cookie.
+   * @param options Framework-specific options, for example the request and response objects.
+   * @returns The session, or `undefined` when there is none or it can't be decrypted.
+   */
   async get(identifier: string, options?: TStoreOptions | undefined): Promise<StateData | undefined> {
     const cookieKeys = this.getCookieKeys(identifier, options);
-    const encryptedStateData = cookieKeys
+    // A cookie named exactly `identifier` holds an unchunked value, as express-openid-connect writes it.
+    // Chunks win when both exist.
+    const chunkKeys = cookieKeys.filter((key) => key !== identifier);
+    const encryptedStateData = (chunkKeys.length > 0 ? chunkKeys : cookieKeys)
       .map((key) => ({
-        index: parseInt(key.split('.')[1] as string, 10),
+        index: getChunkIndex(identifier, key) ?? 0,
         value: this.#cookieHandler.getCookie(key, options),
       }))
       .sort((a, b) => a.index - b.index)
@@ -61,6 +88,12 @@ export class StatelessStateStore<TStoreOptions> extends AbstractSessionStore<TSt
     }
   }
 
+  /**
+   * Removes the session cookie(s).
+   *
+   * @param identifier The name of the session cookie.
+   * @param options Framework-specific options, for example the request and response objects.
+   */
   async delete(identifier: string, options?: TStoreOptions | undefined): Promise<void> {
     const cookieKeys = this.getCookieKeys(identifier, options);
     for (const key of cookieKeys) {
@@ -68,6 +101,11 @@ export class StatelessStateStore<TStoreOptions> extends AbstractSessionStore<TSt
     }
   }
 
+  /**
+   * Not available: a stateless store keeps no sessions on the server, so it can't find the ones to remove.
+   *
+   * @throws {Error} Always. Use {@link StatefulStateStore} to support Backchannel Logout.
+   */
   deleteByLogoutToken(): Promise<void> {
     throw new Error(
       'Backchannel logout is not available when using Stateless Storage. Use Stateful Storage by providing a `sessionStore`'
@@ -75,7 +113,9 @@ export class StatelessStateStore<TStoreOptions> extends AbstractSessionStore<TSt
   }
 
   private getCookieKeys(identifier: string, options?: TStoreOptions): string[] {
-    return Object.keys(this.#cookieHandler.getCookies(options)).filter((key) => key.startsWith(identifier));
+    return Object.keys(this.#cookieHandler.getCookies(options)).filter(
+      (key) => key === identifier || getChunkIndex(identifier, key) !== undefined
+    );
   }
 
   #getCookieOptions(partial?: Partial<CookieSerializeOptions>): CookieSerializeOptions {

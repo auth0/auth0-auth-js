@@ -4,6 +4,7 @@ Using this SDK as-is in your API may not be trivial, as it is not a plug-and-pla
 
 ![Release](https://img.shields.io/npm/v/@auth0/auth0-api-js)
 ![Downloads](https://img.shields.io/npm/dw/@auth0/auth0-api-js)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/auth0/auth0-auth-js)
 [![License](https://img.shields.io/:license-mit-blue.svg?style=flat)](https://opensource.org/licenses/MIT)
 
 📚 [Documentation](#documentation) - 🚀 [Getting Started](#getting-started) - 💬 [Feedback](#feedback)
@@ -37,6 +38,8 @@ const apiClient = new ApiClient({
 
 The `AUTH0_DOMAIN` can be obtained from the [Auth0 Dashboard](https://manage.auth0.com) once you've created an application.
 The `AUTH0_AUDIENCE` is the identifier of the API. You can find this in the API section of the Auth0 dashboard.
+
+The SDK sends an `Auth0-Client` telemetry header with its name and version on discovery, JWKS and token endpoint requests to Auth0. Pass `telemetry: { enabled: false }` to turn it off, or `telemetry: { name, version }` to report the identity of a package built on this SDK. See [Telemetry](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-api-js/EXAMPLES.md#telemetry).
 
 ### 3. Verify the Access Token
 
@@ -252,9 +255,17 @@ export async function handleCalendarRequest(request: Request) {
 ```
 
 `getTokenOnBehalfOf()` forwards the incoming access token as the
-[RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693#section-2.1) `subject_token` and applies no
-DPoP-specific handling of its own during the exchange. When you supply a token store (see below), the SDK
-also verifies the subject token before the exchange.
+[RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693#section-2.1) `subject_token` and sends a bearer
+request unless you pass `dpopKeyPair`. With `dpopKeyPair` the SDK sends a DPoP proof (RFC 9449) on the exchange
+request. Auth0 binds the issued token to that key only when the target API has
+`proof_of_possession.mechanism` set to `dpop`. Otherwise it issues a Bearer token, and the SDK throws a
+`DpopTokenNotBoundError` (code `dpop_token_not_bound`) and discards that token. The key does not have to be the
+subject token's key, and it must be an ECDSA P-256 (ES256) signing key, or an `InvalidConfigurationError` is thrown
+before any request. `dpopKeyPair` needs `@auth0/auth0-auth-js` 1.19.0 or later. When you supply a token store (see
+below), the SDK verifies the subject token before the exchange, with or without `dpopKeyPair`. A call with
+`dpopKeyPair` does not read or write the cache.
+
+`getAccessTokenForConnection()` (Token Vault) also accepts `dpopKeyPair`, but only for a DPoP-bound subject token, signed with that token's own key. Auth0 rejects a proof sent with a Bearer subject token or a different key with `invalid_request`, which the SDK surfaces as `TokenForConnectionError`. See [EXAMPLES.md](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-api-js/EXAMPLES.md) for details.
 The `OBO` result only includes access-token-oriented fields. It does not expose `id_token` or
 `refresh_token`.
 
@@ -285,8 +296,9 @@ A few behaviors to know before you rely on it:
   SDK checks object identity against a private registry, so claims that were hand-built, cloned,
   spread, round-tripped through JSON, returned by a different `ApiClient` instance or sent across a
   process or worker boundary are rejected with an `InvalidConfigurationError`. The `accessToken`
-  must equal the token being exchanged, and the claims must not be expired: an `exp` at or within a
-  few seconds of the current time is rejected. These two checks throw a `VerifyAccessTokenError`
+  must equal the token being exchanged, and the claims must not be expired: an `exp` at or within
+  30 seconds of the current time is rejected. This is the same buffer used to reuse cached tokens,
+  so a token that is about to expire is not exchanged or cached. These two checks throw a `VerifyAccessTokenError`
   (`invalid_token`, with the usual challenge headers), because they concern the caller's token and
   not the integration. The restriction exists because the cache key is
   derived from these claims. If unverified claims were accepted, a caller could read or overwrite
@@ -328,8 +340,8 @@ A few behaviors to know before you rely on it:
   a delegated token minted earlier in a session is reused for later tokens from the same session. A
   session revoked at the authorization server does not invalidate an already cached delegated token
   before that token's own expiry. This is inherent to caching delegated tokens.
-- **A store failure never fails a call.** A read that throws, a malformed entry and an entry close
-  to expiry are all cache misses, and a write that throws still returns the new token.
+- **A store failure never fails a call.** A read that throws, a malformed entry and an entry within
+  30 seconds of expiry are all cache misses, and a write that throws still returns the new token.
 - **Protect tokens at rest.** Cache keys are opaque and contain no claim values in the clear, but
   this package applies no encryption. A store backed by shared or persistent storage is responsible
   for protecting the tokens it holds.
@@ -400,7 +412,7 @@ See the [Client Credentials](https://github.com/auth0/auth0-auth-js/blob/main/pa
 We appreciate feedback and contribution to this repo! Before you get started, please read the following:
 
 - [Auth0's general contribution guidelines](https://github.com/auth0/open-source-template/blob/master/GENERAL-CONTRIBUTING.md)
-- [Auth0's code of conduct guidelines](https://github.com/auth0/open-source-template/blob/master/CODE-OF-CONDUCT.md)
+- [Auth0's code of conduct guidelines](https://github.com/auth0/auth0-auth-js/blob/main/CODE-OF-CONDUCT.md)
 - [This repo's contribution guide](https://github.com/auth0/auth0-auth-js/blob/main/CONTRIBUTING.md)
 
 ### Raise an issue

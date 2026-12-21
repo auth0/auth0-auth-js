@@ -19,6 +19,7 @@ import {
 import { TokenSet } from './token-store.js';
 import {
   AuthError,
+  DpopTokenNotBoundError,
   InvalidConfigurationError,
   InvalidDpopProofError,
   InvalidRequestError,
@@ -37,13 +38,14 @@ import {
 } from './token-store.js';
 import { hasUnkeyableClaims, type OboCacheKeyIdentity } from './obo-cache-key.js';
 import {
-  TOKEN_EXPIRY_LEEWAY_SECONDS,
   readOboCachedToken,
   writeOboCachedToken,
   type OboCacheAccess,
 } from './obo-cache.js';
+import { EXPIRY_BUFFER_SECONDS } from './expiry-buffer.js';
 import { ALLOWED_DPOP_ALGORITHMS, buildChallenges, verifyDpopProof } from './dpop-api.js';
 import { LruCache } from './lru-cache.js';
+import { createTelemetryFetch, resolveTelemetryConfig } from './telemetry.js';
 
 /** HTTP statuses that mean the authorization server is down or overloaded, not that the request was wrong. */
 function isOutageStatus(status: number): boolean {
@@ -70,6 +72,36 @@ async function bufferResponse(response: Response, message: string): Promise<Resp
 
 const OBO_ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token';
 
+function assertDpopKeyPair(keyPair: CryptoKeyPair | undefined): void {
+  if (keyPair === undefined) {
+    return;
+  }
+
+  const priv = keyPair.privateKey as CryptoKey | undefined;
+  const pub = keyPair.publicKey as CryptoKey | undefined;
+  const algorithm = priv?.algorithm as EcKeyAlgorithm | undefined;
+
+  if (
+    !priv ||
+    !pub ||
+    priv.type !== 'private' ||
+    algorithm?.name !== 'ECDSA' ||
+    algorithm.namedCurve !== 'P-256' ||
+    !priv.usages?.includes('sign')
+  ) {
+    throw new InvalidConfigurationError(
+      'Invalid dpopKeyPair: expected an ECDSA P-256 (ES256) key pair whose private key can sign'
+    );
+  }
+}
+
+function assertDpopTokenType(tokenType: string | undefined): void {
+  // auth-js lowercases `tokenType`, so an exact comparison is enough.
+  if (tokenType !== 'dpop') {
+    throw new DpopTokenNotBoundError(tokenType);
+  }
+}
+
 /**
  * @category Getting Started
  */
@@ -81,6 +113,10 @@ export class ApiClient {
   readonly #algorithms: string[];
   readonly #defaultDomainUrl?: string;
   readonly #authClient: AuthClient | undefined;
+  // The fetch used for every request to Auth0 (token endpoint, discovery, JWKS).
+  // It looks up `options.customFetch` (or the global `fetch`) at call time and, unless
+  // telemetry is disabled, sets the `Auth0-Client` header in front of it.
+  readonly #fetch: typeof fetch;
   // Snapshots of the options the On Behalf Of cache depends on. `#options` keeps a
   // reference to the caller's object, so reading these from it per request would let a
   // later mutation change behaviour after construction-time validation had passed. The
@@ -173,6 +209,11 @@ export class ApiClient {
     this.#jwksByUri = new LruCache<ReturnType<typeof createRemoteJWKSet>>(cacheTtlMs, maxEntries);
 
     this.#options = options;
+
+    // Validated and snapshotted here; a later change to `options.telemetry` has no effect.
+    const telemetry = resolveTelemetryConfig(options.telemetry);
+    const callerFetch: typeof fetch = (input, init) => (this.#options.customFetch ?? fetch)(input, init);
+    this.#fetch = createTelemetryFetch(callerFetch, telemetry);
     this.#scopeMatching = options.scopeMatching ?? 'strict';
     this.#clientId = options.clientId;
     this.#audience = options.audience;
@@ -258,7 +299,12 @@ export class ApiClient {
         clientSecret: options.clientSecret,
         clientAssertionSigningKey: options.clientAssertionSigningKey,
         clientAssertionSigningAlg: options.clientAssertionSigningAlg,
-        customFetch: options.customFetch,
+        // The AuthClient's own telemetry is always off: when enabled, the header comes
+        // from `#fetch`, so token requests carry the same value as discovery and JWKS
+        // instead of the auth0-auth-js identity. `#fetch` looks up `options.customFetch`
+        // at call time in both modes.
+        customFetch: this.#fetch,
+        telemetry: { enabled: false },
       });
     }
 
@@ -273,12 +319,11 @@ export class ApiClient {
   async #discoverDomain(domain: string) {
     const serverMetadata = await this.#serverMetadataByDomain.getOrSet(domain, async () => {
       const issuer = new URL(domain);
-      const baseFetch = this.#options.customFetch ?? fetch;
       const response = await oauth.discoveryRequest(issuer, {
         [oauth.customFetch]: async (url, init) => {
           let res: Response;
           try {
-            res = await baseFetch(url, init);
+            res = await this.#fetch(url, init);
           } catch {
             throw new AuthServerUnavailableError(
               'Failed to fetch OIDC discovery metadata'
@@ -700,7 +745,7 @@ export class ApiClient {
   }
 
   #createJwksFetch() {
-    const baseFetch = this.#options.customFetch ?? fetch;
+    const baseFetch = this.#fetch;
     return async (input: RequestInfo | URL, init?: RequestInit) => {
       let response: Response;
       try {
@@ -781,11 +826,33 @@ export class ApiClient {
       throw new TokenForConnectionError('Client credentials are required to use getAccessTokenForConnection');
     }
 
-    const tokenEndpointResponse = await this.#authClient.getTokenForConnection({
-      connection: options.connection,
-      loginHint: options.loginHint,
-      accessToken: options.accessToken,
-    });
+    assertDpopKeyPair(options.dpopKeyPair);
+
+    let tokenEndpointResponse: Awaited<ReturnType<AuthClient['getTokenForConnection']>>;
+    try {
+      tokenEndpointResponse = await this.#authClient.getTokenForConnection(
+        {
+          connection: options.connection,
+          loginHint: options.loginHint,
+          accessToken: options.accessToken,
+        },
+        options.dpopKeyPair ? { dpopKeyPair: options.dpopKeyPair } : undefined
+      );
+    } catch (e) {
+      // Auth0 answers `invalid_request` when a proof is sent with a Bearer subject token, or
+      // signed with a key other than the subject token's. Say so instead of the generic message.
+      if (options.dpopKeyPair && e instanceof TokenForConnectionError && e.cause?.error === 'invalid_request') {
+        const rejected = new TokenForConnectionError(
+          `Failed to exchange token for connection '${options.connection}': ${e.cause.error_description ?? e.cause.error}. ` +
+            'A DPoP proof was sent. If the subject token is a Bearer token, or was bound to a different key, omit dpopKeyPair or use that token\'s own key.',
+          e.cause
+        );
+        rejected.statusCode = e.statusCode;
+        rejected.headers = e.headers;
+        throw rejected;
+      }
+      throw e;
+    }
 
     return {
       accessToken: tokenEndpointResponse.accessToken,
@@ -851,14 +918,23 @@ export class ApiClient {
       throw new MissingClientAuthError();
     }
 
-    const response = await this.#authClient.exchangeToken({
-      subjectTokenType: options.subjectTokenType,
-      subjectToken,
-      audience: options.audience,
-      scope: options.scope,
-      requestedTokenType: options.requestedTokenType,
-      organization: options.organization,
-    });
+    assertDpopKeyPair(options.dpopKeyPair);
+
+    const response = await this.#authClient.exchangeToken(
+      {
+        subjectTokenType: options.subjectTokenType,
+        subjectToken,
+        audience: options.audience,
+        scope: options.scope,
+        requestedTokenType: options.requestedTokenType,
+        organization: options.organization,
+      },
+      options.dpopKeyPair ? { dpopKeyPair: options.dpopKeyPair } : undefined
+    );
+
+    if (options.dpopKeyPair) {
+      assertDpopTokenType(response.tokenType);
+    }
 
     return {
       accessToken: response.accessToken,
@@ -883,8 +959,19 @@ export class ApiClient {
    * RFC 8693 token types for Auth0 access-token-to-access-token exchange.
    *
    * **Note**: This method requires a confidential client (client credentials must be configured).
-   * The SDK forwards the incoming access token as the `subject_token` and applies no
-   * DPoP-specific handling during the exchange itself.
+   * The SDK forwards the incoming access token as the `subject_token`. Whether that token is
+   * DPoP-bound is not checked here. Set `dpopKeyPair` in the options to send a DPoP proof on the
+   * exchange request. Auth0 binds the issued token to that key only when the target API has
+   * `proof_of_possession.mechanism` set to `dpop`; otherwise it issues a Bearer token and ignores the
+   * proof. A response whose `token_type` is not `DPoP` is rejected with a `DpopTokenNotBoundError`
+   * (a `TokenExchangeError` with code `dpop_token_not_bound`), and that token has already been issued
+   * and is discarded, so a failed check still costs a token request. The key does not have to be the
+   * subject token's key. The key must be an ECDSA P-256 (ES256) signing key, or an
+   * `InvalidConfigurationError` is thrown before any request. The proof on the exchange is for the
+   * token endpoint only; it is separate from the proof the incoming request carried.
+   *
+   * When a `store` is passed together with `dpopKeyPair`, the subject token is still verified. Only the
+   * cache read and write are skipped.
    *
    * ## Caching
    *
@@ -901,7 +988,7 @@ export class ApiClient {
    * cover it, which needs an {@link IndexedTokenStore}.
    *
    * A store failure never fails this call. A read that throws, a malformed entry, an
-   * entry close to expiry and a failure to derive the cache key on read are all treated as
+   * entry within 30 seconds of expiry and a failure to derive the cache key on read are all treated as
    * a cache miss, and a write that throws still
    * returns the freshly exchanged token. A cached entry is shape-validated but not
    * integrity-checked, so a store shared with other software is trusted to return exactly
@@ -942,8 +1029,10 @@ export class ApiClient {
    *   claims verified by a different `ApiClient` instance are refused.
    * - `verified.accessToken` equals `accessToken`, and is the token those claims were
    *   verified from.
-   * - The claims have not expired: `exp` must be later than the current time plus a few
-   *   seconds of leeway.
+   * - The claims have not expired: `exp` must be later than the current time plus 30
+   *   seconds. The 30 seconds match the buffer used to reuse cached tokens: a token that
+   *   close to expiry could expire before the exchanged or cached token is used downstream,
+   *   so it is rejected with `invalid_token` and the caller should obtain a fresh token.
    *
    * The cache key is derived from a copy of the claims taken when `verifyAccessToken`
    * returned them, not from the object you pass in. Adding to or changing the claims object
@@ -1017,6 +1106,7 @@ export class ApiClient {
     // under another.
     const requestedAudience = options.audience;
     const requestedScope = options.scope;
+    const dpopKeyPair = options.dpopKeyPair;
     const store = context?.store;
     const scopeMatching = this.#scopeMatching;
 
@@ -1027,6 +1117,9 @@ export class ApiClient {
     if (!this.#authClient || !this.#hasClientAuth) {
       throw new MissingClientAuthError();
     }
+
+    // Reject an unusable key before any verification, cache access or request.
+    assertDpopKeyPair(dpopKeyPair);
 
     // A supplied pre-verified token is bound to the token being exchanged whether or not
     // the cache ends up using it, so a mismatch fails loudly instead of being ignored on
@@ -1051,10 +1144,15 @@ export class ApiClient {
       );
     }
 
-    const cache =
+    // With a store the subject token is always verified, because #oboCacheAccess is where
+    // that happens. A DPoP-bound token belongs to one key and the cache key does not include
+    // the key, so caching would let a token bound to one key be served to a caller holding
+    // another: with `dpopKeyPair` the verification runs but the cache is neither read nor written.
+    const access =
       store === undefined
         ? undefined
         : await this.#oboCacheAccess(store, scopeMatching, accessToken, requestedAudience, context);
+    const cache = dpopKeyPair !== undefined ? undefined : access;
 
     const requestedScopes = normalizeScopes(requestedScope);
 
@@ -1071,6 +1169,7 @@ export class ApiClient {
       requestedTokenType: OBO_ACCESS_TOKEN_TYPE,
       audience: requestedAudience,
       scope: requestedScope,
+      dpopKeyPair,
     });
 
     // An absent `scope` means the grant matched the request (RFC 6749 section 5.1), so
@@ -1099,8 +1198,8 @@ export class ApiClient {
    * caller that needs one has to add it.
    *
    * `scope` is forwarded to the token endpoint, which needs
-   * `@auth0/auth0-auth-js` 1.18.0 or later, so this package requires that
-   * version as a minimum. Whitespace in `scope` is normalized to single spaces.
+   * `@auth0/auth0-auth-js` 1.18.0 or later. This package requires 1.19.0 or later, the first
+   * version that sends a DPoP proof on the token exchange calls. Whitespace in `scope` is normalized to single spaces.
    * A `null` or `undefined` scope is omitted from the request. A blank or
    * non-string scope throws `InvalidScopeError` before any request is made,
    * because Auth0 would treat it as omitted and issue the full grant.
@@ -1249,7 +1348,7 @@ export class ApiClient {
     const exp = (claims as { exp?: unknown }).exp;
     const nowSeconds = Math.floor(Date.now() / 1000);
 
-    if (typeof exp !== 'number' || !Number.isFinite(exp) || exp <= nowSeconds + TOKEN_EXPIRY_LEEWAY_SECONDS) {
+    if (typeof exp !== 'number' || !Number.isFinite(exp) || exp <= nowSeconds + EXPIRY_BUFFER_SECONDS) {
       throw this.#addChallenges(
         new VerifyAccessTokenError(PRE_VERIFIED_REJECTION_MESSAGE),
         mode,

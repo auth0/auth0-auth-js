@@ -12,15 +12,20 @@ export interface ServerAnonymousClientOptions<TStoreOptions = unknown> {
   anonymousStore: AnonymousStore<TStoreOptions>;
   anonymousStoreIdentifier: string;
   defaultAudience?: string;
+  /** Seconds before `expiresAt` at which a cached token counts as expired. */
+  tokenRefreshBuffer: number;
 }
 
 /**
  * Options for creating an anonymous session.
+ *
+ * @category Anonymous Sessions
  */
 export interface CreateAnonymousSessionOptions {
   /**
    * The API audience the anonymous access token should be scoped to.
-   * Defaults to `authorizationParams.audience` on the `ServerClient`.
+   * Defaults to `authorizationParams.audience` on the `ServerClient`. Passing the `audience` key as `undefined`
+   * requests no audience instead, and the default is not used.
    */
   audience?: string;
   /**
@@ -40,11 +45,14 @@ export interface CreateAnonymousSessionOptions {
 
 /**
  * Options for retrieving an anonymous access token.
+ *
+ * @category Anonymous Sessions
  */
 export interface GetAnonymousAccessTokenOptions {
   /**
    * The API audience the anonymous access token should be scoped to.
-   * Defaults to `authorizationParams.audience` on the `ServerClient`.
+   * Defaults to `authorizationParams.audience` on the `ServerClient`. Passing the `audience` key as `undefined`
+   * requests no audience instead, and the default is not used.
    */
   audience?: string;
   /**

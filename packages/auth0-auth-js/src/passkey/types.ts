@@ -25,6 +25,12 @@ export interface PasskeyClientOptions {
    */
   domain: string;
   /**
+   * Base URL of the authorization server (scheme, host and port). Set by `AuthClient`; defaults to
+   * `https://${domain}`.
+   * @internal
+   */
+  baseUrl?: string;
+  /**
    * The client ID of the application.
    */
   clientId: string;
@@ -72,43 +78,70 @@ export interface PasskeyClientOptions {
 
 /**
  * Public key credential creation options returned by signup challenges.
+ *
+ * `challenge` and `user.id` are base64url strings. Convert them to buffers before calling
+ * `navigator.credentials.create()`, for example with `PublicKeyCredential.parseCreationOptionsFromJSON()`.
+ *
+ * @category Passkeys
  */
 export interface PasskeyCreationOptions {
+  /** The base64url-encoded challenge the authenticator signs. */
   challenge: string;
+  /** The relying party: its ID and display name. */
   rp: { id: string; name: string };
+  /** The user the passkey is created for: ID, name and display name. */
   user: { id: string; name: string; displayName: string };
+  /** The public key algorithms the relying party accepts, in order of preference. */
   pubKeyCredParams: Array<{ type: string; alg: number }>;
+  /** The requirements for the authenticator, such as resident key and user verification. */
   authenticatorSelection?: {
     residentKey?: string;
     userVerification?: string;
   };
+  /** How long, in milliseconds, the user has to respond. */
   timeout?: number;
 }
 
 /**
  * Public key credential request options returned by login challenges (rpId, timeout, userVerification).
  *
+ * `challenge` is a base64url string. Convert it to a buffer before calling `navigator.credentials.get()`,
+ * for example with `PublicKeyCredential.parseRequestOptionsFromJSON()`.
+ *
  * @remarks
  * This interface describes WebAuthn challenge parameters and is unrelated to
  * {@link RequestOptions} which controls per-request HTTP settings (signal, headers, customFetch).
  * In a future major, this type will be renamed to `PasskeyChallengeOptions` to eliminate the naming ambiguity.
+ *
+ * @category Passkeys
  */
 export interface PasskeyRequestOptions {
+  /** The base64url-encoded challenge the authenticator signs. */
   challenge: string;
+  /** The ID of the relying party. */
   rpId: string;
+  /** How long, in milliseconds, the user has to respond. */
   timeout?: number;
+  /** Whether the authenticator must verify the user, for example `required` or `preferred`. */
   userVerification?: string;
 }
 
 /**
  * Serialized credential response from the platform WebAuthn API.
  * All binary fields (rawId, clientDataJSON, etc.) must be base64url-encoded strings.
+ *
+ * @category Passkeys
  */
 export interface PasskeyCredentialResponse {
+  /** The base64url-encoded ID of the credential. */
   id: string;
+  /** The base64url-encoded raw ID of the credential. */
   rawId: string;
+  /** The credential type, which is `public-key`. */
   type: string;
+  /** Whether the authenticator is part of the device or a roaming one, as reported by the platform. */
   authenticatorAttachment?: string;
+  /** The authenticator response. It holds the signed client data and either an attestation or an assertion. */
   response: {
     clientDataJSON: string;
     attestationObject?: string;
@@ -116,6 +149,7 @@ export interface PasskeyCredentialResponse {
     signature?: string;
     userHandle?: string;
   };
+  /** The results of the WebAuthn extensions the client processed, if any. */
   clientExtensionResults?: Record<string, unknown>;
 }
 
@@ -156,6 +190,8 @@ interface PasskeySignupChallengeBaseOptions {
  *
  * At least one user identifier (`email`, `username`, or `phoneNumber`) must be provided.
  * Which identifiers are accepted depends on what is configured on your database connection.
+ *
+ * @category Passkeys
  */
 export type PasskeySignupChallengeOptions = PasskeySignupChallengeBaseOptions & (
   | { /** Email address — include if email is configured as an identifier */ email: string; phoneNumber?: string; username?: string }
@@ -165,9 +201,13 @@ export type PasskeySignupChallengeOptions = PasskeySignupChallengeBaseOptions & 
 
 /**
  * Response from a passkey signup challenge request.
+ *
+ * @category Passkeys
  */
 export interface PasskeySignupChallengeResponse {
+  /** The auth session ID. Send it back, with the credential, to exchange the passkey for tokens. */
   authSession: string;
+  /** The options to pass to the WebAuthn API to create the passkey on the user's device. */
   authnParamsPublicKey: PasskeyCreationOptions;
   /**
    * Identifiers that require OTP verification before token issuance (e.g. `["email"]`,
@@ -178,6 +218,8 @@ export interface PasskeySignupChallengeResponse {
 
 /**
  * Options for requesting a passkey login challenge.
+ *
+ * @category Passkeys
  */
 export interface PasskeyLoginChallengeOptions {
   /** Database connection name (sent as `realm` to the API) */
@@ -188,14 +230,20 @@ export interface PasskeyLoginChallengeOptions {
 
 /**
  * Response from a passkey login challenge request.
+ *
+ * @category Passkeys
  */
 export interface PasskeyLoginChallengeResponse {
+  /** The auth session ID. Send it back, with the credential, to exchange the passkey for tokens. */
   authSession: string;
+  /** The options to pass to the WebAuthn API to sign in with a passkey on the user's device. */
   authnParamsPublicKey: PasskeyRequestOptions;
 }
 
 /**
  * Options for exchanging a passkey credential response for tokens.
+ *
+ * @category Passkeys
  */
 export interface GetTokenByPasskeyOptions {
   /** Auth session ID returned from a signup or login challenge */

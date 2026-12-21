@@ -5,11 +5,11 @@ import {
   type PasswordlessApiErrorResponse,
   type ChallengeApiErrorResponse,
 } from './errors.js';
-import { toOAuth2Error, MissingCapturedResponseError } from '../errors.js';
+import { toOAuth2Error, toOAuth2ErrorAsync, classifyTokenFailure, MissingCapturedResponseError } from '../errors.js';
 import type { TokenResponse, RequestOptions, ApiResponse, FullResponseOption } from '../types.js';
-import { composeRequestFetch } from '../request-fetch.js';
+import { composeRequestFetch, tagNetworkFailures } from '../request-fetch.js';
 import { getTelemetryConfig, type TelemetryConfig } from '../telemetry.js';
-import { filterSensitiveHeaders } from '../utils.js';
+import { filterSensitiveHeaders, attachHttpMetadata } from '../utils.js';
 import type {
   PasswordlessClientOptions,
   SendEmailOptions,
@@ -51,7 +51,6 @@ export const PASSWORDLESS_OTP_GRANT_TYPE = 'http://auth0.com/oauth/grant-type/pa
  */
 export class PasswordlessClient {
   #baseUrl: string;
-  #domain: string;
   #clientId: string;
   #customFetch: typeof fetch;
   #telemetryConfig: TelemetryConfig;
@@ -62,10 +61,9 @@ export class PasswordlessClient {
    * @internal
    */
   constructor(options: PasswordlessClientOptions) {
-    this.#domain = options.domain;
-    this.#baseUrl = `https://${options.domain}`;
+    this.#baseUrl = options.baseUrl ?? `https://${options.domain}`;
     this.#clientId = options.clientId;
-    this.#customFetch = options.customFetch ?? ((...args) => fetch(...args));
+    this.#customFetch = options.customFetch ?? tagNetworkFailures((...args) => fetch(...args));
     this.#telemetryConfig = options.telemetryConfig ?? getTelemetryConfig();
     this.#clientAuthOptions = {
       clientSecret: options.clientSecret,
@@ -87,9 +85,27 @@ export class PasswordlessClient {
   /**
    * Sends a passwordless email containing either a one-time code (default) or a magic link.
    *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
    * @param options - Send options. Omit `send` (or pass `send: 'code'`) to send a code;
    *   pass `send: 'link'` with `authParams` to send a magic link. Pass `fullResponse: true`
-   *   to receive an {@link ApiResponse}`<void>` envelope exposing the raw HTTP {@link Response}.
+   *   to receive an {@link ApiResponse}`<void>` envelope exposing the raw HTTP `Response`.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @throws {PasswordlessStartError} When the request fails or the server returns a non-2xx response.
+   * @throws {MissingClientAuthError} When no client authentication method is configured.
+   * @returns A promise resolving to an {@link ApiResponse} with no result (`data` is `undefined`) and the raw HTTP response.
+   */
+  async sendEmail(
+    options: SendEmailOptions & { fullResponse: true },
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<void>>;
+  /**
+   * Sends a passwordless email containing either a one-time code (default) or a magic link.
+   *
+   * @param options - Send options. Omit `send` (or pass `send: 'code'`) to send a code;
+   *   pass `send: 'link'` with `authParams` to send a magic link. Pass `fullResponse: true`
+   *   to receive an {@link ApiResponse}`<void>` envelope exposing the raw HTTP `Response`.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @throws {PasswordlessStartError} When the request fails or the server returns a non-2xx response.
    * @throws {MissingClientAuthError} When no client authentication method is configured.
    *
@@ -111,10 +127,6 @@ export class PasswordlessClient {
    * });
    * ```
    */
-  async sendEmail(
-    options: SendEmailOptions & { fullResponse: true },
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<void>>;
   async sendEmail(options: SendEmailOptions, requestOptions?: RequestOptions): Promise<void>;
   async sendEmail(
     options: SendEmailOptions & FullResponseOption,
@@ -134,9 +146,28 @@ export class PasswordlessClient {
   /**
    * Sends a passwordless SMS containing a one-time code. SMS does not support magic links.
    *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
    * @param options - Send options. `phoneNumber` must be in E.164 format (e.g. `+14155550100`).
    *   Pass `fullResponse: true` to receive an {@link ApiResponse}`<void>` envelope exposing the
-   *   raw HTTP {@link Response}.
+   *   raw HTTP `Response`.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @throws {PasswordlessStartError} When the phone number is invalid, the request fails,
+   *   or the server returns a non-2xx response.
+   * @throws {MissingClientAuthError} When no client authentication method is configured.
+   * @returns A promise resolving to an {@link ApiResponse} with no result (`data` is `undefined`) and the raw HTTP response.
+   */
+  async sendSms(
+    options: SendSmsOptions & { fullResponse: true },
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<void>>;
+  /**
+   * Sends a passwordless SMS containing a one-time code. SMS does not support magic links.
+   *
+   * @param options - Send options. `phoneNumber` must be in E.164 format (e.g. `+14155550100`).
+   *   Pass `fullResponse: true` to receive an {@link ApiResponse}`<void>` envelope exposing the
+   *   raw HTTP `Response`.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @throws {PasswordlessStartError} When the phone number is invalid, the request fails,
    *   or the server returns a non-2xx response.
    * @throws {MissingClientAuthError} When no client authentication method is configured.
@@ -146,10 +177,6 @@ export class PasswordlessClient {
    * await authClient.passwordless.sendSms({ phoneNumber: '+14155550100' });
    * ```
    */
-  async sendSms(
-    options: SendSmsOptions & { fullResponse: true },
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<void>>;
   async sendSms(options: SendSmsOptions, requestOptions?: RequestOptions): Promise<void>;
   async sendSms(
     options: SendSmsOptions & FullResponseOption,
@@ -177,9 +204,11 @@ export class PasswordlessClient {
    * via the token endpoint.
    *
    * @param options - Challenge options
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @throws {PasswordlessChallengeError} When validation fails, the request fails,
    *   or the server returns a non-2xx response
    * @throws {MissingClientAuthError} When no client authentication method is configured
+   * @returns A promise resolving to the challenge, which holds the opaque `authSession` to pass to the OTP exchange.
    *
    * @example
    * ```typescript
@@ -214,9 +243,11 @@ export class PasswordlessClient {
    * via the token endpoint.
    *
    * @param options - Challenge options
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    * @throws {PasswordlessChallengeError} When the phone number is invalid, the request fails,
    *   or the server returns a non-2xx response
    * @throws {MissingClientAuthError} When no client authentication method is configured
+   * @returns A promise resolving to the challenge, which holds the opaque `authSession` to pass to the OTP exchange.
    *
    * @example
    * ```typescript
@@ -259,7 +290,7 @@ export class PasswordlessClient {
     language?: string,
     requestOptions?: RequestOptions
   ): Promise<Response> {
-    const clientAuthBody = await buildClientAuthBody(this.#clientAuthOptions, this.#clientId, this.#domain);
+    const clientAuthBody = await buildClientAuthBody(this.#clientAuthOptions, this.#clientId, this.#baseUrl);
 
     const finalBody = {
       client_id: this.#clientId,
@@ -279,8 +310,13 @@ export class PasswordlessClient {
         },
         body: JSON.stringify(finalBody),
       });
-    } catch {
-      throw new PasswordlessStartError(`${failureMessage}: a network error occurred.`);
+    } catch (e) {
+      const reason = classifyTokenFailure(e)?.reason === 'network' ? 'network' : undefined;
+      throw new PasswordlessStartError(
+        `${failureMessage}: ${reason ? 'a network error occurred' : 'the request could not be sent'}.`,
+        undefined,
+        reason
+      );
     }
 
     if (response.ok) {
@@ -328,7 +364,7 @@ export class PasswordlessClient {
     const clientAuthBody = await buildClientAuthBody(
       this.#clientAuthOptions,
       this.#clientId,
-      this.#domain
+      this.#baseUrl
     );
 
     // [Step 2] Construct final request body
@@ -347,13 +383,16 @@ export class PasswordlessClient {
         },
         body: JSON.stringify(finalBody),
       });
-    } catch {
-      // Network error (fetch threw)
+    } catch (e) {
+      // The fetch threw: a network error, or a request that could not be sent at all
+      const reason = classifyTokenFailure(e)?.reason === 'network' ? 'network' : undefined;
       throw new PasswordlessChallengeError(
-        'challenge error: a network error occurred.',
+        `challenge error: ${reason ? 'a network error occurred' : 'the request could not be sent'}.`,
         0,
         undefined,
-        undefined
+        undefined,
+        undefined,
+        reason
       );
     }
 
@@ -417,7 +456,34 @@ export class PasswordlessClient {
    * The exchange runs through `AuthClient`'s `openid-client` configuration, so it requires the
    * client to be authenticated (a `clientSecret`, `clientAssertionSigningKey`, or mTLS).
    *
+   * This form takes `fullResponse: true` and resolves to an {@link ApiResponse}: the result together with the raw HTTP `Response`.
+   *
    * @param options - The auth session, OTP, and optional scope/audience.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
+   * @throws {PasswordlessDbGetTokenError} If the code is invalid, expired, or rate-limited, or on a
+   *   failed exchange (also thrown if the client was constructed without a grant-request delegate).
+   *   When the connection requires MFA the server responds with `403 mfa_required`; the thrown error
+   *   carries `cause.error === 'mfa_required'` with the server's `mfa_token`. Narrow it with
+   *   `isMfaRequiredError` and complete the challenge via `authClient.mfa`.
+   * @returns A promise resolving to an {@link ApiResponse} with the `TokenResponse` and the raw HTTP response.
+   */
+  async getTokenByPasswordlessDbConnection(
+    options: TokenByPasswordlessDbConnectionOptions & { fullResponse: true },
+    requestOptions?: RequestOptions
+  ): Promise<ApiResponse<TokenResponse>>;
+  /**
+   * Exchanges an OTP for tokens against a database connection (OTP grant).
+   *
+   * Completes the embedded passwordless DB-connection flow: pass the opaque `authSession`
+   * returned by {@link challengeWithEmail}/{@link challengeWithPhoneNumber} together with the
+   * user-entered `otp`. Posts to `/oauth/token` with grant type
+   * `http://auth0.com/oauth/grant-type/passwordless/otp` and returns the resulting tokens.
+   *
+   * The exchange runs through `AuthClient`'s `openid-client` configuration, so it requires the
+   * client to be authenticated (a `clientSecret`, `clientAssertionSigningKey`, or mTLS).
+   *
+   * @param options - The auth session, OTP, and optional scope/audience.
+   * @param requestOptions Optional per-request options (signal, headers, customFetch).
    *
    * @throws {PasswordlessDbGetTokenError} If the code is invalid, expired, or rate-limited, or on a
    *   failed exchange (also thrown if the client was constructed without a grant-request delegate).
@@ -440,10 +506,6 @@ export class PasswordlessClient {
    * });
    * ```
    */
-  async getTokenByPasswordlessDbConnection(
-    options: TokenByPasswordlessDbConnectionOptions & { fullResponse: true },
-    requestOptions?: RequestOptions
-  ): Promise<ApiResponse<TokenResponse>>;
   async getTokenByPasswordlessDbConnection(
     options: TokenByPasswordlessDbConnectionOptions,
     requestOptions?: RequestOptions
@@ -482,14 +544,15 @@ export class PasswordlessClient {
       if (e instanceof MissingCapturedResponseError) throw e;
       // `toOAuth2Error` lifts `mfa_token` / `mfa_requirements` from the nested
       // openid-client `cause` so `isMfaRequiredError` can detect an MFA requirement.
-      const err = new PasswordlessDbGetTokenError('There was an error while trying to request a token.', toOAuth2Error(e));
-      // The grantRequest closure reads HTTP metadata from the oauth4webapi error's own
-      // `.response` field via attachHttpMetadata (Set-Cookie already stripped) and
-      // annotates the raw thrown value with _statusCode/_headers so we can surface it
-      // here without changing GrantRequestFn's return type.
-      const annotated = e as { _statusCode?: number; _headers?: Headers };
-      err.statusCode = annotated._statusCode;
-      err.headers = annotated._headers;
+      const err = new PasswordlessDbGetTokenError(
+        'There was an error while trying to request a token.',
+        await toOAuth2ErrorAsync(e),
+        classifyTokenFailure(e)
+      );
+      // Status and headers come from the oauth4webapi error's own `.response` (or the `Response` in its
+      // `cause`), with Set-Cookie already stripped. Only what is found is assigned, so what the error
+      // constructor read from the cause is kept on the `fullResponse` path too.
+      attachHttpMetadata(err, e);
       throw err;
     }
   }
