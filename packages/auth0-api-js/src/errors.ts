@@ -115,7 +115,7 @@ export class DpopTokenNotBoundError extends TokenExchangeError {
     super(
       `A DPoP key pair was supplied but the token endpoint returned token_type ${
         tokenType === undefined || tokenType === '' ? '(missing)' : `"${tokenType}"`
-      } instead of "DPoP". The target API must allow DPoP-bound tokens (proof_of_possession.mechanism set to dpop), and @auth0/auth0-auth-js must be 1.19.0 or later. The issued token was discarded.`
+      } instead of "DPoP". The target API must allow DPoP-bound tokens (proof_of_possession.mechanism set to dpop). The issued token was discarded.`
     );
     this.code = 'dpop_token_not_bound';
     this.name = 'DpopTokenNotBoundError';

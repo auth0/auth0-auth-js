@@ -772,7 +772,7 @@ export class ApiClient {
       if (options.dpopKeyPair && e instanceof TokenForConnectionError && e.cause?.error === 'invalid_request') {
         const rejected = new TokenForConnectionError(
           `Failed to exchange token for connection '${options.connection}': ${e.cause.error_description ?? e.cause.error}. ` +
-            'A DPoP proof was sent. Pass dpopKeyPair only with a DPoP-bound access token, and use that token\'s own key.',
+            'A DPoP proof was sent. If the subject token is a Bearer token, or was bound to a different key, omit dpopKeyPair or use that token\'s own key.',
           e.cause
         );
         rejected.statusCode = e.statusCode;

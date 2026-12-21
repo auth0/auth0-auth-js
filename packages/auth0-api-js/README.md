@@ -260,6 +260,8 @@ subject token's key, and it must be an ECDSA P-256 (ES256) signing key, or an `I
 before any request. `dpopKeyPair` needs `@auth0/auth0-auth-js` 1.19.0 or later. When you supply a token store (see
 below), the SDK verifies the subject token before the exchange, with or without `dpopKeyPair`. A call with
 `dpopKeyPair` does not read or write the cache.
+
+`getAccessTokenForConnection()` (Token Vault) also accepts `dpopKeyPair`, but only for a DPoP-bound subject token, signed with that token's own key. Auth0 rejects a proof sent with a Bearer subject token or a different key with `invalid_request`, which the SDK surfaces as `TokenForConnectionError`. See [EXAMPLES.md](https://github.com/auth0/auth0-auth-js/blob/main/packages/auth0-api-js/EXAMPLES.md) for details.
 The `OBO` result only includes access-token-oriented fields. It does not expose `id_token` or
 `refresh_token`.
 
