@@ -357,6 +357,29 @@ describe('set - caps the state-scoped transaction cookies', () => {
     expect(storeOptions.reply.clearCookie.mock.calls.map(([name]) => name).sort()).toEqual([...siblings].sort());
   });
 
+  test('clears evicted siblings with the configured cookie attributes', async () => {
+    const { storeOptions } = await setup(10);
+    const store = new CookieTransactionStore(
+      { secret, cookie: { sameSite: 'none', secure: true, path: '/auth', domain: 'example.com' } },
+      new TestCookieHandler()
+    );
+    const newName = `__a0_tx${crypto.randomUUID()}`;
+
+    await store.set(newName, { codeVerifier: 'v'.repeat(43), state: newName.slice(7) }, false, storeOptions);
+
+    const clearCalls = storeOptions.reply.clearCookie.mock.calls;
+    expect(clearCalls.length).toBeGreaterThan(0);
+    for (const [, options] of clearCalls) {
+      expect(options).toStrictEqual({
+        httpOnly: true,
+        sameSite: 'none',
+        secure: true,
+        path: '/auth',
+        domain: 'example.com',
+      });
+    }
+  });
+
   test('deletes a sibling that cannot be read first', async () => {
     const { siblings, storeOptions } = await setup(10, { garbageOldest: true });
     const store = new CookieTransactionStore({ secret }, new TestCookieHandler());

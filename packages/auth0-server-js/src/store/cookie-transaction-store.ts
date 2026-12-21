@@ -188,7 +188,8 @@ export class CookieTransactionStore<TStoreOptions> extends AbstractTransactionSt
       if (projected - freed < MAX_TRANSACTION_COOKIE_BYTES) {
         break;
       }
-      this.#cookieHandler.deleteCookie(cookie.name, options);
+      // With the attributes they were set with, or browsers keep cookies set with a custom path or domain.
+      this.#cookieHandler.deleteCookie(cookie.name, options, this.#cookieOptions);
       freed += cookie.bytes;
     }
   }
