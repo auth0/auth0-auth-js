@@ -264,7 +264,7 @@ describe('cookie options', () => {
     ).toThrowError(InvalidConfigurationError);
   });
 
-  test.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])('throws when maxAge is %s', (maxAge) => {
+  test.each([0, -1, 600.5, Number.NaN, Number.POSITIVE_INFINITY])('throws when maxAge is %s', (maxAge) => {
     expect(
       () => new CookieTransactionStore({ secret: '<secret>', cookie: { maxAge } }, new TestCookieHandler())
     ).toThrowError(InvalidConfigurationError);

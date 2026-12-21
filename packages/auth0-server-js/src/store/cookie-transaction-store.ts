@@ -68,7 +68,7 @@ export interface TransactionCookieOptions {
    */
   domain?: string;
   /**
-   * The lifetime of the transaction cookie, in seconds. Also the most an entry with its own `expiresAt` gets.
+   * The lifetime of the transaction cookie, in whole seconds. Also the most an entry with its own `expiresAt` gets.
    *
    * Default: `3600` (1 hour).
    */
@@ -107,9 +107,10 @@ export class CookieTransactionStore<TStoreOptions> extends AbstractTransactionSt
 
     const cookie = options.cookie;
 
-    // A `Max-Age` of 0 or less would delete the cookie instead of setting it.
-    if (cookie?.maxAge !== undefined && !(Number.isFinite(cookie.maxAge) && cookie.maxAge > 0)) {
-      throw new InvalidConfigurationError('The transaction cookie maxAge must be a positive number of seconds.');
+    // A `Max-Age` of 0 or less would delete the cookie instead of setting it, and cookie serializers
+    // (`cookie` 1.x, used by `@fastify/cookie`) reject a fractional one when the response is sent.
+    if (cookie?.maxAge !== undefined && !(Number.isInteger(cookie.maxAge) && cookie.maxAge > 0)) {
+      throw new InvalidConfigurationError('The transaction cookie maxAge must be a positive whole number of seconds.');
     }
 
     // Browsers drop a `SameSite=None` cookie that is not `Secure`, which would fail the login only at the callback.
