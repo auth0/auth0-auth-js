@@ -1,5 +1,17 @@
 # Change Log
 
+## [v1.8.0](https://github.com/auth0/auth0-auth-js/tree/auth0-api-js-v1.8.0) (2026-12-21)
+[Full Changelog](https://github.com/auth0/auth0-auth-js/compare/auth0-api-js-v1.7.0...auth0-api-js-v1.8.0)
+
+**Added**
+- feat(auth0-api-js): send a DPoP proof on the token exchange calls [\#392](https://github.com/auth0/auth0-auth-js/pull/392) ([@tusharpandey13](https://github.com/tusharpandey13))
+- feat(auth0-api-js): send Auth0-Client on token, discovery and JWKS requests [\#391](https://github.com/auth0/auth0-auth-js/pull/391) ([@tusharpandey13](https://github.com/tusharpandey13))
+
+**Fixed**
+- fix(auth0-api-js): report authorization server outages as 503 [\#346](https://github.com/auth0/auth0-auth-js/pull/346) ([@tusharpandey13](https://github.com/tusharpandey13))
+- fix(auth0-api-js): use a 30 second expiry buffer for cached and pre-verified tokens [\#347](https://github.com/auth0/auth0-auth-js/pull/347) ([@tusharpandey13](https://github.com/tusharpandey13))
+
+
 ## [v1.7.0](https://github.com/auth0/auth0-auth-js/tree/auth0-api-js-v1.7.0) (2026-10-21)
 [Full Changelog](https://github.com/auth0/auth0-auth-js/compare/auth0-api-js-v1.6.1...auth0-api-js-v1.7.0)
 
