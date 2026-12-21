@@ -256,9 +256,10 @@ describe('additional coverage', () => {
     options.customFetch = customFetch as typeof fetch;
     await exerciseAllPaths(client);
     const calledUrls = customFetch.mock.calls.map(([input]) => input.toString());
-    for (const url of [discoveryUrl, jwksUrl, tokenUrl]) {
+    for (const url of [discoveryUrl, jwksUrl]) {
       expect(calledUrls.filter((u) => u === url).length, url).toBeGreaterThan(0);
     }
+    expect(calledUrls.filter((u) => u === tokenUrl).length).toBe(1);
     expect(captured.some((c) => c.headers.has('auth0-client'))).toBe(false);
   });
 
