@@ -16,6 +16,7 @@ packages/auth0-api-js/
 │   ├── lru-cache.ts                   # TTL+size LRU with in-flight dedup (discovery + JWKS)
 │   ├── telemetry.ts                   # Auth0-Client header: option validation, fetch wrapper
 │   └── test-utils/tokens.ts           # Test-only token/JWK helpers (not exported)
+├── skills/                            # Agent skills, one folder per feature, each with a SKILL.md
 ├── eslint.config.mjs · .prettierrc · tsup.config.ts
 └── vitest.config.ts · vitest.config.workers.ts · wrangler.toml
 ```
@@ -35,6 +36,7 @@ packages/auth0-api-js/
 - Throw errors from the existing hierarchy: `AuthError` subclasses (carry `code`, `statusCode`, `headers`, typed `cause`), or the standalone `MissingRequiredArgumentError` / `InvalidConfigurationError` for validation.
 - Keep `.version` and the `package.json` `version` field in sync — the release workflow reads `.version`.
 - Update `README.md` and `EXAMPLES.md` in the same PR when changing the public API, configuration options, or supported integration patterns.
+- Update the matching `skills/<feature>/SKILL.md` in the same PR when a change alters how a feature that has a skill behaves or is used (API, options, defaults, errors, minimum version) — see [references/docs-update.md](references/docs-update.md).
 
 ### ⚠️ Ask First
 
@@ -99,6 +101,6 @@ See [references/pitfalls.md](references/pitfalls.md) for runtime-compatibility, 
 
 ## Docs Update Rules
 
-> A PR that adds or changes public API, configuration, or integration patterns is **not complete** until the relevant docs are updated in the same PR.
+> A PR that adds or changes public API, configuration, integration patterns, or the behaviour of a feature that has a skill is **not complete** until the relevant docs, including `skills/`, are updated in the same PR.
 
 See [references/docs-update.md](references/docs-update.md) for the tracked-docs inventory and the code-to-docs mapping. The "update README.md / EXAMPLES.md in the same PR" rule is in Boundaries → Always Do.
