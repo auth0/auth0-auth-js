@@ -21,6 +21,7 @@ packages/auth0-auth-js/
 │   ├── anonymous-session/       # AnonymousSessionClient sub-client
 │   └── test-utils/              # Test-only token/JWK helpers (not exported)
 ├── examples/                    # Markdown usage docs (linked from EXAMPLES.md) — no .ts fixtures
+├── skills/                      # Agent skills, one folder per feature, each with a SKILL.md
 ├── test/                        # load-env.ts (integration), examples-typecheck.ts fixture
 ├── eslint.config.mjs · .prettierrc · tsup.config.ts
 └── vitest.config.ts · vitest.config.workers.ts · vitest.config.integration.ts
@@ -41,6 +42,7 @@ packages/auth0-auth-js/
 - Throw errors from the existing hierarchy — `ApiError` subclasses with a snake_case `.code`; use `toOAuth2Error`/`extractHttpMetadata` to carry OAuth context.
 - Keep `.version` and the `package.json` `version` field in sync — the release workflow reads `.version`, the telemetry payload reads `package.json`.
 - Update `README.md` and `EXAMPLES.md` in the same PR when changing the public API, configuration options, or supported integration patterns.
+- Update the matching `skills/<feature>/SKILL.md` in the same PR when a change alters how a feature that has a skill behaves or is used (API, options, defaults, errors, minimum version) — see [references/docs-update.md](references/docs-update.md).
 - When adding a **new outbound request path to Auth0**, route its fetch through the existing telemetry wrapper in `src/telemetry.ts` so it carries the `Auth0-Client` header, and preserve the `{ enabled: false }` opt-out — don't hand-roll a separate HTTP client.
 
 ### ⚠️ Ask First
@@ -111,6 +113,6 @@ See [references/pitfalls.md](references/pitfalls.md) for runtime-compatibility a
 
 ## Docs Update Rules
 
-> A PR that adds or changes public API, configuration, or integration patterns is **not complete** until the relevant docs are updated in the same PR.
+> A PR that adds or changes public API, configuration, integration patterns, or the behaviour of a feature that has a skill is **not complete** until the relevant docs, including `skills/`, are updated in the same PR.
 
 See [references/docs-update.md](references/docs-update.md) for the tracked-docs inventory and the code-to-docs mapping. The "update README.md / EXAMPLES.md in the same PR" rule is in Boundaries → Always Do.
