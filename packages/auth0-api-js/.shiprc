@@ -2,7 +2,9 @@
   "conventionalCommits": true,
   "packageLabel": "auth0-api-js",
   "files": {
-    ".version": []
+    ".version": [],
+    "skills/organizations/SKILL.md": ["library_version: {MAJOR}.{MINOR}.{PATCH}"],
+    "skills/token-vault/SKILL.md": ["library_version: {MAJOR}.{MINOR}.{PATCH}"]
   },
   "postbump": "npm run docs"
 }
