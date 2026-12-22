@@ -47,7 +47,8 @@
         "wrangler": "^4.98.0"
     },
     "files": [
-        "dist"
+        "dist",
+        "skills"
     ],
     "publishConfig": {
         "access": "public"
