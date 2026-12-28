@@ -18,6 +18,7 @@ packages/auth0-server-js/
 │   ├── passkey/                     # ServerPasskeyClient<TStoreOptions>
 │   ├── database/                    # ServerDatabaseClient<TStoreOptions> (sign-up, change-password)
 │   └── test-utils/                  # Default stores, encryption + token helpers (test-only)
+├── skills/                          # Agent skills, one folder per feature, each with a SKILL.md
 ├── eslint.config.mjs · .prettierrc · tsup.config.ts
 └── vitest.config.ts · vitest.config.workers.ts · wrangler.toml
 ```
@@ -37,6 +38,7 @@ packages/auth0-server-js/
 - Throw errors from the existing set — an `Error` subclass with a snake_case `.code` and `this.name` set (`MissingSessionError`, `SessionExpiredError`, etc.); reuse `TokenExchangeError` from auth0-auth-js and stamp a `TokenExchangeErrorCode`.
 - Keep `.version` and the `package.json` `version` field in sync — the release workflow reads `.version`, the telemetry payload reads `package.json`.
 - Update `README.md`, `EXAMPLES.md`, and `MFA.md` in the same PR when changing the public API, configuration options, or supported integration patterns.
+- Update the matching `skills/<feature>/SKILL.md` in the same PR when a change alters how a feature that has a skill behaves or is used (API, options, defaults, errors, minimum version) — see [references/docs-update.md](references/docs-update.md).
 - When adding a **new outbound request path to Auth0**, route it through `AuthClient` (which carries the `Auth0-Client` header) and pass the `TelemetryConfig` from `src/telemetry.ts` — don't hand-roll a separate HTTP client, and preserve the `{ enabled: false }` opt-out.
 
 ### ⚠️ Ask First
@@ -104,6 +106,6 @@ See [references/pitfalls.md](references/pitfalls.md) for runtime-compatibility, 
 
 ## Docs Update Rules
 
-> A PR that adds or changes public API, configuration, or integration patterns is **not complete** until the relevant docs are updated in the same PR.
+> A PR that adds or changes public API, configuration, integration patterns, or the behaviour of a feature that has a skill is **not complete** until the relevant docs, including `skills/`, are updated in the same PR.
 
 See [references/docs-update.md](references/docs-update.md) for the tracked-docs inventory and the code-to-docs mapping. The "update README.md / EXAMPLES.md in the same PR" rule is in Boundaries → Always Do.
